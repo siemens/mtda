@@ -13,6 +13,7 @@
 # System imports
 import argparse
 import concurrent.futures
+import grpc
 import lockfile
 import netifaces
 import os
@@ -23,11 +24,9 @@ import socket
 import zeroconf
 from systemd import daemon as sd
 
-# gRPC
-import grpc
-
 # Local imports
-from mtda.main import MultiTenantDeviceAccess
+from mtda import __version__
+from mtda.server import Server
 from mtda.grpc import mtda_pb2_grpc
 from mtda.grpc.servicer import MtdaServicer
 import mtda.constants as CONSTS
@@ -38,7 +37,6 @@ class Application:
 
     def __init__(self):
         self.agent = None
-        self.remote = None
         self.zeroconf = None
         self.zerosrv = None
         self.logfile = "/var/log/mtda.log"
@@ -95,6 +93,10 @@ class Application:
         return results
 
     def server(self):
+        # Handle termination signals cleanly (e.g. under systemd or interactive)
+        signal.signal(signal.SIGTERM, self.stop)
+        signal.signal(signal.SIGINT, self.stop)
+
         # Start our agent
         status = self.agent.start()
         if status is False:
@@ -145,17 +147,36 @@ class Application:
         return True
 
     def stop(self, signum=0, frame=None):
+        if getattr(self, '_stopping', False):
+            return
+        self._stopping = True
         if self.zerosrv is not None:
-            self.zeroconf.unregister_service(self.zerosrv)
-        if hasattr(self, '_grpc_server'):
-            self._grpc_server.stop(grace=5)
+            try:
+                self.zeroconf.unregister_service(self.zerosrv)
+            except Exception:
+                pass
+            self.zerosrv = None
         if self.agent is not None:
-            self.agent.stop()
-        sys.exit(signum)
+            # the clients release their mounts while they may still reach
+            # the agent (their data is written through the gRPC server)
+            try:
+                self.agent.release_storage()
+            except Exception:
+                pass
+        if hasattr(self, '_grpc_server'):
+            try:
+                self._grpc_server.stop(grace=5).wait()
+            except Exception:
+                pass
+        if self.agent is not None:
+            try:
+                self.agent.stop()
+            except Exception:
+                pass
+        sys.exit(0)
 
     def print_version(self):
-        agent = MultiTenantDeviceAccess()
-        print(f"MTDA version: {agent.version}")
+        print(f"MTDA version: {__version__}")
 
     def main(self):
         config = None
@@ -183,9 +204,12 @@ class Application:
             config = args.config[0]
 
         # Start our server
-        self.agent = MultiTenantDeviceAccess()
-        self.agent.load_config(None, True, config)
-        self.remote = self.agent.remote
+        self.agent = Server()
+        try:
+            self.agent.load_config(config_files=config)
+        except (RuntimeError, ValueError) as e:
+            print(f'error: {e}', file=sys.stderr)
+            sys.exit(1)
         if args.no_detach is False:
             status = self.daemonize()
         else:
@@ -199,4 +223,4 @@ class Application:
 
 if __name__ == '__main__':
     app = Application()
-    app.main()
+    sys.exit(0 if app.main() else 1)
