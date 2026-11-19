@@ -53,9 +53,37 @@ message AgentInfoResponse {
     map<string, string> info = 1;
 }
 
+// A driver of the agent: kind being its subsystem (e.g. "power",
+// "storage") and name its instance, empty for subsystems without instances
+message ComponentStatus {
+    string kind    = 1;
+    string name    = 2;
+    string driver  = 3;
+    string state   = 4;  // e.g. power status, storage location; empty if not tracked
+}
+
+message AgentStatusResponse {
+    repeated ComponentStatus components = 1;  // in configuration order
+}
+
 // ---------------------------------------------------------------------------
 // Config
 // ---------------------------------------------------------------------------
+
+message ConfigFile {
+    string path = 1;
+    bool   read = 2;  // false if the file could not be read (e.g. missing)
+}
+
+// Configuration of the agent: where the list of files comes from
+// ("defaults", "$MTDA_CONFIG" or "explicit"), the files looked for (in
+// increasing order of precedence) and the merged configuration (INI)
+message ConfigResponse {
+    bool   loaded  = 1;  // false if the configuration was not loaded from files
+    string source  = 2;
+    repeated ConfigFile files = 3;
+    string content = 4;
+}
 
 message SetPowerTimeoutRequest {
     int32 timeout = 1;
@@ -69,27 +97,48 @@ message SetSessionTimeoutRequest {
 // Console
 // ---------------------------------------------------------------------------
 
+// Every console request carries the name of the console it is for; an
+// empty name selects the default console of the agent.
+message ConsoleRequest {
+    string name = 1;
+}
+
 message ConsolePrintRequest {
     string data = 1;
+    string name = 2;
 }
 
 message ConsolePromptRequest {
     string new_prompt = 1;   // empty string means "get current"
     bool   get_only   = 2;
+    string name       = 3;
 }
 
 message ConsoleRunRequest {
-    string cmd = 1;
+    string cmd  = 1;
+    string name = 2;
 }
 
 message ConsoleSendRequest {
     bytes  data = 1;
     bool   raw  = 2;
+    string name = 3;
 }
 
 message ConsoleWaitRequest {
     string what    = 1;
     double timeout = 2;  // seconds; 0 means use server default
+    string name    = 3;
+}
+
+message ConsoleInfo {
+    string name    = 1;
+    string driver  = 2;
+    bool   default = 3;  // console used when a request has no name
+}
+
+message ConsoleListResponse {
+    repeated ConsoleInfo consoles = 1;  // in configuration order
 }
 
 // Streaming response — each message carries one line of output
@@ -119,8 +168,13 @@ message EnvSetRequest {
 // Events / console subscription
 // ---------------------------------------------------------------------------
 
+// Topics to subscribe to ("CON:<name>" or "EVT"), all if empty.
+message SubscribeRequest {
+    repeated string topics = 1;
+}
+
 // A single pushed message from the server's event/console stream.
-// topic is one of "CON", "MON", or "EVT".
+// topic is either "CON:<name>" (output of the named console) or "EVT".
 message EventMessage {
     string topic = 1;
     bytes  data  = 2;
@@ -154,59 +208,105 @@ message MouseMoveRequest {
 }
 
 // ---------------------------------------------------------------------------
-// Monitor
-// ---------------------------------------------------------------------------
-
-message MonitorSendRequest {
-    bytes  data = 1;
-    bool   raw  = 2;
-}
-
-message MonitorWaitRequest {
-    string what    = 1;
-    double timeout = 2;
-}
-
-// ---------------------------------------------------------------------------
 // Storage
 // ---------------------------------------------------------------------------
 
+// name selects the shared storage ("<name>" of [storage.<name>], "storage"
+// for [storage]), the default storage if empty.
+message StorageRequest {
+    string name = 1;
+}
+
 message StorageCompressionRequest {
     string compression = 1;
+    string name        = 2;
 }
 
 // BmapDict is serialised as a JSON string to avoid duplicating its schema
 message StorageBmapDictRequest {
     bool   has_dict = 1;
     string json     = 2;
+    string name     = 3;
 }
 
 message StorageFlushRequest {
-    int64 size = 1;
+    int64  size = 1;
+    string name = 2;
 }
 
+// Mount the "p<N>" partition of the storage on the agent (all its file
+// systems if has_part is false)
 message StorageMountRequest {
-    string part    = 1;
+    string part     = 1;
     bool   has_part = 2;
+    string name     = 3;
+    bool   readonly = 4;
+}
+
+message StorageMountResponse {
+    repeated string mountpoints = 1;
+}
+
+// Release the lease (mount, export...) of the calling session on the
+// storage, any lease if force is set
+message StorageReleaseRequest {
+    string name  = 1;
+    bool   force = 2;
 }
 
 message StorageOpenRequest {
-    int64  size        = 1;
+    int64  size = 1;
+    string name = 2;
 }
 
-// Returned by StorageOpen and StorageUpdate.
+// Returned by StorageOpen.
 // Clients should send image data via the StorageWrite client-streaming RPC.
 message StorageOpenResponse {}
 
-message StorageUpdateRequest {
-    string dst  = 1;
+// A file of a storage: path on the "p<N>" partition (an unpartitioned
+// storage if part is empty)
+message StorageFile {
+    string name = 1;  // storage, the default storage if empty
+    string part = 2;
+    string path = 3;
+}
+
+// A chunk of a file copied to (StorageCopyTo) or from (StorageCopyFrom) a
+// storage. The first chunk describes the transfer: the destination file
+// and the name of the source (to name the copy if the destination is a
+// directory), its owner, group and permissions (kept, or defaults to
+// root:root and 0644 for new files, when empty) and its size.
+message StorageCopyChunk {
+    StorageFile file     = 1;
+    string      src_name = 2;
+    string      owner    = 3;
+    string      group    = 4;
+    string      perms    = 5;  // octal mode, e.g. "0755"
+    int64       size     = 6;
+    bool        has_size = 7;
+    bytes       data     = 8;
+}
+
+// Copy a file between storages (or partitions of a storage)
+message StorageCopyRequest {
+    StorageFile src   = 1;
+    StorageFile dst   = 2;
+    string      owner = 3;
+    string      group = 4;
+    string      perms = 5;
+}
+
+message StorageCopyResponse {
+    string path = 1;  // path of the copy on its partition
     int64  size = 2;
 }
 
 // A single chunk of image data streamed from client to server.
-// An empty data field signals end-of-transfer.
+// An empty data field signals end-of-transfer. The storage written to is
+// named by the first chunk.
 message StorageChunkRequest {
-    bytes data = 1;
+    bytes  data = 1;
+    string name = 2;
 }
 
 message StorageWriteResponse {
@@ -223,6 +323,66 @@ message StorageToggleResponse {
     string status = 1;
 }
 
+message StorageInfo {
+    string name    = 1;
+    string driver  = 2;
+    bool   default = 3;  // storage used when a request has no name
+}
+
+message StorageListResponse {
+    repeated StorageInfo storages = 1;  // in configuration order
+}
+
+message StoragePartition {
+    int32  number = 1;
+    int64  size   = 2;  // bytes
+    string fstype = 3;  // empty if no file system was found
+    string label  = 4;
+}
+
+// Format, partitions and file systems of the medium of a storage
+message StorageLayoutResponse {
+    string format = 1;  // "raw" or "qcow2"
+    int64  size   = 2;  // bytes
+    string table  = 3;  // partition table ("gpt", "dos"), empty if none
+    string fstype = 4;  // file system of an unpartitioned medium
+    string label  = 5;
+    repeated StoragePartition partitions = 6;
+}
+
+// NBD tunnel (StorageNbd): the client opens the storage with the first
+// message, the agent answers with a READY (or ERROR) control message. NBD
+// traffic is then carried by data messages in both directions until either
+// side closes the stream. The agent sends RELEASE_REQUESTED with the reason
+// before it stops the export (agent stopping, storage released by a
+// session, inactive session): the client is expected to unmount it,
+// disconnect its NBD device and close the stream. The export is stopped
+// once the "storage-release" timeout elapsed (when the agent stops or the
+// storage is released without force) or at once (released by force,
+// inactive session): the client then reports the reason it was given.
+message NbdOpen {
+    string name     = 1;  // storage, the default storage if empty
+    bool   readonly = 2;
+}
+
+message NbdControl {
+    enum Type {
+        READY             = 0;
+        RELEASE_REQUESTED = 1;
+        ERROR             = 2;
+    }
+    Type   type    = 1;
+    string message = 2;
+}
+
+message NbdMessage {
+    oneof msg {
+        NbdOpen    open    = 1;
+        bytes      data    = 2;
+        NbdControl control = 3;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Target / power
 // ---------------------------------------------------------------------------
@@ -232,32 +392,43 @@ message TargetFirmwareRequest {
     bool   get_only = 2;
 }
 
+// name of a power outlet ([power.<name>])
+message PowerRequest {
+    string name = 1;
+}
+
+message PowerInfo {
+    string name   = 1;
+    string driver = 2;
+    bool   follow = 3;  // switched with the target
+    string status = 4;
+}
+
+message PowerListResponse {
+    repeated PowerInfo switches = 1;  // in configuration order
+}
+
+message TargetLockRequest {
+    uint32 duration = 1;  // in minutes (1..240, 0=default 30)
+    string reason   = 2;  // optional lock reason
+}
+
+message TargetOwnerResponse {
+    bool   has_owner = 1;
+    string owner     = 2;
+    uint32 remaining = 3;  // remaining seconds
+    string reason    = 4;  // optional lock reason
+}
+
 message TargetStatusResponse {
-    string status = 1;
+    string status    = 1;
+    string owner     = 2;
+    uint32 remaining = 3;  // remaining seconds
+    string reason    = 4;  // optional lock reason
 }
 
 message TargetUptimeResponse {
     double uptime = 1;
-}
-
-// ---------------------------------------------------------------------------
-// USB
-// ---------------------------------------------------------------------------
-
-message UsbClassRequest {
-    string class_name = 1;
-}
-
-message UsbIndexRequest {
-    int32 ndx = 1;
-}
-
-message UsbStatusResponse {
-    string status = 1;
-}
-
-message UsbPortsResponse {
-    int32 ports = 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -282,6 +453,32 @@ message VideoSnapshotChunk {
     string content_type = 2;  // MIME type, set on first chunk only
 }
 
+// Video tunnel (VideoTunnel): RFB (VNC) connection to the video of the
+// target carried over the stream. The client opens the video with the first
+// message, the agent answers with a READY (or ERROR) control message. The
+// RFB traffic is then carried by data messages in both directions until
+// either side closes the stream. The agent sends RELEASE_REQUESTED with the
+// reason before it closes the tunnel (e.g. agent stopping).
+message VideoOpen {}
+
+message VideoControl {
+    enum Type {
+        READY             = 0;
+        RELEASE_REQUESTED = 1;
+        ERROR             = 2;
+    }
+    Type   type    = 1;
+    string message = 2;
+}
+
+message VideoTunnelMessage {
+    oneof msg {
+        VideoOpen    open    = 1;
+        bytes        data    = 2;
+        VideoControl control = 3;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Service
 // ---------------------------------------------------------------------------
@@ -291,23 +488,25 @@ service MtdaService {
     // --- Agent ---
     rpc AgentVersion       (Empty)                   returns (AgentVersionResponse);
     rpc AgentInfo          (Empty)                   returns (AgentInfoResponse);
+    rpc AgentStatus        (Empty)                   returns (AgentStatusResponse);
 
     // --- Config ---
+    rpc ConfigGet               (Empty)                    returns (ConfigResponse);
     rpc ConfigSetPowerTimeout   (SetPowerTimeoutRequest)   returns (Int32Response);
     rpc ConfigSetSessionTimeout (SetSessionTimeoutRequest) returns (Int32Response);
 
     // --- Console ---
-    rpc ConsoleClear       (Empty)                   returns (StringResponse);
-    rpc ConsoleDump        (Empty)                   returns (StringResponse);
-    rpc ConsoleFlush       (Empty)                   returns (StringResponse);
-    rpc ConsoleHead        (Empty)                   returns (StringResponse);
-    rpc ConsoleLines       (Empty)                   returns (ConsoleLinesResponse);
+    rpc ConsoleClear       (ConsoleRequest)          returns (StringResponse);
+    rpc ConsoleDump        (ConsoleRequest)          returns (StringResponse);
+    rpc ConsoleFlush       (ConsoleRequest)          returns (StringResponse);
+    rpc ConsoleHead        (ConsoleRequest)          returns (StringResponse);
+    rpc ConsoleLines       (ConsoleRequest)          returns (ConsoleLinesResponse);
+    rpc ConsoleList        (Empty)                   returns (ConsoleListResponse);
     rpc ConsolePrint       (ConsolePrintRequest)     returns (StringResponse);
     rpc ConsolePrompt      (ConsolePromptRequest)    returns (StringResponse);
     rpc ConsoleRun         (ConsoleRunRequest)       returns (StringResponse);
     rpc ConsoleSend        (ConsoleSendRequest)      returns (StringResponse);
-    rpc ConsoleTail        (Empty)                   returns (StringResponse);
-    rpc ConsoleToggle      (Empty)                   returns (Empty);
+    rpc ConsoleTail        (ConsoleRequest)          returns (StringResponse);
     // Blocking wait — streams back lines as they appear, terminates when
     // the waited-for string is matched or the timeout expires.
     rpc ConsoleWait        (ConsoleWaitRequest)      returns (stream ConsoleLineResponse);
@@ -319,7 +518,7 @@ service MtdaService {
     // --- Events / console subscription ---
     // Long-lived server-streaming RPC that pushes console bytes and async
     // events to the client as they occur.  Replaces the ZMQ PUB socket.
-    rpc Subscribe          (Empty)                   returns (stream EventMessage);
+    rpc Subscribe          (SubscribeRequest)        returns (stream EventMessage);
 
     // --- Keyboard ---
     rpc KeyboardPress      (KeyboardPressRequest)    returns (StringResponse);
@@ -328,52 +527,56 @@ service MtdaService {
     // --- Mouse ---
     rpc MouseMove          (MouseMoveRequest)        returns (StringResponse);
 
-    // --- Monitor ---
-    rpc MonitorSend        (MonitorSendRequest)      returns (StringResponse);
-    rpc MonitorWait        (MonitorWaitRequest)      returns (stream ConsoleLineResponse);
-
     // --- Storage ---
     rpc StorageBmapDict    (StorageBmapDictRequest)  returns (BoolResponse);
-    rpc StorageClose       (Empty)                   returns (BoolResponse);
-    rpc StorageCommit      (Empty)                   returns (BoolResponse);
+    rpc StorageClose       (StorageRequest)          returns (BoolResponse);
+    rpc StorageCommit      (StorageRequest)          returns (BoolResponse);
     rpc StorageCompression (StorageCompressionRequest) returns (StringResponse);
+    // Copy a file between storages
+    rpc StorageCopy        (StorageCopyRequest)      returns (StorageCopyResponse);
+    // Server-streaming RPC: read a file of a storage (the first chunk has
+    // its size)
+    rpc StorageCopyFrom    (StorageFile)             returns (stream StorageCopyChunk);
+    // Client-streaming RPC: write a file of a storage (the first chunk
+    // names it)
+    rpc StorageCopyTo      (stream StorageCopyChunk) returns (StorageCopyResponse);
     rpc StorageFlush       (StorageFlushRequest)     returns (BoolResponse);
-    rpc StorageMount       (StorageMountRequest)     returns (BoolResponse);
-    rpc StorageNetwork     (Empty)                   returns (BoolResponse);
+    rpc StorageLayout      (StorageRequest)          returns (StorageLayoutResponse);
+    rpc StorageList        (Empty)                   returns (StorageListResponse);
+    rpc StorageMount       (StorageMountRequest)     returns (StorageMountResponse);
+    // Bidirectional streaming RPC: NBD tunnel to the storage (see NbdMessage)
+    rpc StorageNbd         (stream NbdMessage)       returns (stream NbdMessage);
     rpc StorageOpen        (StorageOpenRequest)      returns (StorageOpenResponse);
-    rpc StorageRollback    (Empty)                   returns (BoolResponse);
-    rpc StorageStatus      (Empty)                   returns (StorageStatusResponse);
-    rpc StorageSwap        (Empty)                   returns (StorageToggleResponse);
-    rpc StorageToHost      (Empty)                   returns (BoolResponse);
-    rpc StorageToTarget    (Empty)                   returns (BoolResponse);
-    rpc StorageToggle      (Empty)                   returns (StorageToggleResponse);
-    rpc StorageUpdate      (StorageUpdateRequest)    returns (StorageOpenResponse);
+    rpc StorageRelease     (StorageReleaseRequest)   returns (BoolResponse);
+    rpc StorageRollback    (StorageRequest)          returns (BoolResponse);
+    rpc StorageStatus      (StorageRequest)          returns (StorageStatusResponse);
+    rpc StorageSwap        (StorageRequest)          returns (StorageToggleResponse);
+    rpc StorageToHost      (StorageRequest)          returns (BoolResponse);
+    rpc StorageToTarget    (StorageRequest)          returns (BoolResponse);
+    rpc StorageToggle      (StorageRequest)          returns (StorageToggleResponse);
     // Client-streaming RPC: client sends image chunks, server writes to storage.
     // An empty StorageChunkRequest.data signals end-of-transfer.
     rpc StorageWrite       (stream StorageChunkRequest) returns (StorageWriteResponse);
 
+    // --- Power outlets ---
+    rpc PowerList          (Empty)                   returns (PowerListResponse);
+    rpc PowerOff           (PowerRequest)            returns (BoolResponse);
+    rpc PowerOn            (PowerRequest)            returns (BoolResponse);
+    rpc PowerStatus        (PowerRequest)            returns (TargetStatusResponse);
+    rpc PowerToggle        (PowerRequest)            returns (TargetStatusResponse);
+
     // --- Target ---
     rpc TargetFirmware     (TargetFirmwareRequest)   returns (StringResponse);
-    rpc TargetLock         (Empty)                   returns (BoolResponse);
+    rpc TargetLock         (TargetLockRequest)       returns (BoolResponse);
     rpc TargetLocked       (Empty)                   returns (BoolResponse);
     rpc TargetOff          (Empty)                   returns (BoolResponse);
     rpc TargetOn           (Empty)                   returns (BoolResponse);
+    rpc TargetOwner        (Empty)                   returns (TargetOwnerResponse);
     rpc TargetStatus       (Empty)                   returns (TargetStatusResponse);
     rpc TargetToggle       (Empty)                   returns (TargetStatusResponse);
     rpc TargetUnlock       (Empty)                   returns (BoolResponse);
     rpc TargetUptime       (Empty)                   returns (TargetUptimeResponse);
-    rpc ToggleTimestamps   (Empty)                   returns (BoolResponse);
-
-    // --- USB ---
-    rpc UsbFindByClass     (UsbClassRequest)         returns (StringResponse);
-    rpc UsbHasClass        (UsbClassRequest)         returns (BoolResponse);
-    rpc UsbOff             (UsbIndexRequest)         returns (Empty);
-    rpc UsbOffByClass      (UsbClassRequest)         returns (BoolResponse);
-    rpc UsbOn              (UsbIndexRequest)         returns (Empty);
-    rpc UsbOnByClass       (UsbClassRequest)         returns (BoolResponse);
-    rpc UsbPorts           (Empty)                   returns (UsbPortsResponse);
-    rpc UsbStatus          (UsbIndexRequest)         returns (UsbStatusResponse);
-    rpc UsbToggle          (UsbIndexRequest)         returns (Empty);
+    rpc ToggleTimestamps   (ConsoleRequest)          returns (BoolResponse);
 
     // --- Video ---
     rpc VideoFormat        (Empty)                   returns (VideoFormatResponse);
@@ -381,4 +584,7 @@ service MtdaService {
     // Server-streaming RPC: captures a single frame and streams it back
     // as a sequence of chunks.
     rpc VideoSnapshot      (Empty)                   returns (stream VideoSnapshotChunk);
+    // Bidirectional streaming RPC: RFB (VNC) tunnel to the video of the
+    // target (see VideoTunnelMessage).
+    rpc VideoTunnel        (stream VideoTunnelMessage) returns (stream VideoTunnelMessage);
 }

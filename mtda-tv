@@ -171,6 +171,8 @@ class AgentTracker:
         # an object with tls_enabled=False) preserves the historical plain
         # gRPC behavior.
         self._security = security
+        from mtda.client import Client
+        self._session = Client._generate_session()
 
     @property
     def agents(self):
@@ -214,13 +216,14 @@ class AgentTracker:
             channel = mtda.tls.build_channel(
                 agent.grpc_target, self._security)
             stub = mtda_pb2_grpc.MtdaServiceStub(channel)
+            metadata = (('mtda-session', self._session),)
 
             # Fetch snapshot (best-effort: agents without a video source
             # configured will fail here and should not prevent the other
             # metadata below from being fetched)
             try:
                 chunks = stub.VideoSnapshot(
-                    mtda_pb2.Empty(), timeout=5)
+                    mtda_pb2.Empty(), metadata=metadata, timeout=5)
                 data = bytearray()
                 content_type = None
                 for chunk in chunks:
@@ -236,7 +239,7 @@ class AgentTracker:
             # Fetch agent info (version, www_port, etc.)
             try:
                 resp = stub.AgentInfo(
-                    mtda_pb2.Empty(), timeout=5)
+                    mtda_pb2.Empty(), metadata=metadata, timeout=5)
                 info = dict(resp.info)
                 agent.version = info.get('version')
                 www_port = info.get('www_port')
@@ -248,7 +251,7 @@ class AgentTracker:
             # Fetch target uptime
             try:
                 resp = stub.TargetUptime(
-                    mtda_pb2.Empty(), timeout=5)
+                    mtda_pb2.Empty(), metadata=metadata, timeout=5)
                 agent.uptime = resp.uptime or None
             except Exception:
                 pass

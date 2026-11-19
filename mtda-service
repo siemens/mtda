@@ -12,8 +12,6 @@
 
 # System imports
 import argparse
-import concurrent.futures
-import grpc
 import lockfile
 import netifaces
 import os
@@ -27,10 +25,8 @@ from systemd import daemon as sd
 # Local imports
 from mtda import __version__
 from mtda.server import Server
-from mtda.grpc import mtda_pb2_grpc
-from mtda.grpc.servicer import MtdaServicer
+from mtda.grpc.servicer import create_server
 import mtda.constants as CONSTS
-import mtda.tls
 
 
 class Application:
@@ -103,16 +99,7 @@ class Application:
             return False
 
         # Start our gRPC server
-        self._grpc_server = grpc.server(
-            concurrent.futures.ThreadPoolExecutor(max_workers=10))
-        mtda_pb2_grpc.add_MtdaServiceServicer_to_server(
-            MtdaServicer(self.agent), self._grpc_server)
-        addr = f'{self.agent.security_bind}:{self.agent.ctrlport}'
-        credentials = mtda.tls.build_server_credentials(self.agent)
-        if credentials is not None:
-            self._grpc_server.add_secure_port(addr, credentials)
-        else:
-            self._grpc_server.add_insecure_port(addr)
+        self._grpc_server = create_server(self.agent)
         self._grpc_server.start()
 
         # Initialize ZeroConf

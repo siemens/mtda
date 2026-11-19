@@ -159,8 +159,8 @@ and isn't tied to a particular user's home directory:
 Connecting mtda-cli (and other clients) through Traefik
 ---------------------------------------------------------
 
-``mtda-cli``, ``mtda.client.Client`` and the remote console/monitor
-streams all support reaching an agent through a TLS/mTLS front-end - no
+``mtda-cli``, ``mtda.client.Client`` and the streams of the remote consoles
+all support reaching an agent through a TLS/mTLS front-end - no
 external tooling required. Two ways to enable it:
 
 * **One-off, without touching a config file**: pass a ``mtdas://`` URL to
@@ -296,13 +296,13 @@ risk/deployment call, not a hard requirement in that specific case.
 
 .. important::
    ``mtda-tv`` (agent polling/snapshots for the grid dashboard) and
-   ``mtda-www`` (the console/monitor streaming tabs) are themselves gRPC
+   ``mtda-www`` (the console windows) are themselves gRPC
    clients of the agent, separate from Traefik. Once ``server_tls`` is
    enabled on an agent, both need the matching client-side ``[security]``
    settings (``tls = true``, ``tls_ca``, and a client certificate if
    ``server_require_client_cert`` is set) in their own configuration, or
    they will fail to reach that agent - ``mtda-tv``'s tile for it will
-   stop updating, and ``mtda-www``'s console/monitor tabs will stop
+   stop updating, and ``mtda-www``'s console windows will stop
    streaming. ``mtda-tv`` reads these settings from the same
    ``[security]`` section as ``mtda-cli`` (``config.d`` fragments are
    shared), applied uniformly to every agent it polls; ``mtda-www``
@@ -379,6 +379,13 @@ shape:
   section above) and should either sit behind the same reverse proxy with
   their own authentication, or be bound to a private/loopback interface
   (``[www] host``) and firewalled the same way as the control port.
+
+* **Keep secrets out of the agent configuration** (or restrict who may reach
+  the agent): any client allowed to talk to it may read its merged
+  configuration with ``mtda-cli config --remote``, values are not redacted.
+  Reference credentials by path (e.g. a credentials file read by the
+  commands of a ``shellcmd`` power driver) instead of writing them into the
+  configuration.
 
 * **Patch and pin Traefik and MTDA versions**; treat the reverse proxy as
   part of your security boundary and keep it updated like any other
