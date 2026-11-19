@@ -20,6 +20,7 @@ import mtda.constants as CONSTS
 from mtda import __version__
 from mtda.config import default_config_files, load_config_files, print_debug
 from mtda.exceptions import PowerError
+from mtda.grpc.gate import CallRegistry
 from mtda.machine import Machine
 from mtda.services.composite import CompositeService
 from mtda.services.console import ConsoleService
@@ -96,6 +97,7 @@ class Server:
         # state of the power, outlets, storages and target lock (see
         # mtda.state), shared by the machine and the services
         self.state = AgentState(self)
+        self.call_registry = CallRegistry()
         self.state.add_lock_listener(self._on_lock_change)
 
         # drivers and the services built on top of them: services register
@@ -662,6 +664,7 @@ class Server:
 
         def worker():
             if new_key is not None:
+                self.call_registry.cancel(lambda k: k != new_key)
                 owner_name = self.state.owner_of()
                 self.end_sessions(lambda k: k != new_key,
                                   f"target locked by {owner_name}")

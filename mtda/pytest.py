@@ -34,8 +34,6 @@ class Test:
         pytest.output = TestOutput()
         remote = pytest.mtda.remote()
         pytest.mtda.console_remote(remote, pytest.output)
-        pytest.mtda.monitor_remote(remote, pytest.output)
-        pytest.mtda.start()
 
         # Start test-suite with the DUT powered off
         assert Target.off() is True
@@ -64,8 +62,8 @@ class Test:
 
         Console.clear()
         Console.unmute()
-        Config.set_power_timeout(CONSTS.DEFAULTS.POWER_TIMEOUT)
-        Config.set_session_timeout(CONSTS.DEFAULTS.SESSION_TIMEOUT)
+        Config.set_power_timeout(CONSTS.DEFAULTS.POWER_TIMEOUT * 60)
+        Config.set_session_timeout(CONSTS.DEFAULTS.SESSION_TIMEOUT * 60)
 
     def teardown():
         assert Test.initialized() is True
@@ -76,9 +74,11 @@ class Test:
 
 class Config:
     def set_power_timeout(timeout):
+        """Set power idle timeout (in seconds). Returns previous timeout."""
         return pytest.mtda.config_set_power_timeout(timeout)
 
     def set_session_timeout(timeout):
+        """Set session inactivity timeout (in seconds). Returns previous timeout."""
         return pytest.mtda.config_set_session_timeout(timeout)
 
 
@@ -118,7 +118,7 @@ class Console:
     def unmute():
         pytest.logging = True
 
-    def wait_for(what, errors=None, timeout=30, intervals=5,
+    def wait_for(what, errors=None, timeout=30, intervals=0.5,
                  screen="", flush=True):
         if isinstance(what, list) is False:
             what = [what]
@@ -193,8 +193,9 @@ class TestOutput(ScreenOutput):
         info = event.split()
         domain = info[0]
 
-        # Check for POWER events
-        if domain == "POWER" and self._power_event is not None:
+        # Check for TARGET events (power of the target)
+        if domain == CONSTS.EVENTS.TARGET and \
+           self._power_event is not None:
             self._power_event.set()
 
     def clear_power(self):

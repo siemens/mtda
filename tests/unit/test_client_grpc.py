@@ -1,0 +1,528 @@
+# ---------------------------------------------------------------------------
+# Unit tests for the client gRPC adapter
+# ---------------------------------------------------------------------------
+#
+# This software is a part of MTDA.
+# Copyright (C) 2026 Siemens AG
+#
+# ---------------------------------------------------------------------------
+# SPDX-License-Identifier: MIT
+# ---------------------------------------------------------------------------
+
+import pytest
+
+from mtda.client import Client, _GrpcImpl
+from mtda.grpc import mtda_pb2
+
+SESSION = 'default-session'
+TIMEOUT = 7
+
+
+class FakeStub:
+    """Records every RPC made through it."""
+
+    RESPONSES = {
+        'TargetOn': mtda_pb2.BoolResponse(value=True),
+        'TargetStatus': mtda_pb2.TargetStatusResponse(status='ON'),
+        'StorageStatus': mtda_pb2.StorageStatusResponse(
+            status='HOST', writing=True, written=12),
+        'ConsoleLines': mtda_pb2.ConsoleLinesResponse(lines=3),
+        'ConsoleList': mtda_pb2.ConsoleListResponse(consoles=[
+            mtda_pb2.ConsoleInfo(name='console', driver='serial',
+                                 default=True),
+            mtda_pb2.ConsoleInfo(name='debug', driver='qemu')]),
+        'StorageList': mtda_pb2.StorageListResponse(storages=[
+            mtda_pb2.StorageInfo(name='storage', driver='qemu',
+                                 default=True),
+            mtda_pb2.StorageInfo(name='data', driver='usbf')]),
+        'StorageCopy': mtda_pb2.StorageCopyResponse(path='/b', size=3),
+        'StorageCopyTo': mtda_pb2.StorageCopyResponse(path='/b/x', size=3),
+        'StorageMount': mtda_pb2.StorageMountResponse(
+            mountpoints=['/media/mtda/storage/p1']),
+        'StorageLayout': mtda_pb2.StorageLayoutResponse(
+            format='qcow2', size=100, table='gpt', partitions=[
+                mtda_pb2.StoragePartition(number=1, size=10, fstype='vfat',
+                                          label='BOOT'),
+                mtda_pb2.StoragePartition(number=2, size=90)]),
+        'TargetOwner': mtda_pb2.TargetOwnerResponse(
+            has_owner=True, owner=SESSION, remaining=300),
+        'PowerList': mtda_pb2.PowerListResponse(switches=[
+            mtda_pb2.PowerInfo(name='psu', driver='gpio', follow=True,
+                               status='ON'),
+            mtda_pb2.PowerInfo(name='debugger', driver='usbrelay',
+                               status='OFF')]),
+        'PowerOn': mtda_pb2.BoolResponse(value=True),
+        'PowerStatus': mtda_pb2.TargetStatusResponse(status='OFF'),
+    }
+
+    def __init__(self):
+        self.calls = []
+
+    def __getattr__(self, name):
+        if name.startswith('_'):
+            raise AttributeError(name)
+
+        def rpc(request, metadata=None, timeout=None):
+            self.calls.append((name, request, dict(metadata or ()),
+                               timeout))
+            if name in ('ConsoleWait', 'VideoSnapshot'):
+                return iter(())
+            if name == 'StorageCopyTo':
+                self.calls[-1] = (name, list(request), dict(metadata or ()),
+                                  timeout)
+            if name == 'StorageCopyFrom':
+                return iter([
+                    mtda_pb2.StorageCopyChunk(size=3, has_size=True),
+                    mtda_pb2.StorageCopyChunk(data=b'ab'),
+                    mtda_pb2.StorageCopyChunk(data=b'c')])
+            if name in self.RESPONSES:
+                return self.RESPONSES[name]
+            return AnyResponse()
+        return rpc
+
+    @property
+    def last(self):
+        return self.calls[-1]
+
+
+class AnyResponse:
+    """Response carrying every field read by _GrpcImpl."""
+    has_value = True
+    value = 'ok'
+    status = 'ok'
+    version = '1.0'
+    uptime = 1.0
+    ports = 1
+    lines = 1
+    writing = False
+    written = 0
+
+
+@pytest.fixture
+def stub():
+    return FakeStub()
+
+
+@pytest.fixture
+def impl(stub):
+    return _GrpcImpl(stub, SESSION, TIMEOUT)
+
+
+@pytest.fixture
+def client(write_config, stub):
+    c = Client('192.0.2.1', session=SESSION,
+               config_files=write_config(''))
+    c._impl._stub = stub
+    yield c
+    c.stop()
+
+
+# (method, args, rpc name)
+CALLS = [
+    ('agent_version', (), 'AgentVersion'),
+    ('console_clear', (), 'ConsoleClear'),
+    ('console_dump', (), 'ConsoleDump'),
+    ('console_flush', (), 'ConsoleFlush'),
+    ('console_head', (), 'ConsoleHead'),
+    ('console_lines', (), 'ConsoleLines'),
+    ('console_list', (), 'ConsoleList'),
+    ('console_print', ('x',), 'ConsolePrint'),
+    ('console_prompt', (), 'ConsolePrompt'),
+    ('console_run', ('ls',), 'ConsoleRun'),
+    ('console_send', ('x',), 'ConsoleSend'),
+    ('console_tail', (), 'ConsoleTail'),
+    ('console_wait', ('x', 1), 'ConsoleWait'),
+    ('env_get', ('foo',), 'EnvGet'),
+    ('env_set', ('foo', 'bar'), 'EnvSet'),
+    ('keyboard_press', ('a',), 'KeyboardPress'),
+    ('keyboard_write', ('a',), 'KeyboardWrite'),
+    ('mouse_move', (1, 2, 0), 'MouseMove'),
+    ('storage_close', (), 'StorageClose'),
+    ('storage_commit', (), 'StorageCommit'),
+    ('storage_flush', (10,), 'StorageFlush'),
+    ('storage_layout', (), 'StorageLayout'),
+    ('storage_list', (), 'StorageList'),
+    ('storage_mount', (), 'StorageMount'),
+    ('storage_open', (10,), 'StorageOpen'),
+    ('storage_release', (), 'StorageRelease'),
+    ('storage_rollback', (), 'StorageRollback'),
+    ('storage_status', (), 'StorageStatus'),
+    ('storage_swap', (), 'StorageSwap'),
+    ('storage_to_host', (), 'StorageToHost'),
+    ('storage_to_target', (), 'StorageToTarget'),
+    ('storage_toggle', (), 'StorageToggle'),
+    ('storage_copy', ('p1', '/a', 'p2', '/b'), 'StorageCopy'),
+    ('power_list', (), 'PowerList'),
+    ('power_off', ('psu',), 'PowerOff'),
+    ('power_on', ('psu',), 'PowerOn'),
+    ('power_status', ('psu',), 'PowerStatus'),
+    ('power_toggle', ('psu',), 'PowerToggle'),
+    ('target_firmware', (), 'TargetFirmware'),
+    ('target_lock', (), 'TargetLock'),
+    ('target_locked', (), 'TargetLocked'),
+    ('target_off', (), 'TargetOff'),
+    ('target_on', (), 'TargetOn'),
+    ('target_owner', (), 'TargetOwner'),
+    ('target_status', (), 'TargetStatus'),
+    ('target_toggle', (), 'TargetToggle'),
+    ('target_unlock', (), 'TargetUnlock'),
+    ('target_uptime', (), 'TargetUptime'),
+    ('toggle_timestamps', (), 'ToggleTimestamps'),
+    ('video_format', (), 'VideoFormat'),
+    ('video_url', (), 'VideoUrl'),
+    ('video_snapshot', (), 'VideoSnapshot'),
+]
+
+
+@pytest.mark.parametrize('method,args,rpc', CALLS,
+                         ids=[c[0] for c in CALLS])
+def test_default_session_metadata(impl, stub, method, args, rpc):
+    getattr(impl, method)(*args)
+    name, _, metadata, _ = stub.last
+    assert name == rpc
+    assert metadata.get('mtda-session') == SESSION
+
+
+def test_timeout_applied(impl, stub):
+    impl.target_on()
+    assert stub.last[3] == TIMEOUT
+
+
+def test_no_session_no_metadata(stub):
+    impl = _GrpcImpl(stub, None, TIMEOUT)
+    impl.target_on()
+    assert stub.last[2] == {}
+
+
+def test_return_values(impl):
+    assert impl.target_on() is True
+    assert impl.target_owner() == SESSION
+    assert impl.target_status() == 'ON'
+    assert impl.storage_status() == ('HOST', True, 12)
+    assert impl.console_lines() == 3
+    assert impl.console_head() == 'ok'
+
+
+def test_console_list(impl):
+    assert impl.console_list() == [('console', 'serial', True),
+                                   ('debug', 'qemu', False)]
+
+
+def test_storage_list(impl):
+    assert impl.storage_list() == [('storage', 'qemu', True),
+                                   ('data', 'usbf', False)]
+
+
+def test_power_list(impl):
+    assert impl.power_list() == [('psu', 'gpio', True, 'ON'),
+                                 ('debugger', 'usbrelay', False, 'OFF')]
+
+
+@pytest.mark.parametrize('method', ['power_off', 'power_on',
+                                    'power_status', 'power_toggle'])
+def test_power_name(impl, stub, method):
+    getattr(impl, method)('debugger')
+    assert stub.last[1].name == 'debugger'
+
+
+def test_power_return_values(impl):
+    assert impl.power_on('psu') is True
+    assert impl.power_status('psu') == 'OFF'
+
+
+@pytest.mark.parametrize('method', ['target_off', 'target_on',
+                                    'target_status', 'target_toggle'])
+def test_target_takes_no_name(impl, stub, method):
+    getattr(impl, method)()
+    assert isinstance(stub.last[1], mtda_pb2.Empty)
+
+
+# (method, args) of the calls taking a console name
+CONSOLE_CALLS = [
+    ('console_clear', ()),
+    ('console_dump', ()),
+    ('console_flush', ()),
+    ('console_head', ()),
+    ('console_lines', ()),
+    ('console_print', ('x',)),
+    ('console_prompt', ()),
+    ('console_run', ('ls',)),
+    ('console_send', ('x',)),
+    ('console_tail', ()),
+    ('console_wait', ('x', 1)),
+    ('toggle_timestamps', ()),
+]
+
+
+@pytest.mark.parametrize('method,args', CONSOLE_CALLS,
+                         ids=[c[0] for c in CONSOLE_CALLS])
+def test_console_name(impl, stub, method, args):
+    getattr(impl, method)(*args)
+    assert stub.last[1].name == ''
+    getattr(impl, method)(*args, name='debug')
+    assert stub.last[1].name == 'debug'
+
+
+# (method, args) of the calls taking a storage name
+STORAGE_CALLS = [
+    ('storage_bmap_dict', (None,)),
+    ('storage_bmap_dict', ({'ImageSize': 1},)),
+    ('storage_close', ()),
+    ('storage_commit', ()),
+    ('storage_compression', (1,)),
+    ('storage_flush', (10,)),
+    ('storage_layout', ()),
+    ('storage_mount', ()),
+    ('storage_open', (10,)),
+    ('storage_release', ()),
+    ('storage_rollback', ()),
+    ('storage_status', ()),
+    ('storage_swap', ()),
+    ('storage_to_host', ()),
+    ('storage_to_target', ()),
+    ('storage_toggle', ()),
+]
+
+
+@pytest.mark.parametrize('method,args', STORAGE_CALLS,
+                         ids=[f'{c[0]}-{i}'
+                              for i, c in enumerate(STORAGE_CALLS)])
+def test_storage_name(impl, stub, method, args):
+    getattr(impl, method)(*args)
+    assert stub.last[1].name == ''
+    getattr(impl, method)(*args, name='data')
+    assert stub.last[1].name == 'data'
+
+
+def test_client_forwards_storage_name(client, stub):
+    client.storage_to_host(name='data')
+    assert stub.last[0] == 'StorageToHost'
+    assert stub.last[1].name == 'data'
+    assert stub.last[2]['mtda-session'] == SESSION
+
+
+def test_client_forwards_console_name(client, stub):
+    client.console_send('x', name='debug')
+    assert stub.last[1].name == 'debug'
+    assert stub.last[2]['mtda-session'] == SESSION
+
+
+def test_console_send_escapes(impl, stub):
+    impl.console_send('a\\n')
+    assert stub.last[1].data == b'a\n'
+    impl.console_send('a\\n', raw=True)
+    assert stub.last[1].data == b'a\\n'
+
+
+def test_console_prompt_get_only(impl, stub):
+    impl.console_prompt()
+    assert stub.last[1].get_only is True
+    impl.console_prompt('=>')
+    assert stub.last[1].get_only is False
+    assert stub.last[1].new_prompt == '=>'
+
+
+def test_storage_mount_part(impl, stub):
+    assert impl.storage_mount() == ['/media/mtda/storage/p1']
+    assert stub.last[1].has_part is False
+    assert stub.last[1].readonly is False
+    impl.storage_mount('2', readonly=True)
+    assert stub.last[1].readonly is True
+    assert stub.last[1].has_part is True
+    assert stub.last[1].part == '2'
+    impl.storage_mount(3)
+    assert stub.last[1].part == '3'
+
+
+def test_storage_layout(impl):
+    assert impl.storage_layout() == {
+        'format': 'qcow2', 'size': 100, 'table': 'gpt', 'fstype': None,
+        'label': None, 'partitions': [
+            {'number': 1, 'size': 10, 'fstype': 'vfat', 'label': 'BOOT'},
+            {'number': 2, 'size': 90, 'fstype': None, 'label': None}]}
+
+
+def test_storage_bmap_dict(impl, stub):
+    impl.storage_bmap_dict(None)
+    assert stub.last[1].has_dict is False
+    impl.storage_bmap_dict({'ImageSize': 1})
+    assert stub.last[1].has_dict is True
+    assert '"ImageSize": 1' in stub.last[1].json
+
+
+def test_keyboard_press_request(impl, stub):
+    impl.keyboard_press('x', repeat=2, ctrl=True)
+    req = stub.last[1]
+    assert (req.key, req.repeat, req.ctrl, req.shift) == ('x', 2, True,
+                                                          False)
+
+
+def test_client_injects_its_session(client, stub):
+    client.target_on()
+    assert stub.last[2]['mtda-session'] == SESSION
+    client.console_send('x')
+    assert stub.last[2]['mtda-session'] == SESSION
+
+
+@pytest.mark.parametrize('method,args,rpc', CALLS,
+                         ids=[c[0] for c in CALLS])
+def test_explicit_session_metadata(impl, stub, method, args, rpc):
+    # mtda-www serves several browser sessions through one client and
+    # passes each call's session explicitly
+    getattr(impl, method)(*args, session='web-1')
+    name, _, metadata, _ = stub.last
+    assert name == rpc
+    assert metadata.get('mtda-session') == 'web-1'
+
+
+def test_client_explicit_session_wins(client, stub):
+    client.console_send('x', session='web-2')
+    assert stub.last[2]['mtda-session'] == 'web-2'
+    client.target_on()
+    assert stub.last[2]['mtda-session'] == SESSION
+
+
+@pytest.mark.parametrize('data', [bytearray(b'ab'), memoryview(b'ab')])
+def test_console_send_bytes_like(impl, stub, data):
+    impl.console_send(data)
+    assert stub.last[1].data == b'ab'
+
+
+def test_storage_chunks_bytes_like():
+    from mtda.client import _GrpcStorageSocket
+
+    class Stub:
+        def StorageWrite(self, chunks, metadata=None, timeout=None):
+            self.data = [c.data for c in chunks]
+            return mtda_pb2.StorageWriteResponse(ok=True)
+
+    stub = Stub()
+    sock = _GrpcStorageSocket(stub, SESSION, TIMEOUT)
+    sock.send(bytearray(b'a'))
+    sock.send(memoryview(b'b'))
+    sock.send(b'')
+    sock.close()
+    assert stub.data == [b'a', b'b', b'']
+    assert sock._result is True
+
+
+def test_storage_chunks_name_storage():
+    from mtda.client import _GrpcStorageSocket
+
+    class Stub:
+        def StorageWrite(self, chunks, metadata=None, timeout=None):
+            self.names = [c.name for c in chunks]
+            return mtda_pb2.StorageWriteResponse(ok=True)
+
+    stub = Stub()
+    sock = _GrpcStorageSocket(stub, SESSION, TIMEOUT, 'data')
+    sock.send(b'a')
+    sock.send(b'b')
+    sock.send(b'')
+    sock.close()
+    # the first chunk names the storage
+    assert stub.names == ['data', '', '']
+
+
+def test_storage_copy(impl, stub):
+    assert impl.storage_copy('p1', '/a', None, '/b', src_name='data',
+                             owner='root', perms='0755',
+                             name='storage') == ('/b', 3)
+    req = stub.last[1]
+    assert (req.src.name, req.src.part, req.src.path) == ('data', 'p1', '/a')
+    assert (req.dst.name, req.dst.part, req.dst.path) == ('storage', '',
+                                                          '/b')
+    assert (req.owner, req.group, req.perms) == ('root', '', '0755')
+    # copies are not limited by the RPC timeout
+    assert stub.last[3] is None
+
+
+def test_storage_copy_from(impl, stub):
+    size, chunks = impl.storage_copy_from('p2', '/etc/x', name='data')
+    assert size == 3
+    assert b''.join(chunks) == b'abc'
+    req = stub.last[1]
+    assert (req.name, req.part, req.path) == ('data', 'p2', '/etc/x')
+    assert stub.last[2]['mtda-session'] == SESSION
+
+
+def test_storage_copy_to(impl, stub):
+    assert impl.storage_copy_to('p1', '/b/', iter([b'ab', b'c']), 3, 'x',
+                                group='adm', name='data') == ('/b/x', 3)
+    first, *data = stub.last[1]
+    assert (first.file.name, first.file.part, first.file.path) == \
+        ('data', 'p1', '/b/')
+    assert (first.src_name, first.group, first.size, first.has_size) == \
+        ('x', 'adm', 3, True)
+    assert [c.data for c in data] == [b'ab', b'c']
+
+
+@pytest.mark.parametrize('spec,expected', [
+    (':p1:/boot/vmlinuz', (None, 'p1', '/boot/vmlinuz')),
+    (':/rawfile', (None, None, '/rawfile')),
+    ('data:p2:/etc/fstab', ('data', 'p2', '/etc/fstab')),
+    ('data:P2:etc/fstab', ('data', 'p2', 'etc/fstab')),
+    (':p1:/a:b', (None, 'p1', '/a:b')),
+    (':/p1:x', (None, None, '/p1:x')),
+    ('data:p2', ('data', None, 'p2')),
+])
+def test_storage_path(spec, expected):
+    from mtda.client import StoragePath
+    path = StoragePath.parse(spec)
+    assert (path.name, path.part, path.path) == expected
+
+
+@pytest.mark.parametrize('spec', ['file', './a:b', '/tmp/a:b', 'a/b:c',
+                                  '../x:y', 'a.b:c'])
+def test_local_path(spec):
+    from mtda.client import StoragePath
+    assert StoragePath.parse(spec) is None
+
+
+@pytest.mark.parametrize('spec', [':', 'data:', ':p1:'])
+def test_storage_path_without_path(spec):
+    from mtda.client import StoragePath
+    with pytest.raises(ValueError, match='no path'):
+        StoragePath.parse(spec)
+
+
+def test_storage_path_str():
+    from mtda.client import StoragePath
+    assert str(StoragePath('data', 'p2', '/x')) == 'data:p2:/x'
+    assert str(StoragePath(None, None, '/x')) == ':/x'
+
+
+def test_storage_release(impl, stub):
+    impl.storage_release()
+    assert stub.last[1].force is False
+    impl.storage_release(force=True, name='data')
+    assert (stub.last[1].force, stub.last[1].name) == (True, 'data')
+
+
+def test_client_storage_name(client, stub):
+    assert client.storage_name('data') == 'data'
+    assert stub.calls == []
+    assert client.storage_name() == 'storage'
+    assert stub.last[0] == 'StorageList'
+
+
+def test_image_file_names_storage(impl, stub, tmp_path):
+    from mtda.client import ImageFile
+    image = tmp_path / 'image.wic'
+    image.write_bytes(b'x')
+    file = ImageFile.new(str(image), impl, SESSION, 512, 'data')
+    file.prepare(None)
+    assert stub.last[0] == 'StorageCompression'
+    assert stub.last[1].name == 'data'
+
+
+@pytest.mark.parametrize('lines,expected', [
+    (['True'], True),
+    (['False'], False),
+    ([], None),
+])
+def test_console_wait_result(impl, stub, lines, expected):
+    # the agent returns whether the string was received in time
+    stub.ConsoleWait = lambda request, metadata=None, timeout=None: iter(
+        mtda_pb2.ConsoleLineResponse(line=line) for line in lines)
+    assert impl.console_wait('login:', 1) is expected

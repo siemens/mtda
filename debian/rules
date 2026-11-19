@@ -51,25 +51,37 @@ override_dh_auto_install:
 	mv debian/mtda-service/usr/bin/mtda-cli debian/mtda-client/usr/bin/
 	install -m 0755 -d debian/mtda-client$(MTDA_DIST)/
 	mv debian/mtda-service$(MTDA_DIST)/client.py debian/mtda-client$(MTDA_DIST)/
-	install -m 0755 -d debian/mtda-client/etc/sudoers.d/
-	install -m 0644 debian/mtda-client.sudoers debian/mtda-client/etc/sudoers.d/mtda-client
+	mv debian/mtda-service$(MTDA_DIST)/tunnel.py debian/mtda-client$(MTDA_DIST)/
+	install -m 0755 -d debian/mtda-client$(MTDA_DIST)/console
+	mv debian/mtda-service$(MTDA_DIST)/console/input.py debian/mtda-client$(MTDA_DIST)/console/
+	mv debian/mtda-service$(MTDA_DIST)/console/output.py debian/mtda-client$(MTDA_DIST)/console/
+	mv debian/mtda-service$(MTDA_DIST)/console/remote.py debian/mtda-client$(MTDA_DIST)/console/
+	mv debian/mtda-service$(MTDA_DIST)/console/screen.py debian/mtda-client$(MTDA_DIST)/console/
 	:
 	install -m 0755 -d debian/mtda-common$(MTDA_DIST)/
+	install -m 0755 -d debian/mtda-common$(MTDA_DIST)/console
 	install -m 0755 -d debian/mtda-common$(MTDA_DIST)/grpc
+	mv debian/mtda-service$(MTDA_DIST)/__init__.py debian/mtda-common$(MTDA_DIST)/
+	mv debian/mtda-service$(MTDA_DIST)/__version__.py debian/mtda-common$(MTDA_DIST)/
+	mv debian/mtda-service$(MTDA_DIST)/blockdev.py debian/mtda-common$(MTDA_DIST)/
+	mv debian/mtda-service$(MTDA_DIST)/config.py debian/mtda-common$(MTDA_DIST)/
 	mv debian/mtda-service$(MTDA_DIST)/constants.py debian/mtda-common$(MTDA_DIST)/
-	mv debian/mtda-service$(MTDA_DIST)/main.py debian/mtda-common$(MTDA_DIST)/
 	mv debian/mtda-service$(MTDA_DIST)/discovery.py debian/mtda-common$(MTDA_DIST)/
 	mv debian/mtda-service$(MTDA_DIST)/tls.py debian/mtda-common$(MTDA_DIST)/
+	mv debian/mtda-service$(MTDA_DIST)/utils.py debian/mtda-common$(MTDA_DIST)/
+	mv debian/mtda-service$(MTDA_DIST)/console/__init__.py debian/mtda-common$(MTDA_DIST)/console/
 	mv debian/mtda-service$(MTDA_DIST)/grpc/__init__.py debian/mtda-common$(MTDA_DIST)/grpc/
 	mv debian/mtda-service$(MTDA_DIST)/grpc/mtda_pb2.py debian/mtda-common$(MTDA_DIST)/grpc/
 	mv debian/mtda-service$(MTDA_DIST)/grpc/mtda_pb2_grpc.py debian/mtda-common$(MTDA_DIST)/grpc/
 	:
 	install -m 0755 -d debian/mtda-docker$(MTDA_DIST)/console
-	install -m 0755 -d debian/mtda-docker$(MTDA_DIST)/power
+	install -m 0755 -d debian/mtda-docker$(MTDA_DIST)/machine
 	install -m 0755 -d debian/mtda-docker$(MTDA_DIST)/storage
+	install -m 0755 -d debian/mtda-docker$(MTDA_DIST)/support
 	mv debian/mtda-service$(MTDA_DIST)/console/docker.py debian/mtda-docker$(MTDA_DIST)/console/
-	mv debian/mtda-service$(MTDA_DIST)/power/docker.py debian/mtda-docker$(MTDA_DIST)/power/
+	mv debian/mtda-service$(MTDA_DIST)/machine/docker.py debian/mtda-docker$(MTDA_DIST)/machine/
 	mv debian/mtda-service$(MTDA_DIST)/storage/docker.py debian/mtda-docker$(MTDA_DIST)/storage/
+	mv debian/mtda-service$(MTDA_DIST)/support/docker.py debian/mtda-docker$(MTDA_DIST)/support/
 	install -m 0755 -d debian/mtda-docker/usr/share/doc/mtda-docker/examples/
 	install -m 0644 configs/docker.ini debian/mtda-docker/usr/share/doc/mtda-docker/examples/mtda.ini
 	:

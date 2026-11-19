@@ -18,6 +18,44 @@
 import grpc
 import grpc.aio
 
+# HTTP/2 keepalive applied to both ends of every connection: each side
+# pings the other every 30s (also while no call is active and on
+# long-lived streams carrying no data, e.g. an idle event subscription or
+# NBD tunnel) and drops the connection if the ping is not acknowledged
+# within 10s. This keeps reverse proxies (Traefik) from closing idle
+# streams and detects peers that went away (suspended laptop, network
+# loss) instead of leaving their streams open forever.
+KEEPALIVE_TIME_MS = 30000
+KEEPALIVE_TIMEOUT_MS = 10000
+# the shortest interval at which pings are accepted from the peer
+# (below KEEPALIVE_TIME_MS, so the peer's pings are never rejected as
+# "too many pings")
+MIN_PING_INTERVAL_MS = 20000
+
+KEEPALIVE_OPTIONS = (
+    ('grpc.keepalive_time_ms', KEEPALIVE_TIME_MS),
+    ('grpc.keepalive_timeout_ms', KEEPALIVE_TIMEOUT_MS),
+    ('grpc.keepalive_permit_without_calls', 1),
+    ('grpc.http2.max_pings_without_data', 0),
+    ('grpc.http2.min_ping_interval_without_data_ms', MIN_PING_INTERVAL_MS),
+    ('grpc.http2.min_time_between_pings_ms', MIN_PING_INTERVAL_MS),
+)
+
+
+def channel_options(agent=None):
+    """Options of the channels opened by the clients: keepalive and, when
+    configured, the name used to verify the certificate of the server."""
+    options = KEEPALIVE_OPTIONS
+    server_name = getattr(agent, 'tls_server_name', None)
+    if getattr(agent, 'tls_enabled', False) and server_name:
+        options += (('grpc.ssl_target_name_override', server_name),)
+    return options
+
+
+def server_options():
+    """Options of the gRPC server of the agent (mtda-service)."""
+    return KEEPALIVE_OPTIONS
+
 
 def _read(path):
     if path is None:
@@ -26,56 +64,38 @@ def _read(path):
         return f.read()
 
 
+def _channel_credentials(agent):
+    return grpc.ssl_channel_credentials(
+        root_certificates=_read(getattr(agent, 'tls_ca', None)),
+        private_key=_read(getattr(agent, 'tls_key', None)),
+        certificate_chain=_read(getattr(agent, 'tls_cert', None)))
+
+
 def build_channel(target, agent):
     """Return a gRPC channel to "target" (host:port), secured according to
     the "agent" configuration's [security] tls_* settings, or a plain
     insecure channel when TLS is not enabled (the default, matching
-    MTDA's historical behavior on trusted networks)."""
+    MTDA's historical behavior on trusted networks). agent may be None
+    for an insecure channel."""
 
+    options = channel_options(agent)
     if not getattr(agent, 'tls_enabled', False):
-        return grpc.insecure_channel(target)
-
-    root_certificates = _read(getattr(agent, 'tls_ca', None))
-    certificate_chain = _read(getattr(agent, 'tls_cert', None))
-    private_key = _read(getattr(agent, 'tls_key', None))
-
-    credentials = grpc.ssl_channel_credentials(
-        root_certificates=root_certificates,
-        private_key=private_key,
-        certificate_chain=certificate_chain)
-
-    options = ()
-    server_name = getattr(agent, 'tls_server_name', None)
-    if server_name:
-        options = (('grpc.ssl_target_name_override', server_name),)
-
-    return grpc.secure_channel(target, credentials, options=options)
+        return grpc.insecure_channel(target, options=options)
+    return grpc.secure_channel(target, _channel_credentials(agent),
+                               options=options)
 
 
 def build_aio_channel(target, agent):
     """Same as build_channel(), but returns a grpc.aio channel for use in
     asyncio-based clients (e.g. mtda-www's WebConsole, which streams
-    console/monitor events via grpc.aio so it can be awaited directly
+    console output and events via grpc.aio so it can be awaited directly
     inside Tornado's event loop)."""
 
+    options = channel_options(agent)
     if not getattr(agent, 'tls_enabled', False):
-        return grpc.aio.insecure_channel(target)
-
-    root_certificates = _read(getattr(agent, 'tls_ca', None))
-    certificate_chain = _read(getattr(agent, 'tls_cert', None))
-    private_key = _read(getattr(agent, 'tls_key', None))
-
-    credentials = grpc.ssl_channel_credentials(
-        root_certificates=root_certificates,
-        private_key=private_key,
-        certificate_chain=certificate_chain)
-
-    options = ()
-    server_name = getattr(agent, 'tls_server_name', None)
-    if server_name:
-        options = (('grpc.ssl_target_name_override', server_name),)
-
-    return grpc.aio.secure_channel(target, credentials, options=options)
+        return grpc.aio.insecure_channel(target, options=options)
+    return grpc.aio.secure_channel(target, _channel_credentials(agent),
+                                   options=options)
 
 
 def build_server_credentials(agent):
@@ -135,6 +155,8 @@ def parse_remote(remote):
     """
     if remote is None:
         return remote, None, False
+    if not isinstance(remote, str):
+        raise TypeError(f"expected str or None for remote, got {type(remote).__name__}")
 
     tls = False
     value = remote
