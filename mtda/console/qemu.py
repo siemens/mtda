@@ -18,22 +18,28 @@ import termios
 from mtda.console.interface import ConsoleInterface
 
 
-class QemuConsole(ConsoleInterface):
+class QemuConsole(ConsoleInterface, driver='qemu'):
+    """Serial port of a qemu machine, connected to a pair of pipes
+    (<pipe>.in and <pipe>.out, see mtda.machine.qemu)."""
 
-    def __init__(self, mtda):
-        self.mtda = mtda
-        self.qemu = mtda.power
+    machine = 'qemu'
+
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
+        self.pipe = None
         self.opened = False
 
     """ Configure this console from the provided configuration"""
-    def configure(self, conf, role='console'):
+    def configure(self, conf):
         self.mtda.debug(3, "console.qemu.configure()")
+
+        self.pipe = conf.get('pipe')
+        if not self.pipe:
+            raise ValueError('no pipe configured (requires a qemu machine)')
 
     def probe(self):
         self.mtda.debug(3, "console.qemu.probe()")
-        result = self.qemu.variant == "qemu"
-        self.mtda.debug(3, f"console.qemu.probe(): {str(result)}")
-        return result
+        return True
 
     def open(self):
         self.mtda.debug(3, "console.qemu.open()")
@@ -41,8 +47,8 @@ class QemuConsole(ConsoleInterface):
         result = self.opened
         if self.opened is False:
             try:
-                self.tx = open(self.qemu.serial_in,  mode="wb", buffering=0)
-                self.rx = open(self.qemu.serial_out, mode="rb", buffering=0)
+                self.tx = open(self.pipe + ".in", mode="wb", buffering=0)
+                self.rx = open(self.pipe + ".out", mode="rb", buffering=0)
 
                 result = True
             finally:
@@ -105,7 +111,3 @@ class QemuConsole(ConsoleInterface):
 
         self.mtda.debug(3, f"console.qemu.write(): {str(result)}")
         return result
-
-
-def instantiate(mtda):
-    return QemuConsole(mtda)

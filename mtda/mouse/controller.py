@@ -11,22 +11,19 @@
 
 import abc
 
+from mtda.subsystem import Subsystem
 
-class MouseController(object):
-    __metaclass__ = abc.ABCMeta
 
-    @abc.abstractmethod
-    def configure(self, conf):
-        """ Configure this mouse controller from the provided
-            configuration"""
-        return
-
-    @abc.abstractmethod
-    def probe(self):
-        """ Check presence of the mouse controller"""
-        return
+class MouseController(Subsystem, kind='mouse'):
 
     @abc.abstractmethod
     def move(self, x, y, buttons=0):
         """ Generate a move event"""
         return
+
+    def idle(self):
+        """ Release all buttons"""
+        return
+
+    def before_target_stop(self):
+        self.idle()

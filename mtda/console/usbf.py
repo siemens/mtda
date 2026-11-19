@@ -11,32 +11,28 @@
 
 # Local imports
 from mtda.console.serial import SerialConsole
-from mtda.support.usb import Composite
+from mtda.support.usb import UsbFunction
 
 
-class UsbFunctionConsole(SerialConsole):
+class UsbFunctionConsole(UsbFunction, SerialConsole, driver='usbf'):
 
-    def __init__(self, mtda):
-        super().__init__(mtda)
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
         self.hotplug = True
         self.port = None
         self.rate = 9600
-        Composite.mtda = mtda
 
-    def configure(self, conf, role='console'):
+    def configure(self, conf):
         self.mtda.debug(3, "console.usbf.configure()")
 
         super().configure(conf)
+        index = self.gadget.register('console', name=self.name)
         if self.port is None:
-            self.port = "/dev/ttyGS0" if role == "console" else "/dev/ttyGS1"
-        result = Composite.configure(role, conf)
+            self.port = f"/dev/ttyGS{index}"
+        result = True
 
         self.mtda.debug(3, f"console.usbf.configure(): {result}")
         return result
 
     def configure_systemd(self, dir):
         return None
-
-
-def instantiate(mtda):
-    return UsbFunctionConsole(mtda)

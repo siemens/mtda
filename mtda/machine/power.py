@@ -1,0 +1,653 @@
+# ---------------------------------------------------------------------------
+# Power of the machine (target) of the MTDA agent
+# ---------------------------------------------------------------------------
+#
+# This software is a part of MTDA.
+# Copyright (C) 2026 Siemens AG
+#
+# ---------------------------------------------------------------------------
+# SPDX-License-Identifier: MIT
+# ---------------------------------------------------------------------------
+
+# System imports
+import time
+
+# Local imports
+import mtda.constants as CONSTS
+from mtda.exceptions import PowerError
+from mtda.state import (Busy, Denied, Op, POWER_KEY,
+                        deny_reason, has_board_power, target_status)
+
+# longest wait for a power operation in progress when the agent stops
+STOP_TIMEOUT = 30
+
+
+def parse_script(script):
+    """Python code of a power script from the configuration: lines are
+    indented with "... " as configparser strips leading whitespace."""
+    if script is None:
+        return None
+    return script.replace("... ", "    ")
+
+
+def _reason(e):
+    return str(e) or type(e).__name__
+
+
+class TargetHooks:
+    """Hooks run by the machine during the lifecycle of the target.
+
+    Implemented by the services and drivers registered with the power of
+    the machine (see MachinePower) that need to act when the target is
+    started or stopped (switch power outlets, pause logging, release input
+    devices, bring the network down...). Each phase runs the hook of every
+    listener in the order they were registered, the same order for
+    starting and stopping:
+
+    - starting: before_target_start(), the backend of virtual machines is
+      switched on, on_target_start(), the target is recorded on,
+      after_target_start(), then the power-on script;
+    - stopping: the power-off script, before_target_stop(),
+      on_target_stop(), the backend of virtual machines is switched off,
+      then after_target_stop() if the target was switched off.
+
+    Hooks signal failures by raising (preferably PowerError with a
+    message for the user, reported by the machine), their return value is
+    ignored. The first failure while starting ends the start: the target
+    is then stopped completely, so the hooks run when stopping must
+    tolerate that the start hooks did not run. Failures while stopping are
+    reported, the other hooks still run.
+
+    target_changed() is called with the power status of the target at the
+    end of each start or stop and when a change made outside of the agent
+    is detected: it only reports. refresh_target() is called to detect
+    such changes (periodically and before the target is switched): it may
+    not wait for reservations of the agent state.
+
+    Hooks are run without any lock held, while the power of the target is
+    reserved in the agent state (see mtda.state): other power operations
+    wait meanwhile. Hooks must not run power operations of the target
+    themselves (e.g. Server.target_*()): they are refused."""
+
+    def before_target_start(self):
+        """Called before the target is started."""
+
+    def on_target_start(self):
+        """Called to start the target (e.g. switch a power outlet on)."""
+
+    def after_target_start(self):
+        """Called once the target was started."""
+
+    def before_target_stop(self):
+        """Called before the target is stopped."""
+
+    def on_target_stop(self):
+        """Called to stop the target (e.g. switch a power outlet off)."""
+
+    def after_target_stop(self):
+        """Called once the target was stopped (not if it could not be)."""
+
+    def target_changed(self, status):
+        """Called with the power status of the target at the end of each
+        start or stop (also if it failed) and when a change made outside
+        of the agent was detected."""
+
+    def refresh_target(self):
+        """Called to record the current status of what the listener
+        switches (e.g. read a power outlet)."""
+
+
+class MachinePower:
+    """Power of the target: runs its lifecycle (the hooks of the
+    registered listeners, see TargetHooks, the backend of virtual
+    machines and the power scripts), powers idle targets off and tracks
+    their uptime.
+
+    The backend of virtual machines (qemu, docker) switches the target.
+    The listeners may power it as well (e.g. the power outlets of physical
+    machines): the power status of the target is derived from the status
+    of the backend and of the board outlets recorded in the agent state
+    (see mtda.state.target_status()). A physical machine without board
+    outlets cannot be powered: it is assumed on.
+
+    Power operations reserve the power of the target in the agent state
+    (see mtda.state) together with the shared storages attached to it
+    when it is powered on: the rules of the state may refuse them (e.g.
+    powering the target on while such a storage is leased) and other
+    operations on these resources wait meanwhile. The lifecycle runs
+    without any lock held.
+
+    Changes made outside of the agent are detected by refresh() (called
+    periodically by the agent and before the target is switched): the
+    listeners then learn the new status with target_changed()."""
+
+    OP_ON = Op.POWER_ON
+    OP_OFF = Op.POWER_OFF
+    OP_TOGGLE = Op.POWER_TOGGLE
+    key = POWER_KEY
+
+    def __init__(self, server, machine):
+        self.server = server
+        self.machine = machine
+        self.timeout = CONSTS.DEFAULTS.POWER_TIMEOUT * 60
+        self.on_script = None
+        self.off_script = None
+        self._expiry = None
+        self._listeners = []
+        server.state.set_power_observer(self._changed_outside)
+
+    def debug(self, level, msg):
+        self.server.debug(level, msg)
+
+    # -- listeners -----------------------------------------------------------
+
+    def register(self, listener, index=None):
+        """Run the TargetHooks of listener during the lifecycle of the
+        target, at the given position among the listeners (last if
+        None)."""
+        if listener not in self._listeners:
+            if index is None:
+                self._listeners.append(listener)
+            else:
+                self._listeners.insert(index, listener)
+
+    def unregister(self, listener):
+        if listener in self._listeners:
+            self._listeners.remove(listener)
+
+    @property
+    def listeners(self):
+        """Registered listeners, in the order their hooks are run."""
+        return tuple(self._listeners)
+
+    # -- backend -------------------------------------------------------------
+
+    @property
+    def backend(self):
+        return self.machine.backend
+
+    @property
+    def virtual(self):
+        """Whether the backend switches the target."""
+        return self.backend.supports_power is True
+
+    @property
+    def controllable(self):
+        """Whether the agent controls the power of the target."""
+        return self.virtual or has_board_power(self.server.state.snapshot())
+
+    def _backend_status(self):
+        """Power status reported by the backend (UNSURE if it could not
+        tell)."""
+        try:
+            return self.backend.power_status()
+        except Exception as e:
+            self.debug(1, f"power: backend status: {_reason(e)}")
+            return CONSTS.POWER.UNSURE
+
+    def _backend_switch(self, status):
+        """Switch the backend to status (once) and record the status it
+        then reports. Failures are reported, returns whether it was
+        switched."""
+        action = self.backend.power_on if status == CONSTS.POWER.ON \
+            else self.backend.power_off
+        exception = None
+        try:
+            action()
+        except Exception as e:
+            exception = e
+        observed = self._backend_status()
+        self.server.state.set_power(backend=observed)
+        if observed == status:
+            return True
+        msg = f'the target could not be switched {status.lower()}'
+        if exception is not None:
+            msg = f'{msg}: {_reason(exception)}'
+        self.server.error(msg)
+        return False
+
+    # -- configuration -------------------------------------------------------
+
+    def load_config(self, parser):
+        self.debug(3, "power.load_config()")
+
+        self.timeout = int(parser.get(
+            'timeouts', 'power',
+            fallback=CONSTS.DEFAULTS.POWER_TIMEOUT)) * 60
+
+        state = self.server.state
+        if not self.virtual:
+            state.set_power(backend=None)
+        elif state.snapshot().power.backend is None:
+            state.set_power(backend=CONSTS.POWER.UNSURE)
+
+        if parser.has_section('scripts'):
+            scripts = parser['scripts']
+            self.on_script = parse_script(scripts.get('power on', None))
+            self.off_script = parse_script(scripts.get('power off', None))
+        else:
+            self.on_script = parse_script("scripts.power_on()")
+            self.off_script = parse_script("scripts.power_off()")
+        self._load_device_scripts()
+
+    def _env_for_script(self):
+        import gevent
+        import mtda.scripts
+
+        env = self.server.env
+        return {
+            "env": env,
+            "mtda": self.server,
+            "scripts": mtda.scripts,
+            "sleep": gevent.sleep,
+            "variant": env.get('variant', 'unknown')
+        }
+
+    def _load_device_scripts(self):
+        import mtda.scripts
+
+        env = self._env_for_script()
+        mtda.scripts.load_device_scripts(env['variant'], env)
+        for e in env.keys():
+            setattr(mtda.scripts, e, env[e])
+
+    def run_on_script(self):
+        self.debug(3, "power.run_on_script()")
+
+        result = None
+        if self.on_script:
+            self.debug(4, f"power.run_on_script(): {self.on_script}")
+            result = exec(self.on_script, self._env_for_script())
+
+        self.debug(3, f"power.run_on_script(): {str(result)}")
+        return result
+
+    def run_off_script(self):
+        self.debug(3, "power.run_off_script()")
+
+        if self.off_script:
+            exec(self.off_script, self._env_for_script())
+
+    # -- agent state ---------------------------------------------------------
+
+    def _state(self):
+        return self.server.state.snapshot().power
+
+    def _set_status(self, status):
+        """Record status in the agent state, returns whether it was (not
+        if the power is reserved by another thread)."""
+        return self.server.state.set_power(status=status)
+
+    def _reserve(self, op, session, transition):
+        """Reserve the power for op."""
+        return self.server.state.reserve(op, session, transition=transition)
+
+    def _run(self, op, session, transition, act):
+        """Reserve the power for op and run act(reservation), returns its
+        result."""
+        r = self._reserve(op, session, transition)
+        with r:
+            result = act(r)
+            r.commit()
+        return result
+
+    def _system_off(self, transition, timeout=None, refresh=False):
+        """Power the target off for the agent itself, returns whether it was.
+        The status of the target is refreshed first if refresh (without
+        reporting it: the listeners learn the status it ends with)."""
+        r = self.server.state.reserve(self.OP_OFF,
+                                      transition=transition, timeout=timeout)
+        with r:
+            if refresh:
+                self.refresh()
+            result = self.stop_target()
+            r.commit()
+        return result
+
+    # -- life cycle ----------------------------------------------------------
+
+    def start(self):
+        # start from a known state: the agent fails to start otherwise (to
+        # be restarted once the power controller is reachable)
+        if self.controllable:
+            try:
+                result = self._system_off('powering off', refresh=True)
+            except Exception as e:
+                raise PowerError('the target could not be switched off: '
+                                 f'{e}') from e
+            if result is not True:
+                raise PowerError('the target could not be switched off')
+        else:
+            self.refresh()
+            # assume the target is on if we cannot control its power
+            self._set_status(CONSTS.POWER.ON)
+            self._run_phase('after_target_start', stop_on_failure=False)
+
+    def stop(self):
+        # leave the target, its outlets and USB functions off (as when
+        # starting): failures are reported, the agent stops anyway
+        if self.controllable:
+            try:
+                result = self._system_off('powering off (stopping)',
+                                          timeout=STOP_TIMEOUT)
+                reason = ''
+            except Exception as e:
+                result, reason = False, f': {e}'
+            if result is not True:
+                self.server.error('the target could not be switched off as '
+                                  f'the agent stopped{reason}')
+
+    # -- lifecycle of the target ---------------------------------------------
+
+    def _run_phase(self, hook, stop_on_failure):
+        """Run hook of every listener: failures are reported, the first one
+        ends the phase if stop_on_failure. Returns whether none failed."""
+        result = True
+        for listener in list(self._listeners):
+            try:
+                getattr(listener, hook)()
+            except Exception as e:
+                self.debug(1, f"power: {type(listener).__name__}.{hook}() "
+                              f"failed: {_reason(e)}")
+                self.server.error(_reason(e))
+                result = False
+                if stop_on_failure:
+                    break
+        return result
+
+    def _changed(self, status):
+        """End of a start or stop: the listeners learn the new status
+        (already recorded in the agent state)."""
+        self._expiry = None
+        self._notify(status)
+
+    def _notify(self, status):
+        """Call target_changed() of each listener, their failures are
+        reported."""
+        for listener in list(self._listeners):
+            try:
+                listener.target_changed(status)
+            except Exception as e:
+                self.server.error(f'{type(listener).__name__}.target_changed'
+                                  f'({status}) failed: {_reason(e)}')
+
+    def _start_sequence(self):
+        """Steps of start_target(), returns whether they all succeeded (the
+        first failure ends them)."""
+        if not self._run_phase('before_target_start', stop_on_failure=True):
+            return False
+        if self.virtual and not self._backend_switch(CONSTS.POWER.ON):
+            return False
+        if not self._run_phase('on_target_start', stop_on_failure=True):
+            return False
+        # the target is on: hooks and scripts that follow get it recorded
+        self._set_status(CONSTS.POWER.ON)
+        if not self._run_phase('after_target_start', stop_on_failure=True):
+            return False
+        try:
+            self.run_on_script()
+        except Exception as e:
+            self.server.error(f'power on script failed: {_reason(e)}')
+            return False
+        return True
+
+    def start_target(self):
+        """Start the target (with the power reserved): a failure stops it
+        completely (see stop_target()). Returns whether it was started."""
+        if not self.controllable:
+            return False
+        if not self._start_sequence():
+            self.stop_target()
+            return False
+        self._changed(CONSTS.POWER.ON)
+        return True
+
+    def stop_target(self):
+        """Stop the target (with the power reserved): every step is run,
+        failures are reported. Returns whether it was stopped."""
+        result = True
+        try:
+            self.run_off_script()
+        except Exception as e:
+            self.server.error(f'power off script failed: {_reason(e)}')
+            result = False
+        if not self._run_phase('before_target_stop', stop_on_failure=False):
+            result = False
+
+        switched = self._run_phase('on_target_stop', stop_on_failure=False)
+        if self.virtual and not self._backend_switch(CONSTS.POWER.OFF):
+            switched = False
+        status = target_status(self.server.state.snapshot())
+        if status is None:
+            # nothing powers the target: assumed off
+            status = CONSTS.POWER.OFF
+
+        if switched and status == CONSTS.POWER.OFF:
+            if not self._run_phase('after_target_stop',
+                                   stop_on_failure=False):
+                result = False
+        else:
+            # the target may still be on: what it uses is left as is
+            if switched:
+                self.server.error('the target could not be switched off')
+            elif status == CONSTS.POWER.OFF:
+                status = CONSTS.POWER.UNSURE
+            result = False
+        self._set_status(status)
+        self._changed(status)
+        return result
+
+    def refresh(self):
+        """Record the current status of the backend (virtual machines) and
+        of the listeners (see TargetHooks.refresh_target()), skipping what
+        another thread is switching (see mtda.state.AgentState.record()). The power status of the target is
+        derived from it by the agent state if the power is not in
+        transition."""
+        if self.virtual:
+            self.server.state.record(self.key, 'backend',
+                                     self._backend_status)
+        for listener in list(self._listeners):
+            try:
+                listener.refresh_target()
+            except Exception as e:
+                self.debug(1, f"power: {type(listener).__name__}."
+                              f"refresh_target() failed: {_reason(e)}")
+
+    def _current(self):
+        """Refresh the status of the target (with the power reserved) and
+        return it: a change made outside of the agent is recorded and
+        reported first."""
+        self.refresh()
+        snapshot = self.server.state.snapshot()
+        status = target_status(snapshot)
+        if status is None:
+            return snapshot.power.status
+        if status != snapshot.power.status:
+            self._set_status(status)
+            self._changed_outside(status)
+        return status
+
+    def _switch(self, status):
+        """Start or stop the target (with the power reserved), unless it
+        already is."""
+        if self._current() == status:
+            return True
+        if status == CONSTS.POWER.ON:
+            return self.start_target()
+        return self.stop_target()
+
+    def on(self, session=None):
+        """Power the target on for session."""
+        self.debug(3, "power.on()")
+
+        self.server.session_ping(session)
+        result = self._run(self.OP_ON, session, 'powering on',
+                           lambda r: self._switch(CONSTS.POWER.ON))
+        if result is None:
+            result = False
+
+        self.debug(3, f"power.on(): {result}")
+        return result
+
+    def off(self, session=None):
+        """Power the target off for session."""
+        self.debug(3, "power.off()")
+
+        self.server.session_ping(session)
+        result = self._run(self.OP_OFF, session, 'powering off',
+                           lambda r: self._switch(CONSTS.POWER.OFF))
+        if result is None:
+            result = False
+
+        self.debug(3, f"power.off(): {result}")
+        return result
+
+    def status(self, session=None):
+        self.debug(3, "power.status()")
+
+        # an operation switching it is waited for, its own thread (e.g. a
+        # power script) gets the status recorded so far
+        state = self.server.state.settled(self.key)
+        result = CONSTS.POWER.UNSURE if state is None else state.status
+
+        self.debug(3, f"power.status(): {result}")
+        return result
+
+    def toggle(self, session=None):
+        self.debug(3, "power.toggle()")
+
+        def toggle(r):
+            status = self._current()
+            if status == CONSTS.POWER.OFF:
+                # the rules of a power on apply
+                r.check(self.OP_ON)
+                if self.start_target() is True:
+                    return CONSTS.POWER.ON
+            elif status == CONSTS.POWER.ON:
+                if self.stop_target() is True:
+                    return CONSTS.POWER.OFF
+            return CONSTS.POWER.UNSURE
+
+        self.server.session_ping(session)
+        result = self._run(self.OP_TOGGLE, session, 'toggling', toggle)
+        if result is None:
+            result = CONSTS.POWER.LOCKED
+
+        self.debug(3, f"power.toggle(): {result}")
+        return result
+
+    # -- changes made outside of the agent -----------------------------------
+
+    def _changed_outside(self, status):
+        """The power status of the target changed outside of the agent
+        (see mtda.state.AgentState.set_power_observer()): the listeners
+        learn it."""
+        self.debug(2, f"power status changed to {status} outside of the "
+                      "agent")
+        if status == CONSTS.POWER.ON:
+            self._check_storages()
+        self._notify(status)
+
+    def _check_storages(self):
+        """Report the leased storages the target may use: it was powered on
+        outside of the agent, which could not refuse it."""
+        reason = deny_reason(self.server.state.snapshot(), Op.POWER_ON)
+        if reason is not None:
+            self.server.error(f"the target was powered on outside of the "
+                              f"agent while {reason}: data may be lost")
+
+    # -- firmware ------------------------------------------------------------
+
+    def firmware(self, mode=None, session=None):
+        """Firmware of the machine, switched to mode if given: the target
+        is powered off, the firmware switched (which may restart the
+        machine) and the target powered on again if it was on."""
+        self.debug(3, "power.firmware()")
+
+        self.server.session_ping(session)
+        backend = self.backend
+        if not backend.supports_firmware:
+            raise NotImplementedError(
+                f'firmware is not supported for {backend.type} machines')
+        result = backend.firmware()
+        if mode is not None and mode != result:
+            backend.check_firmware(mode)
+            try:
+                r = self.server.state.reserve(Op.FIRMWARE, session,
+                                              transition='switching firmware')
+            except Denied as e:
+                raise Denied(f'cannot change firmware: {e.reason}') from None
+            with r:
+                result = self._switch_firmware(backend, mode)
+                r.commit()
+
+        self.debug(3, f"power.firmware(): {result}")
+        return result
+
+    def _switch_firmware(self, backend, mode):
+        result = backend.firmware()
+        if mode != result:
+            was_on = self._current() == CONSTS.POWER.ON
+            if was_on and self.stop_target() is not True:
+                raise RuntimeError('cannot change firmware: power off '
+                                   'failed')
+            result = backend.firmware(mode)
+            if was_on:
+                self.start_target()
+        return result
+
+    # -- sessions, idle power off and uptime ---------------------------------
+
+    def is_owner(self, session=None):
+        if not self.controllable:
+            return True
+        return self.server.is_lock_owner(session)
+
+    def uptime(self):
+        on_since = self._state().on_since
+        if on_since is None:
+            return 0
+        return time.monotonic() - on_since
+
+    def set_timeout(self, timeout):
+        """Change the idle timeout, returns the previous one."""
+        result = self.timeout
+        self.timeout = timeout
+        if timeout == 0:
+            self._expiry = None
+        return result
+
+    def sessions_changed(self, event):
+        """Arm the auto power-off timer when the last session is gone and
+        disarm it when sessions are active again."""
+        if event == CONSTS.SESSION.NONE:
+            if self.timeout > 0:
+                self._expiry = time.monotonic() + self.timeout
+                self.debug(2, "device will be powered down in "
+                              f"{self.timeout} seconds")
+        elif event == CONSTS.SESSION.RUNNING:
+            self._expiry = None
+
+    def check_idle(self):
+        """Power the target off when the auto power-off timer expired
+        (retried later if a power operation is in progress or it failed).
+        Outlets not following the target are left as they are."""
+        if self._expiry is not None and time.monotonic() > self._expiry:
+            expiry = self._expiry
+            try:
+                result = self._system_off('powering off (idle)', timeout=0)
+            except Busy:
+                return
+            except Exception as e:
+                # retried at the next check
+                self.debug(1, f"idle power off failed: {e}")
+                self._expiry = expiry
+                return
+            if result is not True:
+                # retried at the next check
+                self.debug(1, "idle power off failed")
+                self._expiry = expiry
+                return
+            self._expiry = None
+            self.debug(2, "device powered down after "
+                          f"{self.timeout} seconds of inactivity")

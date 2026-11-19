@@ -18,33 +18,31 @@ from mtda.console.interface import ConsoleInterface
 from mtda.utils import SystemdDeviceUnit
 
 
-class SerialConsole(ConsoleInterface):
+class SerialConsole(ConsoleInterface, driver='serial'):
 
-    def __init__(self, mtda):
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
         self.ser = None
-        self.mtda = mtda
         self.port = "/dev/ttyUSB0"
         self.rate = 115200
         self.opened = False
-        self.role = 'console'
         self.hotplug = False
 
     """ Configure this console from the provided configuration"""
-    def configure(self, conf, role='console'):
+    def configure(self, conf):
         self.mtda.debug(3, "console.serial.configure()")
 
         if 'port' in conf:
             self.port = conf['port']
         if 'rate' in conf:
             self.rate = int(conf['rate'], 10)
-        self.role = role
 
     def configure_systemd(self, dir):
         self.mtda.debug(3, "console.serial.configure_systemd()")
 
         result = None
         if self.port is not None:
-            dropin = os.path.join(dir, f'auto-dep-{self.role}.conf')
+            dropin = os.path.join(dir, f'auto-dep-console-{self.name}.conf')
             SystemdDeviceUnit.create_device_dependency(dropin, self.port)
 
         self.mtda.debug(3, f"console.serial.configure_systemd(): {result}")
@@ -133,7 +131,3 @@ class SerialConsole(ConsoleInterface):
 
         self.mtda.debug(3, f"console.serial.write(): {str(result)}")
         return result
-
-
-def instantiate(mtda):
-    return SerialConsole(mtda)

@@ -15,11 +15,11 @@ import struct
 
 # Local imports
 from mtda.mouse.controller import MouseController
-from mtda.support.usb import Composite
+from mtda.support.usb import UsbFunction
 import mtda.constants as CONSTS
 
 
-class HidMouseController(MouseController):
+class HidMouseController(UsbFunction, MouseController, driver='hid'):
 
     LEFT_BUTTON = 0x01
     RIGHT_BUTTON = 0x02
@@ -28,16 +28,15 @@ class HidMouseController(MouseController):
     # Timeout (seconds) for writes
     TIMEOUT = 1
 
-    def __init__(self, mtda):
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
         self.dev = None
         self.fd = None
-        self.mtda = mtda
-        Composite.mtda = mtda
 
     def configure(self, conf):
         self.mtda.debug(3, "mouse.hid.configure()")
 
-        result = Composite.configure('mouse', conf)
+        result = self.gadget.register('mouse')
         if 'device' in conf:
             self.dev = conf['device']
         else:
@@ -86,6 +85,9 @@ class HidMouseController(MouseController):
         self.mtda.debug(3, f"mouse.hid.idle(): {result}")
         return result
 
+    def gadget_removed(self):
+        self.idle()
+
     def move(self, x, y, buttons=0):
         self.mtda.debug(3, f"mouse.hid.move({x}, {y}, {buttons})")
 
@@ -98,7 +100,3 @@ class HidMouseController(MouseController):
 
         self.mtda.debug(3, f"mouse.hid.move(): {result}")
         return result
-
-
-def instantiate(mtda):
-    return HidMouseController(mtda)

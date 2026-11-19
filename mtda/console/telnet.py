@@ -18,19 +18,19 @@ from telnetlib import Telnet
 from mtda.console.interface import ConsoleInterface
 
 
-class TelnetConsole(ConsoleInterface):
+class TelnetConsole(ConsoleInterface, driver='telnet'):
 
-    def __init__(self, mtda):
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
         self.telnet = None
         self.host = "localhost"
-        self.mtda = mtda
         self.port = 23
         self.opened = False
         self.delay = 5
         self.timeout = 10
 
     """ Configure this console from the provided configuration"""
-    def configure(self, conf, role='console'):
+    def configure(self, conf):
         self.mtda.debug(3, "console.telnet.configure()")
 
         if 'host' in conf:
@@ -133,7 +133,3 @@ class TelnetConsole(ConsoleInterface):
 
         self.mtda.debug(3, f"console.telnet.write(): {str(result)}")
         return result
-
-
-def instantiate(mtda):
-    return TelnetConsole(mtda)

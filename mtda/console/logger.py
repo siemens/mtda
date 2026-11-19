@@ -16,16 +16,19 @@ import sys
 import threading
 import time
 
+# Local imports
+import mtda.constants as CONSTS
+
 
 class ConsoleLogger:
 
-    def __init__(self, mtda, console, socket=None, power=None, topic=b'CON'):
+    def __init__(self, mtda, console, socket=None, topic=None):
         self.mtda = mtda
         self.console = console
         self._prompt = "=> "
-        self.power = power
         self.prints = True
         self.rx_active = threading.Event()
+        self._pauses = 0
         self.rx_alive = False
         self.rx_thread = None
         self.rx_queue = bytearray()
@@ -33,11 +36,30 @@ class ConsoleLogger:
         self.rx_lock = threading.Lock()
         self.rx_cond = threading.Condition(self.rx_lock)
         self.socket = socket
-        self.topic = topic
+        self.topic = topic or CONSTS.console_topic('console')
         self.basetime = 0
         self.timestamps = False
         self._time_from = None
         self._time_until = None
+        # called with the bytes received, before anything is done with them
+        self._listeners = []
+
+    def add_listener(self, listener):
+        """Call listener(data) with the bytes received from the console as
+        they are received (not timestamped, whether they are printed or
+        not), from the thread reading the console: it shall not block."""
+        if listener not in self._listeners:
+            self._listeners = self._listeners + [listener]
+
+    def remove_listener(self, listener):
+        self._listeners = [x for x in self._listeners if x != listener]
+
+    def _notify_listeners(self, data):
+        for listener in self._listeners:
+            try:
+                listener(data)
+            except Exception as e:
+                self.mtda.debug(1, f"console.logger: listener failed: {e}")
 
     def start(self):
         self.rx_alive = True
@@ -47,10 +69,12 @@ class ConsoleLogger:
         self.rx_thread.start()
 
     def stop(self):
+        self.rx_alive = False
         self.pause()
         with self.rx_lock:
-            self.rx_alive = False
             self.rx_cond.notify()
+        # wake the reader up so it exits
+        self.rx_active.set()
 
     def _clear(self):
         self.rx_buffer.clear()
@@ -61,17 +85,11 @@ class ConsoleLogger:
             self._clear()
 
     def _dump(self, flush=True):
-        data = ""
-        lines = len(self.rx_buffer)
-        while lines > 0:
-            line = self.rx_buffer.popleft().decode("utf-8", "ignore")
-            data = data + line
-            lines = lines - 1
-        line = self.rx_queue.decode("utf-8", "ignore")
-        data = data + line
+        """Content of the ring buffer, emptied if flush is True."""
+        data = b"".join(self.rx_buffer) + bytes(self.rx_queue)
         if flush:
-            self.rx_queue = bytearray()
-        return data
+            self._clear()
+        return data.decode("utf-8", "ignore")
 
     def dump(self):
         with self.rx_lock:
@@ -213,6 +231,8 @@ class ConsoleLogger:
             self._print(data)
 
     def process_rx(self, data):
+        self._notify_listeners(bytes(data))
+
         # Initialize basetime on the 1st byte we receive
         if not self.basetime:
             self.basetime = time.time()
@@ -292,12 +312,19 @@ class ConsoleLogger:
 
         while self.rx_alive is True:
             self.rx_active.wait()
+            if self.rx_alive is False:
+                break
 
             try:
+                pauses = self._pauses
                 data = con.read(con.pending() or 1)
                 self.process_rx(data)
                 continue
             except (IOError, TypeError):
+                if (self.rx_alive is False or pauses != self._pauses or
+                        not self.rx_active.is_set()):
+                    # the console was closed by pause() or stop()
+                    continue
                 error = sys.exc_info()[0]
 
             try:
@@ -320,6 +347,8 @@ class ConsoleLogger:
 
         with self.rx_lock:
             self.rx_active.clear()
+            # reads failing from now on are due to the console being closed
+            self._pauses += 1
             result = self.console.close()
 
         self.mtda.debug(3, f"console.logger.pause(): {result}")

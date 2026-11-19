@@ -82,10 +82,10 @@ class PowerSwitch(Accessory):
         return result
 
 
-class HomeKitAssistant(Assistant):
+class HomeKitAssistant(Assistant, driver='homekit'):
 
-    def __init__(self, mtda):
-        self.mtda = mtda
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
         self.accessory = None
         self.drv = None
         self.name = "MTDA"
@@ -113,7 +113,7 @@ class HomeKitAssistant(Assistant):
     def probe(self):
         return True
 
-    def power_changed(self, status):
+    def target_changed(self, status):
         self.accessory.relay_changed(status)
 
     def start(self):
@@ -127,7 +127,3 @@ class HomeKitAssistant(Assistant):
     def stop(self):
         if self.drv:
             self.drv.stop()
-
-
-def instantiate(mtda):
-    return HomeKitAssistant(mtda)

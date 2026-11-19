@@ -11,19 +11,10 @@
 
 import abc
 
+from mtda.subsystem import Subsystem
 
-class NetworkController(object):
-    __metaclass__ = abc.ABCMeta
 
-    @abc.abstractmethod
-    def configure(self, conf):
-        """ Configure this network controller from the provided configuration"""
-        return
-
-    @abc.abstractmethod
-    def probe(self):
-        """ Check presence of the network controller"""
-        return
+class NetworkController(Subsystem, kind='network'):
 
     @abc.abstractmethod
     def up(self):
@@ -34,3 +25,6 @@ class NetworkController(object):
     def down(self):
         """ Bring-down the network interface"""
         return
+
+    def before_target_stop(self):
+        self.down()

@@ -11,21 +11,22 @@
 
 import abc
 
+from mtda.subsystem import Subsystem
 
-class Assistant(object):
-    __metaclass__ = abc.ABCMeta
 
-    @abc.abstractmethod
-    def configure(self, conf):
-        """ Configure this assistant from the provided configuration"""
-        return
-
-    @abc.abstractmethod
-    def probe(self):
-        """ Check presence of the assistant"""
-        return
+class Assistant(Subsystem, kind='assistant'):
 
     @abc.abstractmethod
     def start(self):
         """ Start the assistant"""
         return
+
+    def stop(self):
+        """ Stop the assistant"""
+        return
+
+    def activate(self):
+        self.start()
+
+    def deactivate(self):
+        self.stop()

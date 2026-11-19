@@ -11,25 +11,18 @@
 
 import abc
 
+from mtda.subsystem import Subsystem
 
-class KeyboardController(object):
-    __metaclass__ = abc.ABCMeta
 
-    @abc.abstractmethod
-    def configure(self, conf):
-        """ Configure this keyboard controller from the provided
-            configuration"""
-        return
-
-    @abc.abstractmethod
-    def probe(self):
-        """ Check presence of the keyboard controller"""
-        return
+class KeyboardController(Subsystem, kind='keyboard'):
 
     @abc.abstractmethod
     def idle(self):
         """ Put the keyboard controller in idle state"""
         return
+
+    def before_target_stop(self):
+        self.idle()
 
     @abc.abstractmethod
     def backspace(self, repeat=1, ctrl=False, shift=False, alt=False,
@@ -124,4 +117,22 @@ class KeyboardController(object):
 
     @abc.abstractmethod
     def tab(self, repeat=1, ctrl=False, shift=False, alt=False, meta=False):
+        return False
+
+    # navigation keys: drivers not supporting them return False
+
+    def pgup(self, repeat=1, ctrl=False, shift=False, alt=False, meta=False):
+        return False
+
+    def pgdn(self, repeat=1, ctrl=False, shift=False, alt=False, meta=False):
+        return False
+
+    def home(self, repeat=1, ctrl=False, shift=False, alt=False, meta=False):
+        return False
+
+    def end(self, repeat=1, ctrl=False, shift=False, alt=False, meta=False):
+        return False
+
+    def delete(self, repeat=1, ctrl=False, shift=False, alt=False,
+               meta=False):
         return False

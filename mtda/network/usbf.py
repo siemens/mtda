@@ -10,20 +10,21 @@
 # ---------------------------------------------------------------------------
 
 # System imports
-from distutils.util import strtobool
 import ipaddress
 import os
 import subprocess
 
 # Local imports
 from mtda.network.controller import NetworkController
-from mtda.support.usb import Composite
-from mtda.utils import System
+from mtda.support.usb import UsbFunction
+from mtda.utils import System, strtobool
 
 
-class UsbFunctionController(NetworkController):
+class UsbFunctionController(UsbFunction, NetworkController,
+                            driver='usbf'):
 
-    def __init__(self, mtda):
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
         self.device = None
         self.dhcp = True
         self.dhcp_pid_file = None
@@ -31,8 +32,6 @@ class UsbFunctionController(NetworkController):
         self.gateway = True
         self.ipv4 = "192.168.7.1/24"
         self.peer = None
-        self.mtda = mtda
-        Composite.mtda = mtda
 
     """ Configure this network controller from the provided configuration"""
     def configure(self, conf):
@@ -41,11 +40,11 @@ class UsbFunctionController(NetworkController):
         if 'ipv4' in conf:
             self.ipv4 = conf['ipv4']
         if 'dhcp' in conf:
-            self.dhcp = bool(strtobool(conf['dhcp']))
+            self.dhcp = strtobool(conf['dhcp'])
         if 'forward' in conf:
             self.forward_rules = self._parse_forward(conf['forward'])
         if 'gateway' in conf:
-            self.gateway = bool(strtobool(conf['gateway']))
+            self.gateway = strtobool(conf['gateway'])
         if 'peer' in conf:
             self.peer = ipaddress.IPv4Address(conf['peer'])
 
@@ -55,13 +54,20 @@ class UsbFunctionController(NetworkController):
         self.mtda.debug(2, f'agent at {addr.ip}')
         self.mtda.debug(2, f'device (peer) at {self.peer}')
 
-        result = Composite.configure('network', conf)
+        result = self.gadget.register('network')
 
         self.mtda.debug(3, f"network.usbf.configure(): {result}")
         return result
 
     def probe(self):
         return True
+
+    def gadget_installed(self):
+        self.up()
+
+    def gadget_removed(self):
+        # also when the power on failed: the network may be partially up
+        self.down()
 
     def _clean_dhcp(self):
         for f in ['conf', 'leases', 'log', 'pid']:
@@ -188,8 +194,8 @@ class UsbFunctionController(NetworkController):
     def up(self):
         self.mtda.debug(3, "network.usbf.up()")
 
-        ecm = os.path.join(Composite.path, "functions/ecm.usb0")
-        ifname = os.path.join(ecm, "ifname")
+        ncm = os.path.join(self.gadget.path, "functions/ncm.usb0")
+        ifname = os.path.join(ncm, "ifname")
         if os.path.exists(ifname) is True:
             with open(ifname) as f:
                 self.device = f.read().strip()
@@ -197,7 +203,7 @@ class UsbFunctionController(NetworkController):
         else:
             raise RuntimeError(f'{ifname} does not exist!')
 
-        host_addr = os.path.join(ecm, "host_addr")
+        host_addr = os.path.join(ncm, "host_addr")
         if os.path.exists(host_addr) is True:
             with open(host_addr) as f:
                 self.host_addr = f.read().strip().replace('\0', '')
@@ -206,7 +212,7 @@ class UsbFunctionController(NetworkController):
         else:
             raise RuntimeError(f'{host_addr} does not exist!')
 
-        cmd = ["/sbin/ip", "addr", "add", self.ipv4, "dev",  self.device]
+        cmd = ["/sbin/ip", "addr", "replace", self.ipv4, "dev",  self.device]
         subprocess.check_call(cmd)
 
         cmd = ["/sbin/ip", "link", "set", "dev", self.device, "up"]
@@ -236,23 +242,34 @@ class UsbFunctionController(NetworkController):
                                f"bringing {self.device} down")
 
             if self.gateway:
-                self._gateway_rules(remove=True)
+                try:
+                    self._gateway_rules(remove=True)
+                except Exception as e:
+                    self.mtda.debug(1, f"network.usbf.down: gateway rules: {e}")
             if self.forward_rules:
-                self._remove_forward_rules()
+                try:
+                    self._remove_forward_rules()
+                except Exception as e:
+                    self.mtda.debug(1, f"network.usbf.down: forward rules: {e}")
             if self.dhcp is True:
-                self._stop_dhcp()
+                try:
+                    self._stop_dhcp()
+                except Exception as e:
+                    self.mtda.debug(1, f"network.usbf.down: dhcp: {e}")
 
-            cmd = ["/sbin/ip", "addr", "del", self.ipv4, "dev",  self.device]
-            subprocess.check_call(cmd)
+            try:
+                cmd = ["/sbin/ip", "addr", "del", self.ipv4, "dev",  self.device]
+                subprocess.check_call(cmd)
+            except Exception as e:
+                self.mtda.debug(1, f"network.usbf.down: removing addr: {e}")
 
-            cmd = ["/sbin/ip", "link", "set", "dev", self.device, "down"]
-            subprocess.check_call(cmd)
+            try:
+                cmd = ["/sbin/ip", "link", "set", "dev", self.device, "down"]
+                subprocess.check_call(cmd)
+            except Exception as e:
+                self.mtda.debug(1, f"network.usbf.down: link down: {e}")
 
             self.device = None
             self.host_addr = None
 
         self.mtda.debug(3, "network.usbf.down: exit")
-
-
-def instantiate(mtda):
-    return UsbFunctionController(mtda)
