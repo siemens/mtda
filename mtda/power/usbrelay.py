@@ -20,12 +20,12 @@ from mtda.power.controller import PowerController
 import mtda.constants as CONSTS
 
 
-class UsbRelayPowerController(PowerController):
+class UsbRelayPowerController(PowerController, driver='usbrelay'):
 
-    def __init__(self, mtda):
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
         self.dev = None
         self.exe = "/usr/bin/usbrelay"
-        self.mtda = mtda
         self.lines = []
 
     def configure(self, conf):
@@ -112,7 +112,3 @@ class UsbRelayPowerController(PowerController):
         except subprocess.CalledProcessError:
             return False
         return True
-
-
-def instantiate(mtda):
-    return UsbRelayPowerController(mtda)
