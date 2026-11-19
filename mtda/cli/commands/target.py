@@ -1,0 +1,181 @@
+# ---------------------------------------------------------------------------
+# target commands of the MTDA command line interface
+# ---------------------------------------------------------------------------
+#
+# This software is a part of MTDA.
+# Copyright (C) 2026 Siemens AG
+#
+# ---------------------------------------------------------------------------
+# SPDX-License-Identifier: MIT
+# ---------------------------------------------------------------------------
+
+import time
+
+import click
+
+from mtda.cli.errors import CliError, MtdaGroup
+from mtda.cli.options import pass_context
+from mtda.cli.output import format_uptime
+
+
+@click.group('target', cls=MtdaGroup)
+def target_group():
+    """Power control the device."""
+
+
+def unpack_owner_info(owner_info):
+    """(owner, remaining seconds, reason) of the lock of the target."""
+    if isinstance(owner_info, tuple) and len(owner_info) >= 3:
+        return owner_info[0], owner_info[1], owner_info[2]
+    if isinstance(owner_info, tuple) and len(owner_info) == 2:
+        return owner_info[0], owner_info[1], None
+    return None, 0, None
+
+
+def lock_record(client):
+    """Lock of the target: whether it is locked, by which owner, for how
+    many seconds and why (None if it is not locked)."""
+    owner, remaining, reason = unpack_owner_info(
+        client.target_owner(details=True))
+    if not owner:
+        return {'locked': False, 'owner': None, 'remaining': None,
+                'reason': None}
+    return {'locked': True, 'owner': owner, 'remaining': remaining,
+            'reason': reason}
+
+
+def lock_details(lock):
+    reason = f", reason: {lock['reason']}" if lock['reason'] else ""
+    return f"{lock['remaining']}s remaining{reason}"
+
+
+@target_group.command('on')
+@pass_context
+def target_on(ctx):
+    """Power on the device."""
+    return 0 if ctx.client.target_on() is True else 1
+
+
+@target_group.command('off')
+@pass_context
+def target_off(ctx):
+    """Power off the device."""
+    return 0 if ctx.client.target_off() is True else 1
+
+
+@target_group.command('reset')
+@pass_context
+def target_reset(ctx):
+    """Power cycle the device."""
+    client = ctx.client
+    if client.target_status() != "OFF":
+        if client.target_off() is not True:
+            return 1
+        time.sleep(5)
+    return 0 if client.target_on() is True else 1
+
+
+@target_group.command('toggle')
+@pass_context
+def target_toggle(ctx):
+    """Toggle target power."""
+    client = ctx.client
+    previous_status = client.target_status()
+    client.target_toggle()
+    new_status = client.target_status()
+    return 0 if new_status != previous_status else 1
+
+
+def _status_text(status):
+    if not status['locked']:
+        return status['status']
+    return f"{status['status']} (locked by {status['owner']}, " \
+           f"{lock_details(status)})"
+
+
+@target_group.command('status', json_output=True)
+@pass_context
+def target_status(ctx):
+    """Print the power status (and the lock of the target)."""
+    client = ctx.client
+    status = {'status': client.target_status(), **lock_record(client)}
+    ctx.output.record(status, _status_text)
+    return 0
+
+
+@target_group.command('uptime', json_output=True)
+@pass_context
+def target_uptime(ctx):
+    """Print target uptime."""
+    ctx.output.record({'uptime': ctx.client.target_uptime()},
+                      lambda record: format_uptime(record['uptime']))
+    return 0
+
+
+@target_group.command('lock')
+@click.option('-d', '--duration', metavar='MINUTES',
+              type=click.IntRange(1, 240), default=None,
+              help='Lock duration in minutes (1..240, default 30)')
+@click.option('-r', '--reason', metavar='REASON', default=None,
+              help='Reason for the lock (optional)')
+@pass_context
+def target_lock(ctx, duration, reason):
+    """Lock the target for this session (other sessions may then not
+    control it). The session key is given with the global -k option."""
+    client = ctx.client
+    if client.target_lock(duration=duration, reason=reason):
+        return 0
+    lock = lock_record(client)
+    identity = client.session_identity()
+    if lock['locked'] and lock['owner'] == identity:
+        ctx.output.text(f"the target is already locked by this session "
+                        f"({identity}, {lock_details(lock)})")
+        return 0
+    if lock['locked']:
+        raise CliError(f"the target is already locked by {lock['owner']} "
+                       f"({lock_details(lock)})")
+    raise CliError("the target is already locked (by this or another "
+                   "session)")
+
+
+def _locked_text(lock):
+    if lock['this_session']:
+        return f"locked by this session ({lock['owner']}, " \
+               f"{lock_details(lock)})"
+    if lock['locked']:
+        return f"locked by {lock['owner']} ({lock_details(lock)})"
+    return "unlocked"
+
+
+@target_group.command('locked', json_output=True)
+@pass_context
+def target_locked(ctx):
+    """Print the lock status of the target."""
+    client = ctx.client
+    lock = lock_record(client)
+    lock['this_session'] = lock['locked'] and \
+        lock['owner'] == client.session_identity()
+    ctx.output.record(lock, _locked_text)
+    return 0
+
+
+@target_group.command('unlock')
+@pass_context
+def target_unlock(ctx):
+    """Unlock the target."""
+    client = ctx.client
+    if client.target_unlock():
+        return 0
+    owner = client.target_owner()
+    if owner is None:
+        raise CliError("the target is not locked")
+    raise CliError(f"the target is locked by {owner}")
+
+
+@target_group.command('firmware')
+@click.argument('mode', required=False, type=click.Choice(['efi', 'legacy']))
+@pass_context
+def target_firmware(ctx, mode):
+    """Get or set (MODE) the boot firmware (qemu machines only)."""
+    ctx.output.text(ctx.client.target_firmware(mode))
+    return 0

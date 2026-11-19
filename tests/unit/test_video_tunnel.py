@@ -11,7 +11,6 @@
 
 import concurrent.futures
 import http.server
-import importlib.util
 import io
 import os
 import queue
@@ -21,7 +20,6 @@ import subprocess
 import sys
 import threading
 import time
-from importlib.machinery import SourceFileLoader
 
 import grpc
 import pytest
@@ -34,7 +32,6 @@ from test_storage_tunnel import Context, FakeTunnel, Requests
 
 OWNER = 'owner'
 OTHER = 'other'
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 
 
 def jpeg(size=(64, 48), color=(255, 0, 0)):
@@ -767,147 +764,155 @@ def test_proxy_state(tmp_path, monkeypatch):
 
 # -- mtda-cli video ----------------------------------------------------------------
 
-@pytest.fixture(scope='module')
-def mtda_cli():
-    loader = SourceFileLoader('mtda_cli', os.path.join(ROOT, 'mtda-cli'))
-    spec = importlib.util.spec_from_loader('mtda_cli', loader)
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module
-
-
 @pytest.fixture
-def app(mtda_cli):
-    from test_cli_storage import FakeClient
-    app = mtda_cli.Application()
-    app.agent = FakeClient(video_format='MJPG',
-                           video_viewer='/usr/bin/vncviewer')
-    app.remote = 'agent'
-    return app
+def cli_client():
+    from cli_fakes import FakeClient
+    return FakeClient(video_format='MJPG', video_viewer='/usr/bin/vncviewer',
+                      session='alice@laptop')
 
 
-def parse(app, *argv):
-    return app.build_parser().parse_args(list(argv))
+def run(cli_client, *argv):
+    from cli_fakes import invoke
+    return invoke(['video'] + list(argv), cli_client)
 
 
-@pytest.mark.parametrize('argv,mode,subcommand,output', [
-    (['video'], None, None, None),
-    (['video', '--snapshot', '-o', 'f.jpg'], 'snapshot', None, 'f.jpg'),
-    (['video', 'snapshot', '-o', 'f.jpg'], None, 'snapshot', 'f.jpg'),
-    (['video', '--proxy'], 'proxy', None, None),
-    (['video', '--stop'], 'stop', None, None),
-])
-def test_cli_parse(app, argv, mode, subcommand, output):
-    args = parse(app, *argv)
-    assert args.func == app.video_cmd
-    assert (args.video_mode, args.subcommand, args.output) == \
-        (mode, subcommand, output)
-    assert args.foreground is False
-
-
-def test_cli_parse_exclusive(app, capsys):
-    with pytest.raises(SystemExit):
-        parse(app, 'video', '--proxy', '--stop')
+def test_cli_requires_verb(cli_client):
+    result = run(cli_client)
+    assert 'Commands:' in result.output
+    assert cli_client.calls == []
 
 
 @pytest.mark.parametrize('argv', [
-    ['video', '--snapshot'], ['video', 'snapshot'],
+    ['--snapshot'], ['--proxy'], ['--stop'], ['snapshot', '--foreground'],
+    ['stop'], ['proxy', '--start', '--stop'], ['proxy', '--stop', '--foreground'],
+    ['proxy', '--stop', '--port', '5900'],
 ])
-def test_cli_snapshot(app, tmp_path, argv):
+def test_cli_old_options(cli_client, argv):
+    assert run(cli_client, *argv).exit_code == 2
+
+
+def test_cli_snapshot(cli_client, tmp_path):
     output = tmp_path / 'frame.jpg'
-    app.agent.results['video_snapshot'] = (b'jpeg data', 'image/jpeg')
-    args = parse(app, *argv, '-o', str(output))
-    assert app.video_cmd(args) == 0
+    cli_client.results['video_snapshot'] = (b'jpeg data', 'image/jpeg')
+    result = run(cli_client, 'snapshot', '-o', str(output))
+    assert result.exit_code == 0
     assert output.read_bytes() == b'jpeg data'
+    assert 'frame.jpg: 9 bytes written (image/jpeg)' in result.stderr
 
 
-def test_cli_foreground_snapshot(app, capsys):
-    assert app.video_cmd(parse(app, 'video', '--snapshot',
-                               '--foreground')) == 1
-    assert '--foreground only applies' in capsys.readouterr().err
+def test_cli_snapshot_stdout(cli_client):
+    cli_client.results['video_snapshot'] = (b'jpeg data', 'image/jpeg')
+    result = run(cli_client, 'snapshot')
+    assert result.exit_code == 0
+    assert result.stdout_bytes == b'jpeg data'
+    cli_client.results['video_snapshot'] = (None, None)
+    result = run(cli_client, 'snapshot')
+    assert result.exit_code == 1
+    assert 'video snapshot not available' in result.stderr
 
 
-def test_cli_stop(app, mtda_cli, monkeypatch, capsys):
+def test_cli_stop(cli_client, monkeypatch):
     from mtda.tunnel import LocalVideoProxy
     stopped = []
     monkeypatch.setattr(LocalVideoProxy, 'stop_proxy',
                         lambda agent: stopped.append(agent) or False)
-    assert app.video_cmd(parse(app, 'video', '--stop')) == 1
-    assert 'no video proxy of agent running' in capsys.readouterr().err
+    result = run(cli_client, 'proxy', '--stop')
+    assert result.exit_code == 1
+    assert 'no video proxy of agent running' in result.stderr
     monkeypatch.setattr(LocalVideoProxy, 'stop_proxy', lambda agent: True)
-    assert app.video_cmd(parse(app, 'video', '--stop')) == 0
+    assert run(cli_client, 'proxy', '--stop').exit_code == 0
     assert stopped == ['agent']
 
 
-def test_cli_proxy_background(app, monkeypatch, capsys):
+def test_cli_proxy_background(cli_client, monkeypatch):
+    from mtda.cli import background
     from mtda.tunnel import LocalVideoProxy
     monkeypatch.setattr(LocalVideoProxy, 'load', lambda agent: None)
     started = []
-    monkeypatch.setattr(app, '_run_in_background',
-                        lambda log, failure, timeout: started.append(log) or
+    monkeypatch.setattr(background, 'run_detached',
+                        lambda ctx, log, failure, timeout, task,
+                        params=None:
+                        started.append((log, ctx.client.session(), task,
+                                        params)) or
                         {'address': '127.0.0.1:5999'})
-    assert app.video_cmd(parse(app, 'video', '--proxy')) == 0
-    assert capsys.readouterr().out == '127.0.0.1:5999\n'
-    assert started == [LocalVideoProxy.log_file('agent')]
+    result = run(cli_client, 'proxy', '--start')
+    assert result.exit_code == 0
+    assert result.stdout == '127.0.0.1:5999\n'
+    assert started == [(LocalVideoProxy.log_file('agent'), 'alice@laptop',
+                        'video.proxy', {'port': 0})]
+    # bare 'video proxy' also starts the proxy
+    result = run(cli_client, 'proxy')
+    assert result.exit_code == 0
+    assert result.stdout == '127.0.0.1:5999\n'
     # a single proxy per agent
     monkeypatch.setattr(LocalVideoProxy, 'load', lambda agent: {
         'host': '127.0.0.1', 'port': 6000})
-    assert app.video_cmd(parse(app, 'video', '--proxy')) == 0
-    assert capsys.readouterr().out == '127.0.0.1:6000\n'
+    result = run(cli_client, 'proxy', '--start')
+    assert result.exit_code == 0
+    assert result.stdout == '127.0.0.1:6000\n'
 
 
-def test_cli_no_video(app, monkeypatch, capsys):
+def test_cli_no_video(cli_client, monkeypatch):
     from mtda.tunnel import LocalVideoProxy
     monkeypatch.setattr(LocalVideoProxy, 'load', lambda agent: None)
-    app.agent.results['video_format'] = None
-    assert app.video_cmd(parse(app, 'video', '--proxy')) == 1
-    assert 'agent has no video configured' in capsys.readouterr().err
+    cli_client.results['video_format'] = None
+    result = run(cli_client, 'proxy', '--start')
+    assert result.exit_code == 1
+    assert 'agent has no video configured' in result.stderr
 
 
-def test_cli_viewer_not_found(app, monkeypatch, capsys):
+def test_cli_viewer_not_found(cli_client, monkeypatch):
     import shutil
     monkeypatch.setattr(shutil, 'which', lambda cmd: None)
-    assert app.video_cmd(parse(app, 'video')) == 1
-    assert "VNC viewer '/usr/bin/vncviewer' not found" in \
-        capsys.readouterr().err
+    result = run(cli_client, 'view')
+    assert result.exit_code == 1
+    assert "VNC viewer '/usr/bin/vncviewer' not found" in result.stderr
 
 
-def test_cli_viewer_background(app, monkeypatch, capsys):
+def test_cli_viewer_background(cli_client, monkeypatch):
     """The viewer and its proxy run in the background: the command
     returns once they started."""
     import shutil
+    from mtda.cli import background
     from mtda.tunnel import LocalVideoProxy
     monkeypatch.setattr(shutil, 'which', lambda cmd: cmd)
     monkeypatch.setattr(LocalVideoProxy, 'load', lambda agent: None)
-    monkeypatch.setattr(app, '_run_in_background',
-                        lambda log, failure, timeout:
+    monkeypatch.setattr(background, 'run_detached',
+                        lambda ctx, log, failure, timeout, task,
+                        params=None:
                         {'address': '127.0.0.1:5999', 'viewer': 42})
-    assert app.video_cmd(parse(app, 'video')) == 0
-    assert 'shown through 127.0.0.1:5999' in capsys.readouterr().out
-    monkeypatch.setattr(app, '_run_in_background',
-                        lambda log, failure, timeout: {'error': 'failed'})
-    assert app.video_cmd(parse(app, 'video')) == 1
-    assert 'failed' in capsys.readouterr().err
+    result = run(cli_client, 'view')
+    assert result.exit_code == 0
+    assert 'shown through 127.0.0.1:5999' in result.stdout
+    monkeypatch.setattr(background, 'run_detached',
+                        lambda ctx, log, failure, timeout, task,
+                        params=None: {'error': 'failed'})
+    result = run(cli_client, 'view')
+    assert result.exit_code == 1
+    assert 'failed' in result.stderr
 
 
-def test_cli_viewer_of_running_proxy(app, mtda_cli, monkeypatch):
+def test_cli_viewer_of_running_proxy(cli_client, monkeypatch):
     """A proxy already running serves the viewer."""
     import shutil
+    from mtda.cli.commands import video
     from mtda.tunnel import LocalVideoProxy
     monkeypatch.setattr(shutil, 'which', lambda cmd: cmd)
     monkeypatch.setattr(LocalVideoProxy, 'load', lambda agent: {
         'host': '127.0.0.1', 'port': 6000})
     started = []
-    monkeypatch.setattr(mtda_cli.subprocess, 'Popen',
+    monkeypatch.setattr(video.subprocess, 'Popen',
                         lambda cmd, **kwargs: started.append(cmd))
-    assert app.video_cmd(parse(app, 'video')) == 0
+    assert run(cli_client, 'view').exit_code == 0
     assert started == [['/usr/bin/vncviewer', '127.0.0.1::6000']]
 
 
-def test_cli_viewer_foreground(app, mtda_cli, monkeypatch, tmp_path):
+def test_cli_viewer_foreground(cli_client, monkeypatch, tmp_path):
     """The proxy serves the viewer until it exits."""
     import shutil
     import mtda.tunnel
+    from mtda.cli import background
+    from mtda.cli.commands import video
     monkeypatch.setattr(shutil, 'which', lambda cmd: cmd)
     proxies = []
 
@@ -930,19 +935,27 @@ def test_cli_viewer_foreground(app, mtda_cli, monkeypatch, tmp_path):
             self.polls += 1
             return 0 if self.polls > 2 else None
 
-    monkeypatch.setattr(mtda_cli.subprocess, 'Popen', Viewer)
-    monkeypatch.setattr(mtda_cli.signal, 'signal', lambda *args: None)
-    r, w = os.pipe()
-    args = parse(app, 'video', '--foreground', '--ready-fd', str(w))
-    assert app.video_cmd(args) == 0
-    with os.fdopen(r) as f:
-        result = f.read()
+    monkeypatch.setattr(video.subprocess, 'Popen', Viewer)
+    monkeypatch.setattr(background.signal, 'signal', lambda *args: None)
+    result = run(cli_client, 'view', '--foreground')
+    assert result.exit_code == 0, result.stderr
     port = proxies[0].port
-    assert f'"address": "127.0.0.1:{port}"' in result
+    assert f'video of agent shown through 127.0.0.1:{port}' in result.stdout
     assert started == [['/usr/bin/vncviewer', f'127.0.0.1::{port}']]
     # the proxy stopped with the viewer
     with pytest.raises(OSError):
         socket.create_connection(('127.0.0.1', port), timeout=1)
+
+    # worker mode reports address and viewer pid on ready_fd
+    import json
+    from mtda.cli.context import Context
+    ctx = Context(remote='agent')
+    ctx.client = cli_client
+    r, w = os.pipe()
+    assert video.run_view(ctx, ready_fd=w) == 0
+    with os.fdopen(r) as f:
+        info = json.load(f)
+    assert info == {'address': f'127.0.0.1:{proxies[1].port}', 'viewer': 42}
 
 
 @pytest.mark.parametrize('viewer,expected', [
@@ -951,10 +964,10 @@ def test_cli_viewer_foreground(app, mtda_cli, monkeypatch, tmp_path):
     ('xtightvncviewer {address} -viewonly',
      ['xtightvncviewer', 'h::5', '-viewonly']),
 ])
-def test_cli_viewer_args(mtda_cli, viewer, expected):
+def test_cli_viewer_args(viewer, expected):
     import shlex
-    assert mtda_cli.Application._viewer_args(shlex.split(viewer), 'h',
-                                             5) == expected
+    from mtda.cli.commands.video import viewer_args
+    assert viewer_args(shlex.split(viewer), 'h', 5) == expected
 
 
 def test_client_viewer_setting(write_config):

@@ -149,10 +149,10 @@ class LEASE:
     mtda.services.storage)."""
     # an image is written to the storage
     WRITE = "write"
-    # the storage is exported to a client (storage mount --local)
+    # the storage is exported to a client (storage mount)
     EXPORT = "export"
     # partitions of the storage are mounted on the agent
-    # (storage mount --remote)
+    # (storage mount --on-agent)
     MOUNT = "mount"
     # files are copied from/to the storage
     COPY = "copy"

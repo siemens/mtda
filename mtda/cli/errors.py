@@ -1,0 +1,141 @@
+# ---------------------------------------------------------------------------
+# Error handling of the MTDA command line interface
+# ---------------------------------------------------------------------------
+#
+# This software is a part of MTDA.
+# Copyright (C) 2026 Siemens AG
+#
+# ---------------------------------------------------------------------------
+# SPDX-License-Identifier: MIT
+# ---------------------------------------------------------------------------
+
+import re
+import sys
+
+import click
+
+
+class CliError(Exception):
+    """Failure of a command: its message is printed and the command exits
+    with code."""
+
+    def __init__(self, message, code=1):
+        super().__init__(message)
+        self.message = message
+        self.code = code
+
+
+def _context():
+    ctx = click.get_current_context(silent=True)
+    return ctx.find_root().obj if ctx is not None else None
+
+
+def umount_hint(message, context=None):
+    """Hint for a refusal naming a mount or export of the session of this
+    client (e.g. powering the target on), None otherwise."""
+    match = re.search(r"shared storage(?: '([^']+)')? in use "
+                      r"\((?:mounted by|exported to) (.+?)\)", message)
+    if match is None or 'storage umount' in message:
+        return None
+    context = context or _context()
+    if context is None or not context.has_client:
+        return None
+    try:
+        session = context.client.session()
+    except Exception:
+        return None
+    if match.group(2) != session:
+        return None
+    name = f" -n {match.group(1)}" if match.group(1) else ''
+    return f"the storage is mounted by this session, unmount it first " \
+           f"('mtda-cli storage umount{name}')"
+
+
+def error(message, context=None):
+    """Print the message of a failed command to stderr, with a hint when the
+    agent refused it because the storage is mounted by this client."""
+    context = context or _context()
+    output = getattr(context, 'output', None)
+    lines = [message]
+    hint = umount_hint(message, context)
+    if hint is not None:
+        lines.append(hint)
+    for line in lines:
+        if output is not None:
+            output.message(line)
+        else:
+            print(line, file=sys.stderr, flush=True)
+
+
+def describe(exc):
+    """Message of an expected failure of a command, None for others (bugs).
+    """
+    grpc = sys.modules.get('grpc')
+    if grpc is not None and isinstance(exc, grpc.RpcError):
+        details = getattr(exc, 'details', None)
+        return details() if callable(details) else str(exc)
+    if isinstance(exc, click.ClickException):
+        return None
+    if isinstance(exc, (RuntimeError, OSError, ValueError)):
+        return str(exc)
+    return None
+
+
+class MtdaCommand(click.Command):
+    """Command of mtda-cli: json_output tells whether it prints its result
+    as JSON with the global --json option (it is rejected otherwise)."""
+
+    def __init__(self, *args, json_output=False, **kwargs):
+        if json_output and kwargs.get('epilog') is None:
+            kwargs['epilog'] = 'The result is printed as JSON with the ' \
+                               'global --json option.'
+        super().__init__(*args, **kwargs)
+        self.json_output = json_output
+
+    def invoke(self, ctx):
+        check_json(ctx, self)
+        return super().invoke(ctx)
+
+
+def check_json(ctx, command):
+    """Reject the global --json option if command does not support it."""
+    context = ctx.find_root().obj
+    output = getattr(context, 'output', None)
+    if getattr(output, 'json', False) and \
+            not getattr(command, 'json_output', False):
+        raise click.UsageError(f"'{ctx.command_path}' does not support "
+                               "--json", ctx)
+
+
+class MtdaGroup(click.Group):
+    """Group whose commands return their exit status (an int): expected
+    failures are reported to stderr and make the command exit with 1."""
+
+    command_class = MtdaCommand
+
+    def invoke(self, ctx):
+        # nested groups run within the root group, which handles errors
+        if ctx.parent is not None:
+            return super().invoke(ctx)
+        context = ctx.obj
+        try:
+            result = super().invoke(ctx)
+        except (click.exceptions.Exit, click.exceptions.Abort,
+                click.ClickException):
+            raise
+        except CliError as e:
+            error(e.message, context)
+            ctx.exit(e.code)
+        except KeyboardInterrupt:
+            ctx.exit(130)
+        except Exception as e:
+            message = describe(e)
+            if message is None:
+                raise
+            error(message, context)
+            ctx.exit(1)
+        if not isinstance(result, int):
+            error('internal error: the command returned no exit status',
+                  context)
+            ctx.exit(1)
+        ctx.exit(result)

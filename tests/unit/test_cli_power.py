@@ -1,5 +1,5 @@
 # ---------------------------------------------------------------------------
-# Unit tests for the power commands of mtda-cli
+# Unit tests for the power and target commands of mtda-cli
 # ---------------------------------------------------------------------------
 #
 # This software is a part of MTDA.
@@ -9,131 +9,222 @@
 # SPDX-License-Identifier: MIT
 # ---------------------------------------------------------------------------
 
-import sys
-from types import SimpleNamespace
-
 import pytest
-from test_cli_storage import FakeClient, mtda_cli  # noqa: F401
+
+from cli_fakes import FakeClient, invoke
+from mtda.cli.commands import interactive, target
 
 
 @pytest.fixture
-def app(mtda_cli):  # noqa: F811
-    app = mtda_cli.Application()
-    app.agent = FakeClient()
-    app.remote = 'agent'
-    return app
+def client():
+    return FakeClient()
 
 
-def _parse(app, monkeypatch, *argv):
-    """Arguments of the command line, the command being recorded instead
-    of run."""
-    parsed = []
-    monkeypatch.setattr(sys, 'argv', ['mtda-cli', '-r', '192.0.2.1'] +
-                        list(argv))
-    monkeypatch.setattr(app, 'power_cmd',
-                        lambda args: parsed.append(args) or 0)
-    monkeypatch.setattr(app, 'target_cmd',
-                        lambda args: parsed.append(args) or 0)
-    with pytest.raises(SystemExit) as e:
-        app.main()
-    return e.value.code, parsed
+@pytest.mark.parametrize('verb,method', [('on', 'power_on'),
+                                         ('off', 'power_off'),
+                                         ('status', 'power_status')])
+def test_power_selects_outlet(client, verb, method):
+    client.results[method] = True
+    result = invoke(['power', verb, '-n', 'psu2'], client)
+    assert result.exit_code == 0
+    assert client.calls == [(method, ('psu2',), {})]
 
 
-@pytest.mark.parametrize('subcommand', ['on', 'off', 'toggle', 'status'])
-def test_power_parses_outlet(app, monkeypatch, subcommand):
-    code, parsed = _parse(app, monkeypatch, 'power', subcommand, 'psu2')
-    assert code == 0
-    assert (parsed[0].subcommand, parsed[0].name) == (subcommand, 'psu2')
+@pytest.mark.parametrize('argv', [['on'], ['on', 'psu2'], ['toggle']])
+def test_power_requires_outlet(client, argv):
+    result = invoke(['power'] + argv, client)
+    assert result.exit_code == 2
+    assert client.calls == []
 
 
-def test_power_requires_outlet(app, monkeypatch, capsys):
-    code, _ = _parse(app, monkeypatch, 'power', 'on')
-    assert code == 2
-    assert 'NAME' in capsys.readouterr().err
-
-
-@pytest.mark.parametrize('argv', [('target', '-n', 'psu', 'on'),
+@pytest.mark.parametrize('argv', [('target', 'on', '-n', 'psu'),
                                   ('target', 'list')])
-def test_target_has_no_outlets(app, monkeypatch, argv):
-    code, _ = _parse(app, monkeypatch, *argv)
-    assert code == 2
+def test_target_has_no_outlets(client, argv):
+    assert invoke(argv, client).exit_code == 2
 
 
-def test_power_on_off(app):
-    app.agent.results.update(power_on=True, power_off=False)
-    assert app.power_cmd(SimpleNamespace(subcommand='on', name='psu')) == 0
-    assert app.power_cmd(SimpleNamespace(subcommand='off', name='psu')) == 1
-    assert app.agent.calls == [('power_on', ('psu',), {}),
-                               ('power_off', ('psu',), {})]
+def test_power_on_off(client):
+    client.results.update(power_on=True, power_off=False)
+    assert invoke(['power', 'on', '-n', 'psu'], client).exit_code == 0
+    assert invoke(['power', 'off', '--name', 'psu'], client).exit_code == 1
+    assert client.calls == [('power_on', ('psu',), {}),
+                            ('power_off', ('psu',), {})]
 
 
-def test_power_status_and_toggle(app, capsys):
+def test_power_status_and_toggle(client):
     statuses = iter(['OFF', 'ON'])
-    app.agent.results.update(power_status=lambda name: next(statuses),
-                             power_toggle='ON')
-    assert app.power_cmd(SimpleNamespace(subcommand='toggle',
-                                         name='probe')) == 0
-    assert capsys.readouterr().out == 'OFF -> ON\n'
-    app.agent.results['power_status'] = 'ON'
-    assert app.power_cmd(SimpleNamespace(subcommand='status',
-                                         name='probe')) == 0
-    assert capsys.readouterr().out == 'ON\n'
+    client.results.update(power_status=lambda name: next(statuses),
+                          power_toggle='ON')
+    result = invoke(['power', 'toggle', '-n', 'probe'], client)
+    assert result.exit_code == 0
+    assert result.stdout == 'OFF -> ON\n'
+    client.results['power_status'] = 'ON'
+    result = invoke(['power', 'status', '-n', 'probe'], client)
+    assert result.exit_code == 0
+    assert result.stdout == 'ON\n'
 
 
-def test_power_list(app, capsys):
-    app.agent.results['power_list'] = [('psu1', 'gpio', True, 'ON'),
-                                       ('probe', 'usbrelay', False, 'OFF')]
-    assert app.power_cmd(SimpleNamespace(subcommand='list')) == 0
-    lines = capsys.readouterr().out.splitlines()
+def test_power_list(client):
+    client.results['power_list'] = [('psu1', 'gpio', True, 'ON'),
+                                    ('probe', 'usbrelay', False, 'OFF'),
+                                    ('relay', None, False, 'OFF')]
+    result = invoke(['power', 'list'], client)
+    assert result.exit_code == 0
+    lines = result.stdout.splitlines()
     assert [line.split() for line in lines] == [
         ['NAME', 'DRIVER', 'FOLLOW', 'STATUS'],
         ['psu1', 'gpio', 'yes', 'ON'],
-        ['probe', 'usbrelay', 'no', 'OFF']]
+        ['probe', 'usbrelay', 'no', 'OFF'],
+        ['relay', '-', 'no', 'OFF']]
     # columns are aligned
     assert lines[1].index('gpio') == lines[2].index('usbrelay')
 
 
-def test_power_unknown_outlet_reported(app, capsys):
-    app.agent.results['power_on'] = RuntimeError("unknown power outlet 'x'")
-    assert app.power_cmd(SimpleNamespace(subcommand='on', name='x')) == 1
-    assert capsys.readouterr().err == "unknown power outlet 'x'\n"
+def test_power_unknown_outlet_reported(client):
+    client.results['power_on'] = RuntimeError("unknown power outlet 'x'")
+    result = invoke(['power', 'on', '-n', 'x'], client)
+    assert result.exit_code == 1
+    assert result.stderr == "unknown power outlet 'x'\n"
 
 
-def test_target_commands_take_no_outlet(app):
-    app.agent.results.update(target_on=True, target_off=True,
-                             target_status='OFF')
-    assert app.target_cmd(SimpleNamespace(subcommand='on')) == 0
-    assert app.target_cmd(SimpleNamespace(subcommand='off')) == 0
-    assert app.agent.calls == [('target_on', (), {}),
-                               ('target_off', (), {})]
+def test_target_commands_take_no_outlet(client):
+    client.results.update(target_on=True, target_off=True,
+                          target_status='OFF')
+    assert invoke(['target', 'on'], client).exit_code == 0
+    assert invoke(['target', 'off'], client).exit_code == 0
+    assert client.calls == [('target_on', (), {}),
+                            ('target_off', (), {})]
 
 
-def test_outlet_info(app, capsys):
-    app.agent.results['power_list'] = [('psu1', 'gpio', True, 'ON')]
-    app._outlet_info(app.agent)
+def test_target_reset(client, monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(target.time, 'sleep', sleeps.append)
+    client.results.update(target_status='ON', target_off=True,
+                          target_on=True)
+    assert invoke(['target', 'reset'], client).exit_code == 0
+    assert [c[0] for c in client.calls] == ['target_status', 'target_off',
+                                            'target_on']
+    assert sleeps == [5]
+    client.results['target_off'] = False
+    assert invoke(['target', 'reset'], client).exit_code == 1
+
+
+def test_target_toggle(client):
+    statuses = iter(['OFF', 'ON', 'ON', 'ON'])
+    client.results['target_status'] = lambda: next(statuses)
+    assert invoke(['target', 'toggle'], client).exit_code == 0
+    assert invoke(['target', 'toggle'], client).exit_code == 1
+
+
+def test_target_uptime(client):
+    client.results['target_uptime'] = 2 * 86400 + 3 * 3600 + 5
+    result = invoke(['target', 'uptime'], client)
+    assert result.stdout == '2 days 3 hours 5 seconds\n'
+
+
+@pytest.mark.parametrize('argv,mode', [([], None), (['efi'], 'efi'),
+                                       (['legacy'], 'legacy')])
+def test_target_firmware(client, argv, mode):
+    client.results['target_firmware'] = 'efi'
+    result = invoke(['target', 'firmware'] + argv, client)
+    assert result.exit_code == 0
+    assert result.stdout == 'efi\n'
+    assert client.calls == [('target_firmware', (mode,), {})]
+
+
+def test_target_firmware_invalid(client):
+    result = invoke(['target', 'firmware', 'bios'], client)
+    assert result.exit_code == 2
+    assert client.calls == []
+
+
+def test_outlet_info(client, capsys):
+    client.results['power_list'] = [('psu1', 'gpio', True, 'ON')]
+    interactive.InteractiveConsole(client, 'agent').outlet_info()
     assert capsys.readouterr().out == 'Power psu1     : ON\r\n'
 
 
-def test_target_lock_parsing(app, monkeypatch):
-    code, parsed = _parse(app, monkeypatch, 'target', 'lock', '-d', '45', '-r', 'flashing', '-k', 'mykey')
-    assert code == 0
-    assert len(parsed) == 1
-    args = parsed[0]
-    assert args.subcommand == 'lock'
-    assert args.duration == 45
-    assert args.reason == 'flashing'
-    assert args.key == 'mykey'
+def test_target_lock(client):
+    client.results['target_lock'] = True
+    result = invoke(['target', 'lock', '-d', '45', '-r', 'flashing'],
+                    client)
+    assert result.exit_code == 0
+    assert client.calls == [('target_lock', (),
+                             {'duration': 45, 'reason': 'flashing'})]
 
 
-def test_target_status_output_with_reason(app, capsys):
-    app.agent.results['target_status'] = 'OFF'
-    app.agent.results['target_owner'] = ('alice@host', 120, 'kernel debugging')
-    assert app.target_status() == 0
-    assert 'OFF (locked by alice@host, 120s remaining, reason: kernel debugging)\n' in capsys.readouterr().out
+@pytest.mark.parametrize('argv', [['-d', '0'], ['-d', '241'],
+                                  ['-k', 'key'], ['--show']])
+def test_target_lock_invalid(client, argv):
+    assert invoke(['target', 'lock'] + argv, client).exit_code == 2
+    assert client.calls == []
 
 
-def test_target_locked_output_with_reason(app, capsys):
-    app.agent.results['target_owner'] = ('bob@laptop', 300, 'flashing image')
-    app.agent.results['session_identity'] = 'bennie@host'
-    assert app.target_locked() == 0
-    assert 'locked by bob@laptop (300s remaining, reason: flashing image)\n' in capsys.readouterr().out
+def test_target_lock_key_is_global(monkeypatch):
+    """The session key given before the command is used to lock the
+    target."""
+    import mtda.client
+    keys = []
+
+    class Client(FakeClient):
+        def __init__(self, remote=None, config_files=None,
+                     session_key=None):
+            super().__init__(target_lock=True)
+            keys.append(session_key)
+
+        def remote(self):
+            return 'agent'
+
+    monkeypatch.setattr(mtda.client, 'Client', Client)
+    result = invoke(['-k', 'mykey', 'target', 'lock'])
+    assert result.exit_code == 0, result.stderr
+    assert keys == ['mykey']
+
+
+def test_target_lock_owned(client):
+    client.results.update(target_lock=False, session_identity='me@host',
+                          target_owner=('me@host', 60, None))
+    result = invoke(['target', 'lock'], client)
+    assert result.exit_code == 0
+    assert 'already locked by this session (me@host, 60s remaining)' in \
+        result.stdout
+    client.results['target_owner'] = ('bob@pc', 60, 'flashing')
+    result = invoke(['target', 'lock'], client)
+    assert result.exit_code == 1
+    assert result.stderr == 'the target is already locked by bob@pc (60s ' \
+                            'remaining, reason: flashing)\n'
+
+
+def test_target_unlock(client):
+    client.results.update(target_unlock=False, target_owner=None)
+    result = invoke(['target', 'unlock'], client)
+    assert result.exit_code == 1
+    assert result.stderr == 'the target is not locked\n'
+    client.results['target_unlock'] = True
+    assert invoke(['target', 'unlock'], client).exit_code == 0
+
+
+def test_target_status_output_with_reason(client):
+    client.results['target_status'] = 'OFF'
+    client.results['target_owner'] = ('alice@host', 120, 'kernel debugging')
+    result = invoke(['target', 'status'], client)
+    assert result.exit_code == 0
+    assert result.stdout == 'OFF (locked by alice@host, 120s remaining, ' \
+                            'reason: kernel debugging)\n'
+
+
+def test_target_status_unlocked(client):
+    client.results['target_status'] = 'ON'
+    result = invoke(['target', 'status'], client)
+    assert result.stdout == 'ON\n'
+
+
+def test_target_locked_output_with_reason(client):
+    client.results['target_owner'] = ('bob@laptop', 300, 'flashing image')
+    client.results['session_identity'] = 'bennie@host'
+    result = invoke(['target', 'locked'], client)
+    assert result.exit_code == 0
+    assert result.stdout == 'locked by bob@laptop (300s remaining, ' \
+                            'reason: flashing image)\n'
+    client.results['target_owner'] = None
+    assert invoke(['target', 'locked'], client).stdout == 'unlocked\n'

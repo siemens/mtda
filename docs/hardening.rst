@@ -168,7 +168,7 @@ external tooling required. Two ways to enable it:
   lets you specify a non-default port (e.g. Traefik's ``agents`` entry
   point)::
 
-      $ mtda-cli -r mtdas://gateway.example.com:8443 status
+      $ mtda-cli -r mtdas://gateway.example.com:8443 target status
 
   Accepted ``-r``/``$MTDA_REMOTE`` forms: ``host``, ``host:port``,
   ``mtda://host[:port]`` (plaintext, explicit) and ``mtdas://host[:port]``
@@ -382,7 +382,7 @@ shape:
 
 * **Keep secrets out of the agent configuration** (or restrict who may reach
   the agent): any client allowed to talk to it may read its merged
-  configuration with ``mtda-cli config --remote``, values are not redacted.
+  configuration with ``mtda-cli agent config``, values are not redacted.
   Reference credentials by path (e.g. a credentials file read by the
   commands of a ``shellcmd`` power driver) instead of writing them into the
   configuration.

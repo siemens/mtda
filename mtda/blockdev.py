@@ -10,8 +10,8 @@
 # ---------------------------------------------------------------------------
 #
 # Inspection and mounting of the block devices a shared storage is
-# connected to: the NBD devices of the agent (storage mount --remote,
-# storage copy) and of the clients (storage mount --local).
+# connected to: the NBD devices of the agent (storage mount --on-agent,
+# storage copy) and of the clients (storage mount).
 
 # System imports
 import json

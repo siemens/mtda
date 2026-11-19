@@ -783,7 +783,7 @@ class StorageService(InstanceService, TargetHooks):
                             f'storage{CONSTS.storage_suffix(self.name)}.sock')
 
     def export(self, readonly=False, session=None):
-        """Export the storage to session (storage mount --local): it is
+        """Export the storage to session (storage mount): it is
         attached to the host if needed and served by qemu-nbd on a UNIX
         socket of the agent. Returns the ExportTunnel the NBD traffic of
         the client is relayed through; the lease ends when the tunnel is
