@@ -12,7 +12,7 @@
 
 scripts_dir=$(dirname ${0})
 source_dir=$(readlink -f ${scripts_dir}/..)
-tests_dir=${source_dir}/tests
+tests_dir=${source_dir}/tests/integration
 service_pid=
 www_pid=
 tmp_dir=
@@ -64,7 +64,7 @@ cd ${tmp_dir}
 
 echo "# getting various docker images"
 docker stop mtda-docker >/dev/null 2>&1 || true
-for image in alpine debian ubuntu archlinux almalinux
+for image in busybox alpine debian ubuntu archlinux almalinux
 do
     docker pull ${image} >/dev/null || exit ${?}
     docker rm mtda-docker >/dev/null 2>&1 || true
@@ -89,5 +89,7 @@ ${source_dir}/mtda-www --debug --port 55558 2>www-debug.log &
 www_pid=${!}
 sleep 10
 
-export TEST_IMAGE=${tmp_dir}/alpine.tar
+# boot an image other than those written by test_storage.py (it
+# has no /etc/os-release) so that a failed write is detected
+export TEST_IMAGE=${tmp_dir}/busybox.tar
 ${PYTEST} -v -x -s --tb=short ${tests_dir}
