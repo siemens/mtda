@@ -19,7 +19,6 @@ Files:     .gitignore
            mtda/keyboard/*.py
            mtda/power/*.py
            mtda/sdmux/*.py
-           mtda/usb/*.py
            mtda/video/*.py
 Copyright: 2021 Siemens Digital Industries Software
 License:   MIT

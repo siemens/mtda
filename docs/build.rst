@@ -47,7 +47,14 @@ Alternatively, get prebuilt packages for Debian as follows::
 Running the agent
 ~~~~~~~~~~~~~~~~~
 
-The agent may be manually started after installing required packages and
+The internal disk of the virtual machine (``disk.0`` in the ``[machine]``
+section) is not created by the agent: it refuses to start if it does not
+exist. Create it first (``raw`` and ``qcow2`` images are supported, a block
+device may be used as well)::
+
+    $ sudo qemu-img create -f qcow2 /var/lib/mtda/ssd.img 16G
+
+The agent may then be manually started after installing required packages and
 configuration files as follows::
 
     $ sudo mtda-service -n
@@ -57,12 +64,13 @@ systemd service instead::
 
     $ sudo systemctl start mtda
 
-The agent will create three disk image files on startup if they do not exist
-(you may create these files yourself with different sizes):
+The agent will create the following disk image files on startup if they do not
+exist (you may create these files yourself with different sizes):
 
- * ssd.img: 16 GiB serving as primary storage
- * usb-shared-storage.img: 8 GiB as a mass storage that be swapped between host & target
- * usb-data-storage.img: an extra mass storage device
+ * usb-shared-storage.img: 32 GiB as a mass storage that may be swapped between
+   host & target (the default shared storage, ``[storage]``)
+ * usb-data-storage.img: 8 GiB as an extra mass storage device, the shared
+   storage ``data`` (``[storage.data]`` in ``configs/qemu.ini``)
 
 The shared storage (``usb-sdmux``) may be initialized as follows::
 
@@ -75,6 +83,12 @@ You may then instruct MTDA to boot from the shared storage drive::
     $ mtda-cli storage target
     $ mtda-cli setenv boot-from-usb 1
     $ mtda-cli target on
+
+The extra storage is used the same way, selected with ``-n``::
+
+    $ mtda-cli storage -n data host
+    $ mtda-cli storage -n data write my-data.img
+    $ mtda-cli storage -n data target
 
 You may use VNC to access the emulated display (port 5900, no password).
 
@@ -278,18 +292,18 @@ Use ``vi`` to create an initial configuration::
 Hit ``i`` to enter the input mode and type the following configuration::
 
     [console]
-    variant=usbf
+    driver=usbf
 
-    [power]
-    variant=gpio
+    [power.main]
+    driver=gpio
     gpio=gpiochip0@529
 
     [keyboard]
-    variant=hid
+    driver=hid
     device=/dev/hidg0
 
     [storage]
-    variant=usbf
+    driver=usbf
     file=/dev/sda
 
 Hit ``ESC`` to leave the input mode and type ``:x`` to exit. You should be back
@@ -419,18 +433,18 @@ Use ``vi`` to create an initial configuration::
 Hit ``i`` to enter the input mode and type the following configuration::
 
     [console]
-    variant=usbf
+    driver=usbf
 
-    [power]
-    variant=gpio
+    [power.main]
+    driver=gpio
     gpio=gpiochip0@203
 
     [keyboard]
-    variant=hid
+    driver=hid
     device=/dev/hidg0
 
     [storage]
-    variant=usbf
+    driver=usbf
     file=/dev/sda
 
 Hit ``ESC`` to leave the input mode and type ``:x`` to exit. You should be back
@@ -464,16 +478,16 @@ The following configuration file may be used for the DE0-Nano-SoC::
     debug=0
 
     [console]
-    variant=serial
+    driver=serial
     port=/dev/ttyUSB0
     rate=115200
 
-    [power]
-    variant=gpio
+    [power.main]
+    driver=gpio
     gpio=gpiochip0@203
 
     [storage]
-    variant=samsung
+    driver=samsung
     serial=sdwire1
     device=/dev/sda
 

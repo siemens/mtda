@@ -46,12 +46,12 @@ The following blocks may be added to the MTDA configuration file used by the
 agent to enable the functions listed above::
 
     [console]
-    variant=usbf
+    driver=usbf
 
     [storage]
-    variant=usbf
+    driver=usbf
     file=/dev/sda
 
     [keyboard]
-    variant=hid
+    driver=hid
     device=/dev/hidg0

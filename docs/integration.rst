@@ -55,7 +55,7 @@ Configuration
 Add the following configuration block to your MTDA configuration file::
 
     [assistant]
-    variant=homekit
+    driver=homekit
     name=MyDevice
     port=32768
 
@@ -351,9 +351,9 @@ tear the test down.
 
 The setup phase requires a connection to the (remote) MTDA service and will
 be achieved with ``Test.setup()``. In addition to creating a MTDA session,
-this will also make pytest receive console and monitor messages on the stdout
-stream (which is captured by pytest). That console will be unmuted and muted
-respectively by the ``setup`` and ``teardown`` methods to capture output
+this will also make pytest receive the output of the default console on the
+stdout stream (which is captured by pytest). That console will be unmuted and
+muted respectively by the ``setup`` and ``teardown`` methods to capture output
 from the device only while tests are running.
 
 Additional fixtures may be created in order to e.g. get a shell prompt,
