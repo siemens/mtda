@@ -16,14 +16,14 @@ import usb.core
 from mtda.power.controller import PowerController
 
 
-class Aviosys8800PowerController(PowerController):
+class Aviosys8800PowerController(PowerController, driver='aviosys_8800'):
 
     DEFAULT_USB_VID = 0x067b
     DEFAULT_USB_PID = 0x2303
 
-    def __init__(self, mtda):
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
         self.dev = None
-        self.mtda = mtda
         self.vid = Aviosys8800PowerController.DEFAULT_USB_VID
         self.pid = Aviosys8800PowerController.DEFAULT_USB_PID
 
@@ -55,7 +55,3 @@ class Aviosys8800PowerController(PowerController):
         if ret[0] == 0xa0:
             return self.POWER_ON
         return self.POWER_OFF
-
-
-def instantiate(mtda):
-    return Aviosys8800PowerController(mtda)

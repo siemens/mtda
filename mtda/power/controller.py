@@ -10,26 +10,19 @@
 # ---------------------------------------------------------------------------
 
 import abc
+
 import mtda.constants as CONSTS
+from mtda.subsystem import Subsystem
 
 
-class PowerController(object):
-    __metaclass__ = abc.ABCMeta
+class PowerController(Subsystem, kind='power'):
+    """Base class of the power drivers: a driver switches a power outlet
+    configured in [power.<name>] (see mtda.services.power)."""
 
     POWER_OFF = CONSTS.POWER.OFF
     POWER_ON = CONSTS.POWER.ON
     POWER_UNSURE = CONSTS.POWER.UNSURE
     POWER_LOCKED = CONSTS.POWER.LOCKED
-
-    @abc.abstractmethod
-    def configure(self, conf):
-        """ Configure this power controller from the provided configuration"""
-        return
-
-    @abc.abstractmethod
-    def probe(self):
-        """ Check presence of the power controller"""
-        return
 
     @abc.abstractmethod
     def on(self):
@@ -46,7 +39,6 @@ class PowerController(object):
         """ Determine the current power state of the attached device"""
         return self.POWER_OFF
 
-    @abc.abstractmethod
     def wait(self):
         """ Wait for the target to be powered on"""
         return

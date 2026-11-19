@@ -23,14 +23,14 @@ except (ImportError, ModuleNotFoundError):
     GPIOD_V2 = False
 
 
-class GpioPowerController(PowerController):
+class GpioPowerController(PowerController, driver='gpio'):
 
     HIGH = 1
     LOW = 0
 
-    def __init__(self, mtda):
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
         self.dev = None
-        self.mtda = mtda
         self.lines = []
         self.gpiopair = []
         if GPIOD_V2:
@@ -158,7 +158,3 @@ class GpioPowerController(PowerController):
 
         self.mtda.debug(3, f"power.gpio.status(): {result}")
         return result
-
-
-def instantiate(mtda):
-    return GpioPowerController(mtda)

@@ -17,14 +17,14 @@ import threading
 from mtda.power.controller import PowerController
 
 
-class ShellCmdPowerController(PowerController):
+class ShellCmdPowerController(PowerController, driver='shellcmd'):
 
-    def __init__(self, mtda):
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
         self.ev = threading.Event()
         self.on_cmd = None
         self.off_cmd = None
         self.check_on = None
-        self.mtda = mtda
 
     def configure(self, conf):
         if 'on-cmd' in conf:
@@ -48,6 +48,8 @@ class ShellCmdPowerController(PowerController):
     def on(self):
         proc = subprocess.run(self.on_cmd, shell=True, capture_output=True)
         if proc.returncode != 0:
+            err = proc.stderr.decode(errors='replace').strip()
+            self.mtda.debug(1, f"power.shellcmd.on() failed ({proc.returncode}): {err}")
             return False
         self.ev.set()
         return True
@@ -55,6 +57,8 @@ class ShellCmdPowerController(PowerController):
     def off(self):
         proc = subprocess.run(self.off_cmd, shell=True, capture_output=True)
         if proc.returncode != 0:
+            err = proc.stderr.decode(errors='replace').strip()
+            self.mtda.debug(1, f"power.shellcmd.off() failed ({proc.returncode}): {err}")
             return False
         self.ev.clear()
         return True
@@ -67,6 +71,8 @@ class ShellCmdPowerController(PowerController):
         elif proc.returncode == 1:
             return self.POWER_OFF
         else:
+            err = proc.stderr.decode(errors='replace').strip()
+            self.mtda.debug(1, f"power.shellcmd.status() failed ({proc.returncode}): {err}")
             return self.POWER_UNSURE
 
     def toggle(self):
@@ -80,7 +86,3 @@ class ShellCmdPowerController(PowerController):
     def wait(self):
         while self.status() != self.POWER_ON:
             self.ev.wait()
-
-
-def instantiate(mtda):
-    return ShellCmdPowerController(mtda)

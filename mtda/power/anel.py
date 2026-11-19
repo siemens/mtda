@@ -17,9 +17,10 @@ from contextlib import contextmanager
 from mtda.power.controller import PowerController
 
 
-class AnelPowerController(PowerController):
+class AnelPowerController(PowerController, driver='anel'):
 
-    def __init__(self, mtda):
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
         self._host = None
         self._plug = None
         self._user = "admin"
@@ -27,7 +28,6 @@ class AnelPowerController(PowerController):
         self._port_in = 77
         self._port_out = 75
         self._status = self.POWER_OFF
-        self.mtda = mtda
 
     def configure(self, conf):
         if 'host' in conf:
@@ -107,7 +107,3 @@ class AnelPowerController(PowerController):
         else:
             self.off()
         return self.status()
-
-
-def instantiate(mtda):
-    return AnelPowerController(mtda)

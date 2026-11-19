@@ -16,13 +16,13 @@ import os
 from mtda.power.controller import PowerController
 
 
-class PduClientPowerController(PowerController):
+class PduClientPowerController(PowerController, driver='pduclient'):
 
-    def __init__(self, mtda):
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
         self.dev = None
         self.daemon = None
         self.hostname = None
-        self.mtda = mtda
         self.port = None
         self.state = self.POWER_UNSURE
 
@@ -72,7 +72,3 @@ class PduClientPowerController(PowerController):
     def status(self):
         """ Determine the current power state of the attached device"""
         return self.state
-
-
-def instantiate(mtda):
-    return PduClientPowerController(mtda)
