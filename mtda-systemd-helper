@@ -16,8 +16,8 @@ import os
 import sys
 
 # Local imports
-from mtda.main import MultiTenantDeviceAccess
-import mtda.constants as CONSTS
+from mtda.server import Server
+from mtda.systemd import configure_systemd
 
 
 class Application:
@@ -51,10 +51,12 @@ class Application:
             print(f'could not find config file: {config}', file=sys.stderr)
             return 1
 
-        self.agent = MultiTenantDeviceAccess()
-        self.agent.load_config(None, True, config)
+        # drivers are instantiated (to describe their units) but the
+        # agent is not started
+        self.agent = Server()
+        self.agent.load_config(config_files=config)
         try:
-            self.agent.systemd_configure()
+            configure_systemd(self.agent)
         except PermissionError:
             print('could not reconfigure systemd: '
                   'permission denied!', file=sys.stderr)
