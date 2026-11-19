@@ -14,3 +14,7 @@ dist
 isar
 mtda.egg-info
 /meta-isar/recipes-conf/local-settings/local.inc
+.venv
+uv.lock
+.opencode
+

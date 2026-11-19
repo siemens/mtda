@@ -25,8 +25,7 @@ def do_target_off(off):
 
 def test_target_off(powered_on):
     def off():
-        Target.off()
-        return 204
+        return 204 if Target.off() is True else 500
     do_target_off(off)
 
 
@@ -48,8 +47,7 @@ def do_target_on(on):
 
 def test_target_on(powered_off):
     def on():
-        Target.on()
-        return 204
+        return 204 if Target.on() is True else 500
     do_target_on(on)
 
 

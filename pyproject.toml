@@ -12,3 +12,7 @@
 [build-system]
 requires = ["setuptools>=40.8.0", "grpcio-tools>=1.51"]
 build-backend = "setuptools.build_meta"
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit"]
+norecursedirs = ["isar", "cip-core", "kas", ".venv", "meta-isar*"]

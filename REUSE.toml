@@ -4,6 +4,12 @@ SPDX-PackageSupplier = "Cedric Hombourger <cedric.hombourger@siemens.com>"
 SPDX-PackageDownloadLocation = "https://github.com/siemens/mtda"
 
 [[annotations]]
+path = "REUSE.toml"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Siemens AG"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
 path = ".gitignore"
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Siemens AG"
