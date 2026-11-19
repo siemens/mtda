@@ -124,12 +124,6 @@ SPDX-FileCopyrightText = "2026 Siemens AG"
 SPDX-License-Identifier = "MIT"
 
 [[annotations]]
-path = "meta-isar/recipes-multimedia/mjpg-streamer/files/git/mjpg-streamer-experimental/debian/**"
-precedence = "aggregate"
-SPDX-FileCopyrightText = "2026 Siemens AG"
-SPDX-License-Identifier = "MIT"
-
-[[annotations]]
 path = "meta-isar/recipes-python/net/files/hap-python-**/debian/**"
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Siemens AG"
