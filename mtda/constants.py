@@ -13,19 +13,30 @@ from enum import Enum
 
 
 class CHANNEL:
-    CONSOLE = b'CON'
     EVENTS = b'EVT'
-    MONITOR = b'MON'
+    CONSOLE_PREFIX = b'CON:'
+
+
+def console_topic(name):
+    """Topic the output of the name console is published on."""
+    if isinstance(name, str):
+        name = name.encode('utf-8')
+    return CHANNEL.CONSOLE_PREFIX + name
 
 
 class DEFAULTS:
-    LOCK_TIMEOUT = 5
+    CTRL_PORT = 5556
+    GRPC_WORKERS = 32
+    LOCK_TIMEOUT = 30
+    MAX_LOCK_TIMEOUT = 240
     POWER_TIMEOUT = 60
     SESSION_TIMEOUT = 5
+    # interval of the detection of power changes made outside of MTDA (s)
+    STATUS_INTERVAL = 30
     WWW_HOST = '127.0.0.1'
     WWW_PORT = 5000
     WWW_WORKERS = 10
-    IMAGE_FILESIZE = 8*1024**3
+    IMAGE_FILESIZE = 1024**3
 
 
 class CONNECTION:
@@ -41,6 +52,7 @@ class EVENTS:
     SESSION = "SESSION"
     STORAGE = "STORAGE"
     SYSTEM = "SYSTEM"
+    TARGET = "TARGET"
 
 
 class IMAGE(Enum):
@@ -60,6 +72,9 @@ class MOUSE:
     MAX_Y = 32767
 
 
+DEFAULT_INSTANCE = "primary"
+
+
 class POWER:
     OFF = "OFF"
     ON = "ON"
@@ -69,6 +84,12 @@ class POWER:
 
 class RPC:
     TIMEOUT = 2*60
+
+
+class STATE:
+    # longest wait for an operation in progress on a resource (power,
+    # outlet, storage) to end, below the timeout of the RPCs
+    WAIT_TIMEOUT = 90
 
 
 class SECURITY:
@@ -93,23 +114,56 @@ class SESSION:
     INACTIVE = "INACTIVE"
     NONE = "NONE"
     RUNNING = "RUNNING"
+    # the target lock was taken or released
+    LOCKED = "LOCKED"
+    UNLOCKED = "UNLOCKED"
 
 
 class STORAGE:
     QUEUE_LOW = "QLOW"
     QUEUE_HIGH = "QHIGH"
     ON_HOST = "HOST"
-    ON_NETWORK = "NETWORK"
     ON_TARGET = "TARGET"
     LOCKED = "LOCKED"
     UNLOCKED = "UNLOCKED"
     OPENED = "OPENED"
+    RELEASED = "RELEASED"
     WRITING = "WRITING"
     CORRUPTED = "CORRUPTED"
     INITIALIZED = "INITIALIZED"
     UNKNOWN = "???"
     RETRY_INTERVAL = 0.5
     TIMEOUT = 30
+    # longest wait for the holders of exports and copies to release them
+    # (agent stopping, release of a storage)
+    RELEASE_TIMEOUT = 60
+    # seconds busy partitions mounted on the agent are retried before being
+    # unmounted lazily
+    BUSY_TIMEOUT = 10
+    # runtime files (NBD sockets...)
+    RUN_DIR = "/run/mtda"
+    # name of the storage configured in [storage]
+    DEFAULT = DEFAULT_INSTANCE
+
+
+class LEASE:
+    """Exclusive uses of a shared storage by a session (see
+    mtda.services.storage)."""
+    # an image is written to the storage
+    WRITE = "write"
+    # the storage is exported to a client (storage mount --local)
+    EXPORT = "export"
+    # partitions of the storage are mounted on the agent
+    # (storage mount --remote)
+    MOUNT = "mount"
+    # files are copied from/to the storage
+    COPY = "copy"
+
+
+def storage_suffix(name):
+    """Suffix of the host resources (NBD socket, mount point, QMP
+    socket...) of the name storage: none for the default storage."""
+    return '' if name in (None, STORAGE.DEFAULT, 'primary', 'storage') else f'-{name}'
 
 
 class USB:

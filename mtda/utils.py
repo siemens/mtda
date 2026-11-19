@@ -10,12 +10,31 @@
 # ---------------------------------------------------------------------------
 
 import os
-import psutil
 import re
 import signal
 import threading
 import time
 import mtda.constants as CONSTS
+
+
+def strtobool(val):
+    """Convert a string representation of truth to True or False.
+
+    True values are 'y', 'yes', 't', 'true', 'on', and '1'; false values
+    are 'n', 'no', 'f', 'false', 'off', and '0'. Raises ValueError if
+    'val' is anything else.
+    """
+    if isinstance(val, bool):
+        return val
+    if not isinstance(val, str):
+        val = str(val)
+    val = val.strip().lower()
+    if val in ('y', 'yes', 't', 'true', 'on', '1'):
+        return True
+    elif val in ('n', 'no', 'f', 'false', 'off', '0'):
+        return False
+    else:
+        raise ValueError(f"invalid truth value {val!r}")
 
 
 class SafeXml:
@@ -102,9 +121,9 @@ class RepeatTimer(threading.Timer):
 
 class Size:
     @staticmethod
-    def to_bytes(value, default_suffix: str = "") -> int:
+    def to_bytes(value) -> int:
         """
-        Convert strings like '10K', '5MB', '2GiB', '42'
+        Convert strings like '10K', '5MB', '2GiB'
         """
 
         if isinstance(value, (int, float)):
@@ -113,16 +132,17 @@ class Size:
 
         m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*([A-Za-z]*)", value)
         if not m:
-            raise ValueError(f"Invalid size format: {value}")
+            raise ValueError(f"Invalid size format: '{value}'")
 
         number, suffix = m.groups()
-        number = float(number)
-        if not suffix and default_suffix:
-            suffix = default_suffix
+        if not suffix:
+            raise ValueError(
+                f"Size '{value}' is missing a unit suffix "
+                "(e.g. 'B', 'KiB', 'MiB', 'GiB', 'KB', 'MB', 'GB')")
 
+        number = float(number)
         suffix = suffix.upper()
         MULTIPLIERS = {
-            "":     1,
             "B":    1,
             "K":    1000,
             "KB":   1000,
@@ -142,15 +162,23 @@ class Size:
 
 class System():
     def kill(name, pid, timeout=3):
+        import psutil
+
         pid = int(pid)
         tries = timeout
         if psutil.pid_exists(pid):
-            os.kill(pid, signal.SIGTERM)
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
         while tries > 0 and psutil.pid_exists(pid):
             time.sleep(1)
             tries = tries - 1
         if psutil.pid_exists(pid):
-            os.kill(pid, signal.SIGKILL)
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
         return psutil.pid_exists(pid)
 
 
