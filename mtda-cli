@@ -11,17 +11,24 @@
 # ---------------------------------------------------------------------------
 
 # System imports
+import grpc
+import json
 import os
 import re
 import requests
+import select
+import signal
+import subprocess
 import time
 import sys
 import socket
-from argparse import ArgumentParser, RawTextHelpFormatter
+from argparse import SUPPRESS, ArgumentParser, ArgumentTypeError, \
+    RawTextHelpFormatter
 
 # Local imports
-from mtda.main import MultiTenantDeviceAccess
+from mtda import __version__
 from mtda.client import Client
+from mtda.config import SOURCE
 from mtda.console.screen import ScreenOutput
 import mtda.constants as CONSTS
 
@@ -33,6 +40,17 @@ def human_readable_bytes(size):
         return f"{int(size / 1024 / 1024):d} MiB"
     else:
         return f"{size / 1024 / 1024 / 1024:.2f} GiB"
+
+
+def seconds(value):
+    """Positive number of seconds argument."""
+    try:
+        result = float(value)
+    except ValueError:
+        result = 0
+    if not result > 0:
+        raise ArgumentTypeError(f"invalid number of seconds '{value}'")
+    return result
 
 
 class AppOutput(ScreenOutput):
@@ -59,9 +77,12 @@ class AppOutput(ScreenOutput):
                 sys.stdout.flush()
             return
 
-        if len(info) != 6:
+        # STORAGE <name> WRITING <read> <total> <speed> <written>: a single
+        # storage is written at a time
+        if len(info) != 7:
             return
-        if domain != 'STORAGE' or info[1] != 'WRITING':
+        if domain != CONSTS.EVENTS.STORAGE or \
+           info[2] != CONSTS.STORAGE.WRITING:
             return
 
         app = self.app
@@ -70,11 +91,11 @@ class AppOutput(ScreenOutput):
             return
         # If the backend has information about the bytes to write (i.e. the mapped bytes)
         # read and total refer to the output stream writes (without seeks) and mapped bytes.
-        bytes_read = int(info[2])
-        bytes_total = int(info[3])
-        speed = float(info[4])
+        bytes_read = int(info[3])
+        bytes_total = int(info[4])
+        speed = float(info[5])
         # bytes written contains the total processed bytes of the output stream (writes + seeks)
-        bytes_written = int(info[5])
+        bytes_written = int(info[6])
 
         self._progress(image, bytes_read, bytes_total, bytes_written, speed)
 
@@ -100,7 +121,8 @@ class Application:
         self.agent = None
         self.remote = None
         self.exiting = False
-        self.channel = "console"
+        self.consoles = []
+        self.active = None
         self.imgname = None
         self.screen = AppOutput(self)
 
@@ -110,8 +132,57 @@ class Application:
     def debug(self, level, msg):
         self.client().debug(level, msg)
 
+    @staticmethod
+    def _name(args):
+        """Console (storage) selected on the command line, None for the
+        default one."""
+        return getattr(args, 'name', None)
+
+    def _error(self, message):
+        """Print the message of a failed command, with a hint when the
+        agent refused it because the storage is mounted by this client."""
+        print(message, file=sys.stderr)
+        hint = self._umount_hint(message)
+        if hint is not None:
+            print(hint, file=sys.stderr)
+
+    def _umount_hint(self, message):
+        """Hint for a refusal naming a mount or export of the session of
+        this client (e.g. powering the target on), None otherwise."""
+        match = re.search(r"shared storage(?: '([^']+)')? in use "
+                          r"\((?:mounted by|exported to) (.+?)\)", message)
+        if match is None or 'storage umount' in message:
+            return None
+        try:
+            session = self.client().session()
+        except Exception:
+            return None
+        if match.group(2) != session:
+            return None
+        name = f" -n {match.group(1)}" if match.group(1) else ''
+        return f"the storage is mounted by this session, unmount it first " \
+               f"('mtda-cli storage{name} umount')"
+
+    def _select_console(self, args):
+        """Load the list of consoles and return the one to use: the one
+        selected on the command line or the default console."""
+        consoles = self.client().console_list()
+        self.consoles = [name for name, _, _ in consoles]
+        name = self._name(args)
+        if name is None:
+            if not self.consoles:
+                raise RuntimeError('no console configured')
+            name = next((name for name, _, default in consoles if default),
+                        None)
+            if name is None:
+                raise RuntimeError('no default console, select one of: '
+                                   f'{", ".join(self.consoles)}')
+        elif name not in self.consoles:
+            raise RuntimeError(f"unknown console '{name}'")
+        return name
+
     def console_clear(self, args):
-        self.client().console_clear()
+        self.client().console_clear(name=self._name(args))
 
     @staticmethod
     def _condense_output(data):
@@ -125,7 +196,7 @@ class Application:
         return data
 
     def console_dump(self, args=None):
-        data = self.client().console_dump()
+        data = self.client().console_dump(name=self._name(args))
         if data is not None:
             if getattr(args, 'condense', False):
                 data = self._condense_output(data)
@@ -133,7 +204,7 @@ class Application:
             sys.stdout.flush()
 
     def console_flush(self, args=None):
-        data = self.client().console_flush()
+        data = self.client().console_flush(name=self._name(args))
         if data is not None:
             if getattr(args, 'condense', False):
                 data = self._condense_output(data)
@@ -141,27 +212,35 @@ class Application:
             sys.stdout.flush()
 
     def console_head(self, args):
-        line = self.client().console_head()
+        line = self.client().console_head(name=self._name(args))
         if line is not None:
             sys.stdout.write(line)
             sys.stdout.flush()
 
     def console_lines(self, args):
-        lines = self.client().console_lines()
+        lines = self.client().console_lines(name=self._name(args))
         sys.stdout.write("%d\n" % (lines))
         sys.stdout.flush()
+
+    def console_list(self, args):
+        consoles = self.client().console_list()
+        width = max((len(name) for name, _, _ in consoles), default=0)
+        for name, driver, default in consoles:
+            mark = '*' if default else ' '
+            print(f"{mark} {name:<{width}}  {driver}")
 
     def console_interactive(self, args=None):
         client = self.agent
         server = self.client()
+        self.active = self._select_console(args)
 
         # Print target information
         if sys.stdin.isatty():
             self.target_info()
 
         # Connect to the consoles
-        client.console_remote(self.remote, self.screen)
-        client.monitor_remote(self.remote, self.screen)
+        client.console_remote(self.remote, self.screen,
+                              names=self.consoles, active=self.active)
 
         client.console_init()
 
@@ -178,22 +257,31 @@ class Application:
             if prefix_key is not None and c == prefix_key:
                 c = client.console_getkey()
                 self.console_menukey(c)
-            elif self.channel == 'console':
-                server.console_send(c, True)
             else:
-                server.monitor_send(c, True)
+                server.console_send(c, True, name=self.active)
 
         print("\r\nThank you for using MTDA!\r\n\r\n")
 
+    def console_next(self):
+        """Switch to the next console (in configuration order)."""
+        if len(self.consoles) < 2:
+            return
+        ndx = self.consoles.index(self.active)
+        self.active = self.consoles[(ndx + 1) % len(self.consoles)]
+        self.screen.print(
+            f"\r\n*** Console: {self.active} ***\r\n".encode("utf-8"))
+        self.agent.console_select(self.active)
+
     def console_menukey(self, c):
-        client = self.agent
         server = self.client()
+        name = self.active
         if isinstance(c, bytes):
             c = c.decode("latin-1")
         if c == 'a':
             status = server.target_lock()
             if status is True:
-                server.console_print("\r\n*** Target was acquired ***\r\n")
+                server.console_print("\r\n*** Target was acquired ***\r\n",
+                                     name=name)
         elif c == 'b':
             self.console_pastebin()
         elif c == 'c':
@@ -208,40 +296,33 @@ class Application:
         elif c == 'i':
             self.target_info()
         elif c == 'm':
-            if self.channel == 'console':
-                # Switch the alternate screen buffer
-                print("\x1b[?1049h")  # same as tput smcup
-                self.channel = 'monitor'
-            else:
-                # Return to the main screen buffer
-                print("\x1b[?1049l")  # same as tput rmcup
-                self.channel = 'console'
-            client.console_toggle()
+            self.console_next()
         elif c == 'p':
             previous_status = server.target_status()
             server.target_toggle()
             new_status = server.target_status()
             if previous_status != new_status:
                 server.console_print(
-                    f"\r\n*** Target is now {new_status} ***\r\n")
+                    f"\r\n*** Target is now {new_status} ***\r\n",
+                    name=name)
         elif c == 'q':
             self.screen.capture_stop()
             self.exiting = True
         elif c == 'r':
             status = server.target_unlock()
             if status is True:
-                server.console_print("\r\n*** Target was released ***\r\n")
+                server.console_print("\r\n*** Target was released ***\r\n",
+                                     name=name)
         elif c == 's':
             previous_status, writing, written = server.storage_status()
             server.storage_swap()
             new_status, writing, written = server.storage_status()
             if new_status != previous_status:
                 server.console_print(
-                    f"\r\n*** Storage now connected to {new_status} ***\r\n")
+                    f"\r\n*** Storage now connected to {new_status} ***\r\n",
+                    name=name)
         elif c == 't':
-            server.toggle_timestamps()
-        elif c == 'u':
-            server.usb_toggle(1)
+            server.toggle_timestamps(name=name)
 
     def console_help(self):
         server = self.client()
@@ -252,14 +333,14 @@ class Application:
             "  c: toggle screen capture\r\n"
             "  h: print this help message\r\n"
             "  i: print target info\r\n"
-            "  m: switch between console and monitor\r\n"
+            "  m: switch to next console\r\n"
             "  p: toggle target on/off\r\n"
             "  q: quit\r\n"
             "  r: release target\r\n"
             "  s: toggle storage between target/host\r\n"
             "  t: toggle prefix console log with timestamp\r\n"
-            "  u: toggle usb device\r\n"
-            "\r\n"
+            "\r\n",
+            name=self.active
         )
 
     def console_pastebin(self):
@@ -270,21 +351,24 @@ class Application:
         if api_key is None or endpoint is None:
             server.console_print(
                     "\r\n*** key/endpoint for pastebin "
-                    "are not configured! ***\r\n")
+                    "are not configured! ***\r\n", name=self.active)
             return
         data = {
                 'api_dev_key': api_key,
                 'api_option': 'paste',
-                'api_paste_code': self.client().console_dump(),
+                'api_paste_code': self.client().console_dump(
+                    name=self.active),
                 'api_paste_format': 'python'
                }
         r = requests.post(url=endpoint, data=data)
         server = self.client()
         server.console_print(
-            f"\r\n*** console buffer posted to {r.text} ***\r\n")
+            f"\r\n*** console buffer posted to {r.text} ***\r\n",
+            name=self.active)
 
     def console_prompt(self, args):
-        data = self.client().console_prompt(args.prompt_str)
+        data = self.client().console_prompt(args.prompt_str,
+                                            name=self._name(args))
         if data is not None:
             sys.stdout.write(data)
             sys.stdout.flush()
@@ -292,34 +376,38 @@ class Application:
     def console_raw(self, args=None):
         client = self.agent
         server = self.client()
+        name = self._select_console(args)
 
         # Connect to the console
-        client.console_remote(self.remote, self.screen)
+        client.console_remote(self.remote, self.screen,
+                              names=[name], active=name)
 
         # Input loop
         client.console_init()
-        self.console_dump()
+        self.console_dump(args)
         while self.exiting is False:
             c = client.console_getkey()
-            server.console_send(c, True)
+            server.console_send(c, True, name=name)
 
     def console_run(self, args):
-        data = self.client().console_run(args.console_command)
+        data = self.client().console_run(args.console_command,
+                                         name=self._name(args))
         if data is not None:
             sys.stdout.write(data)
             sys.stdout.flush()
 
     def console_send(self, args):
-        self.client().console_send(args.send_string)
+        self.client().console_send(args.send_string, name=self._name(args))
 
     def console_tail(self, args):
-        line = self.client().console_tail()
+        line = self.client().console_tail(name=self._name(args))
         if line is not None:
             sys.stdout.write(line)
             sys.stdout.flush()
 
     def console_wait(self, args):
-        result = self.client().console_wait(args.wait_string, args.timeout)
+        result = self.client().console_wait(args.wait_string, args.timeout,
+                                            name=self._name(args))
         return 0 if result is True else 1
 
     def console_cmd(self, args):
@@ -330,6 +418,7 @@ class Application:
            'head': self.console_head,
            'interactive': self.console_interactive,
            'lines': self.console_lines,
+           'list': self.console_list,
            'prompt': self.console_prompt,
            'raw': self.console_raw,
            'run': self.console_run,
@@ -338,7 +427,55 @@ class Application:
            'wait': self.console_wait
         }
 
-        return cmds[args.subcommand](args)
+        try:
+            return cmds[args.subcommand](args)
+        except grpc.RpcError as e:
+            print(e.details(), file=sys.stderr)
+        except RuntimeError as e:
+            print(str(e), file=sys.stderr)
+        return 1
+
+    CONFIG_SOURCES = {
+        SOURCE.DEFAULTS: 'default locations',
+        SOURCE.ENVIRONMENT: '$MTDA_CONFIG',
+        SOURCE.EXPLICIT: 'command line',
+    }
+
+    def config_cmd(self, args):
+        client = self.client()
+        if args.config_remote:
+            try:
+                config = client.config_get()
+            except grpc.RpcError as e:
+                self._error(e.details())
+                return 1
+            if config is None:
+                self._error('the agent did not load its configuration from '
+                            'files')
+                return 1
+            where = f'agent {client.remote()}:{client.ctrlport()}'
+        else:
+            config = client.config.loaded.describe()
+            where = f'client on {socket.gethostname()}'
+
+        if not args.skip_header:
+            print(self._config_header(where, config))
+        content = config['content'].rstrip('\n')
+        if content:
+            print(content)
+        return 0
+
+    def _config_header(self, where, config):
+        """Comments naming the configuration files that were read (in
+        increasing order of precedence) and those that were not."""
+        source = self.CONFIG_SOURCES.get(config['source'], config['source'])
+        lines = [f'# mtda configuration of the {where}',
+                 f'# files from {source}, later ones take precedence:']
+        for path, read in config['files']:
+            lines.append(f"#   {'read' if read else 'not read':<9}{path}")
+        if not any(read for _, read in config['files']):
+            lines.append('# no configuration file could be read')
+        return '\n'.join(lines) + '\n#'
 
     def getenv_cmd(self, args=None):
         value = self.agent.env_get(args.name)
@@ -366,41 +503,84 @@ class Application:
 
         cmds[args.subcommand](args)
 
-    def monitor_cmd(self, args):
-        cmds = {
-           'send': self.monitor_send,
-           'wait': self.monitor_wait
-        }
-
-        return cmds[args.subcommand](args)
-
-    def monitor_send(self, args):
-        self.client().monitor_send(args.send_string)
-
-    def monitor_wait(self, args):
-        result = self.client().monitor_wait(args.wait_string, args.timeout)
-        return 0 if result is True else 1
-
     def setenv_cmd(self, args=None):
         self.agent.env_set(args.name, args.value)
         return 0
 
+    def power_cmd(self, args):
+        cmds = {
+            'list': self.power_list,
+            'off': self.power_off,
+            'on': self.power_on,
+            'status': self.power_status,
+            'toggle': self.power_toggle,
+        }
+
+        try:
+            return cmds[args.subcommand](args)
+        except grpc.RpcError as e:
+            self._error(e.details())
+        except RuntimeError as e:
+            self._error(str(e))
+        return 1
+
+    def power_list(self, args=None):
+        outlets = self.client().power_list()
+        rows = [(name, driver or '-', 'yes' if follow else 'no', status)
+                for name, driver, follow, status in outlets]
+        header = ('NAME', 'DRIVER', 'FOLLOW', 'STATUS')
+        widths = [max(len(row[i]) for row in rows + [header])
+                  for i in range(3)]
+        for row in [header] + rows:
+            print('  '.join(f'{col:<{w}}' for col, w in zip(row, widths)) +
+                  f'  {row[3]}')
+        return 0
+
+    def power_off(self, args):
+        status = self.client().power_off(args.name)
+        return 0 if (status is True) else 1
+
+    def power_on(self, args):
+        status = self.client().power_on(args.name)
+        return 0 if (status is True) else 1
+
+    def power_status(self, args):
+        print(self.client().power_status(args.name))
+        return 0
+
+    def power_toggle(self, args):
+        previous_status = self.client().power_status(args.name)
+        self.client().power_toggle(args.name)
+        new_status = self.client().power_status(args.name)
+        print(f"{previous_status} -> {new_status}")
+        return 0 if (new_status != previous_status) else 1
+
     def storage_cmd(self, args):
         cmds = {
            'commit': self.storage_commit,
+           'connect': self.storage_connect,
+           'copy': self.storage_copy,
+           'disconnect': self.storage_disconnect,
            'host': self.storage_host,
+           'info': self.storage_info,
+           'list': self.storage_list,
            'mount': self.storage_mount,
-           'network': self.storage_network,
            'rollback': self.storage_rollback,
            'target': self.storage_target,
-           'update': self.storage_update,
+           'umount': self.storage_umount,
            'write': self.storage_write
         }
 
-        return cmds[args.subcommand](args)
+        try:
+            return cmds[args.subcommand](args)
+        except grpc.RpcError as e:
+            self._error(e.details())
+        except RuntimeError as e:
+            self._error(str(e))
+        return 1
 
     def storage_commit(self, args=None):
-        status = self.client().storage_commit()
+        status = self.client().storage_commit(name=self._name(args))
         if status is False:
             print("could not commit changes made to shared storage!",
                   file=sys.stderr)
@@ -408,7 +588,7 @@ class Application:
         return 0
 
     def storage_rollback(self, args=None):
-        status = self.client().storage_rollback()
+        status = self.client().storage_rollback(name=self._name(args))
         if status is False:
             print("could not rollback changes made to shared storage!",
                   file=sys.stderr)
@@ -416,56 +596,311 @@ class Application:
         return 0
 
     def storage_host(self, args=None):
-        status = self.client().storage_to_host()
+        status = self.client().storage_to_host(name=self._name(args))
         if status is False:
             print("failed to connect the shared storage device to the host!",
                   file=sys.stderr)
             return 1
         return 0
 
-    def storage_mount(self, args=None):
-        status = self.storage_host()
-        if status != 0:
-            return 1
-        status = self.agent.storage_mount(args.partnum)
-        if status is False:
-            print("'storage mount' failed!", file=sys.stderr)
-            return 1
+    def storage_info(self, args=None):
+        layout = self.client().storage_layout(name=self._name(args))
+        print(f"Format     : {layout['format']}")
+        print(f"Size       : {human_readable_bytes(layout['size'])}")
+        if layout['partitions']:
+            print(f"Partitions : {layout['table'] or 'unknown'}")
+            for p in layout['partitions']:
+                fstype = p['fstype'] or '-'
+                label = p['label'] or ''
+                size = human_readable_bytes(p['size'])
+                print(f"  p{p['number']:<3} {size:>10}  {fstype:<8} {label}"
+                      .rstrip())
+        elif layout['fstype']:
+            label = f" ({layout['label']})" if layout['label'] else ''
+            print(f"File system: {layout['fstype']}{label}")
+        else:
+            print("Partitions : none")
         return 0
 
-    def storage_network(self, args=None):
-        status = self.agent.storage_network(self.remote)
-        if status is False:
-            print("'storage network' failed!", file=sys.stderr)
+    def storage_list(self, args=None):
+        storages = self.client().storage_list()
+        if not storages:
+            return 0
+
+        rows = []
+        for name, driver, default in storages:
+            mark = '*' if default else ' '
+            attached = 'unknown'
+            try:
+                status, _, _ = self.client().storage_status(name=name)
+                if status:
+                    attached = status.lower()
+            except Exception:
+                pass
+
+            size_str = '-'
+            parts_str = '-'
+            if attached == 'host':
+                try:
+                    layout = self.client().storage_layout(name=name)
+                    size_str = human_readable_bytes(layout.get('size') or 0)
+                    parts = layout.get('partitions') or []
+                    if parts:
+                        part_details = ", ".join(
+                            f"p{p['number']}: {human_readable_bytes(p['size'])}"
+                            for p in parts
+                        )
+                        parts_str = f"{len(parts)} ({part_details})"
+                    elif layout.get('fstype'):
+                        label = f" ({layout['label']})" if layout.get('label') else ''
+                        parts_str = f"none ({layout['fstype']}{label})"
+                    else:
+                        parts_str = "none"
+                except Exception:
+                    pass
+
+            rows.append({
+                'mark': mark,
+                'name': name,
+                'driver': driver or '-',
+                'attached': attached,
+                'size': size_str,
+                'partitions': parts_str,
+            })
+
+        w_name = max(len('NAME'), max(len(r['name']) for r in rows))
+        w_driver = max(len('DRIVER'), max(len(r['driver']) for r in rows))
+        w_attached = max(len('ATTACHED'), max(len(r['attached']) for r in rows))
+        w_size = max(len('SIZE'), max(len(r['size']) for r in rows))
+
+        print(f"  {'NAME':<{w_name}}  {'DRIVER':<{w_driver}}  "
+              f"{'ATTACHED':<{w_attached}}  {'SIZE':<{w_size}}  PARTITIONS")
+        for r in rows:
+            print(f"{r['mark']} {r['name']:<{w_name}}  "
+                  f"{r['driver']:<{w_driver}}  "
+                  f"{r['attached']:<{w_attached}}  "
+                  f"{r['size']:<{w_size}}  {r['partitions']}")
+        return 0
+
+    @staticmethod
+    def _mount_targets(part, mountpoint):
+        """(partition, mount point) from the [pN] [MOUNTPOINT] arguments of
+        storage mount: a single argument that is not a partition is the
+        mount point."""
+        if part is not None and not re.fullmatch(r'[pP]?\d+|disk', part):
+            if mountpoint is not None:
+                raise RuntimeError(f"invalid partition '{part}' (expected "
+                                   "p<N>)")
+            part, mountpoint = None, part
+        if mountpoint is not None:
+            mountpoint = os.path.abspath(mountpoint)
+        return part, mountpoint
+
+    def storage_mount(self, args):
+        part, mountpoint = self._mount_targets(args.part, args.mountpoint)
+        if getattr(args, 'remote_mount', False):
+            if mountpoint is not None:
+                raise RuntimeError('a mount point may not be given with '
+                                   '--remote')
+            if args.foreground:
+                raise RuntimeError('--foreground only applies to local '
+                                   'mounts')
+            for path in self.client().storage_mount(
+                    part, readonly=args.ro, name=self._name(args)):
+                print(path)
+            return 0
+        return self.storage_mount_local(args, part, mountpoint)
+
+    def _print_mount(self, storage, device, mountpoints):
+        print(f"storage '{storage}' of {self.remote} attached to {device}")
+        for path in mountpoints:
+            print(f"mounted on {path}")
+        if not mountpoints:
+            print("no file system mounted")
+
+    def _print_connect(self, storage, device, partitions=None):
+        print(f"storage '{storage}' of {self.remote} connected to {device}")
+        for p in partitions or []:
+            fstype = p.get('fstype') or '-'
+            label = p.get('label') or ''
+            size = human_readable_bytes(p.get('size') or 0)
+            print(f"  {p['path']}  {size:>10}  {fstype:<8} {label}".rstrip())
+
+    def storage_connect(self, args):
+        from mtda import blockdev
+        from mtda.tunnel import LocalMount
+        LocalMount.check_requirements()
+        user = getattr(args, 'user', None)
+        if user is not None:
+            blockdev.resolve_user(user)
+        client = self.agent
+        storage = client.storage_name(self._name(args))
+        if args.foreground is False:
+            return self._mount_in_background(storage)
+
+        mount = LocalMount(client, self.remote, storage, readonly=args.ro,
+                           mount=False, owner=user)
+        return self._serve_local(args, storage, mount, mount_fs=False)
+
+    def storage_mount_local(self, args, part, mountpoint):
+        from mtda.tunnel import LocalMount
+        LocalMount.check_requirements()
+        client = self.agent
+        storage = client.storage_name(self._name(args))
+        if args.foreground is False:
+            return self._mount_in_background(storage)
+
+        mount = LocalMount(client, self.remote, storage, part, mountpoint,
+                           args.ro)
+        return self._serve_local(args, storage, mount, mount_fs=True)
+
+    def _serve_local(self, args, storage, mount, mount_fs=True):
+        from mtda import blockdev
+        try:
+            mountpoints = mount.start()
+        except Exception as e:
+            if args.ready_fd is None:
+                raise
+            self._ready(args.ready_fd, {'error': str(e)})
+            return 1
+        if mount_fs:
+            if args.ready_fd is not None:
+                self._ready(args.ready_fd, {'device': mount.device,
+                                            'mountpoints': mountpoints})
+            else:
+                self._print_mount(storage, mount.device, mountpoints)
+                print("press Ctrl-C to unmount")
+        else:
+            layout = getattr(mount, 'layout', None)
+            partitions = [
+                {'path': p.path or blockdev.partition_path(mount.device,
+                                                           p.number),
+                 'size': p.size, 'fstype': p.fstype, 'label': p.label}
+                for p in (layout.partitions if layout else [])]
+            if args.ready_fd is not None:
+                self._ready(args.ready_fd, {'device': mount.device,
+                                            'partitions': partitions})
+            else:
+                self._print_connect(storage, mount.device, partitions)
+                print("press Ctrl-C to disconnect")
+        sys.stdout.flush()
+
+        def stop(signum, frame):
+            mount.release(f'signal {signum}')
+
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(signum, stop)
+        mount.wait()
+        verb = 'unmounted' if mount_fs else 'disconnected'
+        print(f"storage '{storage}' {verb} ({mount.reason})")
+        return 0
+
+    @staticmethod
+    def _ready(fd, result):
+        """Report the result of a mount to the process that started this
+        one (see _mount_in_background())."""
+        with os.fdopen(fd, 'w') as f:
+            json.dump(result, f)
+
+    def _mount_in_background(self, storage, timeout=180):
+        """Serve the local mount from a process of its own: this command is
+        run again in the foreground in a new session, it reports the
+        result of the mount on a pipe and then keeps serving it."""
+        from mtda.tunnel import LocalMount
+        result = self._run_in_background(LocalMount.log_file(self.remote,
+                                                             storage),
+                                         'the mount failed', timeout)
+        if 'error' in result:
+            print(result['error'], file=sys.stderr)
+            return 1
+        if 'mountpoints' in result:
+            self._print_mount(storage, result['device'], result['mountpoints'])
+        else:
+            self._print_connect(storage, result['device'],
+                                result.get('partitions'))
+        return 0
+
+    def _run_in_background(self, log, failure, timeout):
+        """Run this command again in the foreground in a new session (its
+        output going to log): it reports its result on a pipe (see
+        _ready()) and then keeps running. Returns the result, with the
+        failure message (error) if none was reported."""
+        os.makedirs(os.path.dirname(log), mode=0o700, exist_ok=True)
+        r, w = os.pipe()
+        cmd = [sys.executable, os.path.abspath(sys.argv[0])] + \
+            sys.argv[1:] + ['--foreground', '--ready-fd', str(w)]
+        env = dict(os.environ, MTDA_SESSION=self.agent.session())
+        with open(log, 'ab') as out:
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
+                                    stdout=out, stderr=subprocess.STDOUT,
+                                    pass_fds=(w,), start_new_session=True,
+                                    env=env)
+        os.close(w)
+
+        data = b''
+        deadline = time.monotonic() + timeout
+        with os.fdopen(r, 'rb') as f:
+            while time.monotonic() < deadline:
+                ready, _, _ = select.select([f], [], [], 1)
+                if ready:
+                    chunk = os.read(f.fileno(), 4096)
+                    if not chunk:
+                        break
+                    data += chunk
+            else:
+                proc.kill()
+        try:
+            result = json.loads(data)
+        except ValueError:
+            result = None
+        if not isinstance(result, dict):
+            result = {'error': f'{failure} (see {log})'}
+        return result
+
+    def storage_disconnect(self, args):
+        return self._storage_release_local(args, verb='connected')
+
+    def storage_umount(self, args):
+        return self._storage_release_local(args, verb='mounted')
+
+    def _storage_release_local(self, args, verb='mounted'):
+        from mtda.tunnel import LocalMount
+        client = self.agent
+        storage = client.storage_name(self._name(args))
+        released = False
+        if LocalMount.load(self.remote, storage) is not None:
+            released = LocalMount.unmount(self.remote, storage,
+                                          force=args.force)
+        if released is False or args.force:
+            try:
+                released = client.storage_release(
+                    force=args.force, name=storage) or released
+            except grpc.RpcError:
+                if released is False:
+                    raise
+        if released is False:
+            print(f"storage '{storage}' is not {verb}", file=sys.stderr)
             return 1
         return 0
 
     def storage_target(self, args):
-        status = self.client().storage_to_target()
+        status = self.client().storage_to_target(name=self._name(args))
         if status is False:
             print("failed to connect the shared storage device to the target!",
                   file=sys.stderr)
             return 1
         return 0
 
-    def storage_update(self, args=None):
-        result = 0
-        client = self.agent
-        self.imgname = os.path.basename(args.source)
+    def storage_copy(self, args):
         try:
-            client.monitor_remote(self.remote, self.screen)
-
-            self.agent.storage_update(args.destination, args.source)
-            sys.stdout.write("\n")
-            sys.stdout.flush()
-        except Exception as e:
-            msg = e.msg if hasattr(e, 'msg') else str(e)
-            print(f"\n'storage update' failed! ({msg})",
-                  file=sys.stderr)
-            result = 1
-        finally:
-            client.monitor_remote(self.remote, None)
-        return result
+            copy, size = self.agent.storage_copy(
+                args.source, args.destination, owner=args.owner,
+                group=args.group, perms=args.perms, name=self._name(args))
+        except (OSError, ValueError) as e:
+            print(f"'storage copy' failed! ({e})", file=sys.stderr)
+            return 1
+        print(f"{args.source} -> {copy} ({human_readable_bytes(size)})")
+        return 0
 
     def storage_write(self, args=None):
         result = 0
@@ -473,9 +908,9 @@ class Application:
         self.imgname = os.path.basename(args.image)
 
         try:
-            client.monitor_remote(self.remote, self.screen)
+            client.console_remote(self.remote, self.screen, names=[])
 
-            self.agent.storage_write_image(args.image)
+            self.agent.storage_write_image(args.image, name=self._name(args))
             sys.stdout.write("\n")
             sys.stdout.flush()
         except Exception as e:
@@ -484,7 +919,7 @@ class Application:
                   file=sys.stderr)
             result = 1
         finally:
-            client.monitor_remote(self.remote, None)
+            client.console_remote(None, None)
         return result
 
     def target_uptime(self):
@@ -514,47 +949,58 @@ class Application:
         # Get general information
         client = self.client()
         locked = " (locked)" if client.target_locked() else ""
-        remote = "Local" if self.remote is None else self.remote
-        session = client.session()
-        storage_status, writing, written = client.storage_status()
-        writing = "WRITING" if writing is True else "IDLE"
-        written = human_readable_bytes(written)
+        remote = self.remote
+        session = client.session_identity()
         tgt_status = client.target_status()
         uptime = ""
         if tgt_status == "ON":
             uptime = f" (up {self.target_uptime()})"
         remote_version = client.agent_version()
 
-        host = MultiTenantDeviceAccess()
         prefix_key = chr(ord(client.console_prefix_key()) + ord('a') - 1)
 
         # Print general information
         print("Host           : %s (%s)%30s\r" % (
-              socket.gethostname(), host.version, ""))
+              socket.gethostname(), __version__, ""))
         print("Remote         : %s (%s)%30s\r" % (
               remote, remote_version, ""))
         print(f"Prefix key:    : ctrl-{prefix_key} ('h' for help)\r")
         print(f"Session        : {session}\r")
         print("Target         : %-6s%s%s\r" % (tgt_status, locked, uptime))
+        self._outlet_info(client)
         try:
             firmware = client.target_firmware()
         except Exception:
             firmware = None
         if firmware is not None:
             print(f"Firmware       : {firmware}\r")
-        print("Storage on     : %-6s%s\r" % (storage_status, locked))
-        print(f"Storage writes : {written} ({writing})\r")
-
-        # Print status of the USB ports
-        ports = client.usb_ports()
-        for ndx in range(0, ports):
-            status = client.usb_status(ndx+1)
-            print("USB #%-2d        : %s\r" % (ndx+1, status))
+        self._storage_info(client, locked)
 
         # Print video stream details
-        url = client.video_url()
-        if url is not None:
-            print(f"Video stream   : {url}\r")
+        fmt = client.video_format()
+        if fmt is not None:
+            print(f"Video          : {fmt} (see 'mtda-cli video')\r")
+
+    def _outlet_info(self, client):
+        for name, _, _, status in client.power_list():
+            label = f"Power {name}"
+            print(f"{label:<15}: {status}\r")
+
+    def _storage_info(self, client, locked):
+        storages = [name for name, _, _ in client.storage_list()]
+        if not storages:
+            # reported as unknown
+            storages = [None]
+        for name in storages:
+            status, writing, written = client.storage_status(name=name)
+            writing = "WRITING" if writing is True else "IDLE"
+            written = human_readable_bytes(written)
+            if len(storages) == 1:
+                label, writes = "Storage on", "Storage writes"
+            else:
+                label, writes = f"Storage {name}", "  writes"
+            print("%-15s: %-6s%s\r" % (label, status, locked))
+            print(f"{writes:<15}: {written} ({writing})\r")
 
     def target_off(self, args=None):
         status = self.client().target_off()
@@ -574,6 +1020,51 @@ class Application:
         status = self.target_on()
         return status
 
+    @staticmethod
+    def _unpack_owner_info(owner_info):
+        if isinstance(owner_info, tuple) and len(owner_info) >= 3:
+            return owner_info[0], owner_info[1], owner_info[2]
+        if isinstance(owner_info, tuple) and len(owner_info) == 2:
+            return owner_info[0], owner_info[1], None
+        return None, 0, None
+
+    def target_status(self, args=None):
+        if getattr(args, 'verbose', False):
+            self._print_components(self.client().agent_status())
+        else:
+            status = self.client().target_status()
+            if hasattr(self.client(), 'target_owner'):
+                owner, remaining, reason = self._unpack_owner_info(
+                    self.client().target_owner(details=True))
+                if owner:
+                    reason_str = f", reason: {reason}" if reason else ""
+                    print(f"{status} (locked by {owner}, {remaining}s remaining{reason_str})")
+                else:
+                    print(status)
+            else:
+                print(status)
+        return 0
+
+    @staticmethod
+    def _component_label(component):
+        """Name of a component as in the configuration: <kind> for the
+        default instance, <kind>.<name> for the others."""
+        kind, name = component['kind'], component['name']
+        if name is None or name in (CONSTS.DEFAULT_INSTANCE, kind):
+            return kind
+        return f'{kind}.{name}'
+
+    def _print_components(self, components):
+        rows = [(self._component_label(c), c['driver'] or '-',
+                 c['state'] or '-')
+                for c in components]
+        header = ('COMPONENT', 'DRIVER', 'STATE')
+        widths = [max(len(row[i]) for row in rows + [header])
+                  for i in range(2)]
+        for row in [header] + rows:
+            print('  '.join(f'{col:<{w}}' for col, w in zip(row, widths)) +
+                  f'  {row[2]}')
+
     def target_toggle(self, args=None):
         previous_status = self.client().target_status()
         self.client().target_toggle()
@@ -589,47 +1080,262 @@ class Application:
         mode = getattr(args, "mode", None)
         try:
             result = self.client().target_firmware(mode)
+        except grpc.RpcError as e:
+            self._error(e.details())
+            return 1
         except Exception as e:
-            print(str(e), file=sys.stderr)
+            self._error(str(e))
             return 1
         print(result)
         return 0
 
+    def target_lock(self, args=None):
+        """Lock the target for the session of this client."""
+        if getattr(args, 'show', False):
+            return self.target_locked(args)
+        duration = getattr(args, 'duration', None)
+        reason = getattr(args, 'reason', None)
+        try:
+            if self.client().target_lock(duration=duration, reason=reason):
+                return 0
+        except grpc.RpcError as e:
+            self._error(e.details())
+            return 1
+        owner, remaining, reason = self._unpack_owner_info(
+            self.client().target_owner(details=True))
+        identity = self.client().session_identity()
+        reason_str = f", reason: {reason}" if reason else ""
+        if owner and owner == identity:
+            print(f"the target is already locked by this session ({identity}, {remaining}s remaining{reason_str})")
+            return 0
+        if owner:
+            self._error(f"the target is already locked by {owner} ({remaining}s remaining{reason_str})")
+        else:
+            self._error("the target is already locked (by this or another "
+                        "session)")
+        return 1
+
+    def target_locked(self, args=None):
+        """Print the lock status of the target."""
+        owner, remaining, reason = self._unpack_owner_info(
+            self.client().target_owner(details=True))
+        identity = self.client().session_identity()
+        reason_str = f", reason: {reason}" if reason else ""
+        if owner and owner == identity:
+            print(f"locked by this session ({identity}, {remaining}s remaining{reason_str})")
+        elif owner:
+            print(f"locked by {owner} ({remaining}s remaining{reason_str})")
+        else:
+            print("unlocked")
+        return 0
+
+    def target_unlock(self, args=None):
+        try:
+            if self.client().target_unlock():
+                return 0
+        except grpc.RpcError as e:
+            self._error(e.details())
+            return 1
+        owner = self.client().target_owner()
+        if owner is None:
+            self._error("the target is not locked")
+        else:
+            self._error(f"the target is locked by {owner}")
+        return 1
+
     def target_cmd(self, args):
         cmds = {
-           'off': self.target_off,
-           'on': self.target_on,
-           'reset': self.target_reset,
-           'toggle': self.target_toggle,
-           'uptime': self.target_uptime_cmd
+            'lock': self.target_lock,
+            'locked': self.target_locked,
+            'off': self.target_off,
+            'on': self.target_on,
+            'reset': self.target_reset,
+            'status': self.target_status,
+            'toggle': self.target_toggle,
+            'unlock': self.target_unlock,
+            'uptime': self.target_uptime_cmd,
         }
 
-        return cmds[args.subcommand](args)
-
-    def usb_cmd(self, args):
-        cmds = {
-           'off': self.usb_off,
-           'on': self.usb_on
-        }
-
-        return cmds[args.subcommand](args)
-
-    def usb_off(self, args):
-        klass = args.option
-        client = self.client()
-        result = client.usb_off_by_class(klass)
-        return 0 if result else 1
-
-    def usb_on(self, args):
-        klass = args.option
-        client = self.client()
-        result = client.usb_on_by_class(klass)
-        return 0 if result else 1
+        try:
+            return cmds[args.subcommand](args)
+        except grpc.RpcError as e:
+            self._error(e.details())
+        except RuntimeError as e:
+            self._error(str(e))
+        return 1
 
     def video_cmd(self, args):
-        if args.subcommand == "snapshot":
-            return self.video_snapshot(args)
+        mode = getattr(args, 'video_mode', None)
+        if getattr(args, 'subcommand', None) == 'snapshot':
+            mode = 'snapshot'
+        if args.foreground and mode not in (None, 'proxy'):
+            self._error('--foreground only applies to the viewer and '
+                        '--proxy')
+            return 1
+        cmds = {
+            None: self.video_view,
+            'proxy': self.video_proxy,
+            'snapshot': self.video_snapshot,
+            'stop': self.video_stop,
+        }
+        try:
+            return cmds[mode](args)
+        except grpc.RpcError as e:
+            self._error(e.details())
+        except (OSError, RuntimeError) as e:
+            self._error(str(e))
         return 1
+
+    def _check_video(self):
+        if self.client().video_format() is None:
+            raise RuntimeError(f'{self.remote} has no video configured')
+
+    def _viewer_command(self):
+        """Command of the VNC viewer ([ui] viewer setting)."""
+        import shlex
+        import shutil
+        command = shlex.split(self.agent.video_viewer() or '')
+        if not command:
+            raise RuntimeError('no VNC viewer configured (see the viewer '
+                               'setting of the [ui] section)')
+        if shutil.which(command[0]) is None:
+            raise RuntimeError(f"VNC viewer '{command[0]}' not found "
+                               "(install it or see the viewer setting of "
+                               "the [ui] section)")
+        return command
+
+    @staticmethod
+    def _viewer_args(command, host, port):
+        """Command of the viewer connecting to host:port: its {host},
+        {port} and {address} (host::port) arguments are replaced, the
+        address is added if it has none."""
+        fields = {'{host}': host, '{port}': str(port),
+                  '{address}': f'{host}::{port}'}
+        if not any(field in arg for arg in command for field in fields):
+            return command + [f'{host}::{port}']
+        result = []
+        for arg in command:
+            for field, value in fields.items():
+                arg = arg.replace(field, value)
+            result.append(arg)
+        return result
+
+    def _start_viewer(self, command, host, port, detached=False):
+        return subprocess.Popen(self._viewer_args(command, host, port),
+                                stdin=subprocess.DEVNULL,
+                                start_new_session=detached)
+
+    def _serve_video(self, args, proxy, on_ready):
+        """Start proxy and call on_ready(): reported to the process that
+        started this one (see _run_in_background()) if any. Returns False
+        if the proxy did not start."""
+        try:
+            proxy.start()
+            result = on_ready()
+        except Exception as e:
+            proxy.close()
+            if args.ready_fd is None:
+                raise
+            self._ready(args.ready_fd, {'error': str(e)})
+            return False
+        if args.ready_fd is not None:
+            self._ready(args.ready_fd, result)
+        sys.stdout.flush()
+
+        def stop(signum, frame):
+            proxy.release(f'signal {signum}')
+
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(signum, stop)
+        return True
+
+    def video_view(self, args):
+        """Show the video in the VNC viewer, through a proxy serving it
+        while the viewer runs (in the background unless --foreground)."""
+        from mtda.tunnel import LocalVideoProxy
+        command = self._viewer_command()
+        self._check_video()
+        if not args.foreground:
+            state = LocalVideoProxy.load(self.remote)
+            if state is not None:
+                # a proxy started with --proxy serves the video already
+                self._start_viewer(command, state['host'], state['port'],
+                                   detached=True)
+                print(f"video of {self.remote} shown through "
+                      f"{state['host']}:{state['port']}")
+                return 0
+            result = self._run_in_background(
+                LocalVideoProxy.log_file(self.remote),
+                'the video could not be shown', timeout=60)
+            if 'error' in result:
+                print(result['error'], file=sys.stderr)
+                return 1
+            print(f"video of {self.remote} shown through {result['address']}")
+            return 0
+
+        proxy = LocalVideoProxy(self.agent, self.remote, port=args.port)
+        viewer = []
+
+        def on_ready():
+            viewer.append(self._start_viewer(command, proxy.host,
+                                             proxy.port))
+            return {'address': proxy.address, 'viewer': viewer[0].pid}
+
+        if not self._serve_video(args, proxy, on_ready):
+            return 1
+        if args.ready_fd is None:
+            print(f"video of {self.remote} shown through {proxy.address}")
+        try:
+            while viewer[0].poll() is None and not proxy.wait(0.5):
+                pass
+        finally:
+            if viewer[0].poll() is None:
+                viewer[0].terminate()
+            proxy.close()
+        return 0
+
+    def video_proxy(self, args):
+        """Serve the video to VNC viewers on a local port (in the
+        background unless --foreground)."""
+        from mtda.tunnel import LocalVideoProxy
+        state = LocalVideoProxy.load(self.remote)
+        if state is not None:
+            print(f"{state['host']}:{state['port']}")
+            return 0
+        self._check_video()
+        if not args.foreground:
+            result = self._run_in_background(
+                LocalVideoProxy.log_file(self.remote),
+                'the video proxy could not be started', timeout=60)
+            if 'error' in result:
+                print(result['error'], file=sys.stderr)
+                return 1
+            print(result['address'])
+            return 0
+
+        proxy = LocalVideoProxy(self.agent, self.remote, port=args.port)
+
+        def on_ready():
+            proxy.save()
+            return {'address': proxy.address}
+
+        if not self._serve_video(args, proxy, on_ready):
+            return 1
+        if args.ready_fd is None:
+            print(proxy.address)
+            print("press Ctrl-C to stop", file=sys.stderr)
+        try:
+            proxy.wait()
+        finally:
+            proxy.close()
+        return 0
+
+    def video_stop(self, args):
+        from mtda.tunnel import LocalVideoProxy
+        if LocalVideoProxy.stop_proxy(self.remote) is False:
+            print(f"no video proxy of {self.remote} running", file=sys.stderr)
+            return 1
+        return 0
 
     def video_snapshot(self, args):
         output = args.output
@@ -651,10 +1357,10 @@ class Application:
         return 0
 
     def print_version(self):
-        agent = MultiTenantDeviceAccess()
-        print(f"MTDA version: {agent.version}")
+        print(f"MTDA version: {__version__}")
 
-    def main(self):
+    def build_parser(self):
+        """Parser of the command line."""
         parser = ArgumentParser(
             allow_abbrev=False,
             formatter_class=RawTextHelpFormatter,
@@ -667,21 +1373,55 @@ class Application:
             "-r",
             "--remote",
             metavar="",
-            default="localhost",
+            default=None,
             required=False,
             help="remote agent to connect to: host, host:port, "
                  "mtda://host[:port] or mtdas://host[:port] to connect "
                  "over TLS (e.g. through a Traefik mTLS front-end, see "
                  "docs/hardening.rst)",
         )
+        parser.add_argument(
+            "-k",
+            "--key",
+            metavar="KEY",
+            default=None,
+            required=False,
+            help="session key for target lock authorization",
+        )
 
-        # subcommand: console
         subparsers = parser.add_subparsers(dest="command")
         subparsers.required = False
+
+        # subcommand: config
+        cmd = self.config_cmd
+        p = subparsers.add_parser(
+            "config",
+            help="Print the configuration of the client or of the agent",
+        )
+        group = p.add_mutually_exclusive_group()
+        group.add_argument(
+            "--local", dest="config_remote", action="store_false",
+            help="Print the configuration of this client (default)",
+        )
+        group.add_argument(
+            "--remote", dest="config_remote", action="store_true",
+            help="Print the configuration of the agent",
+        )
+        p.add_argument(
+            "-s", "--skip-header", action="store_true", default=False,
+            help="Do not print the header naming the configuration files",
+        )
+        p.set_defaults(func=cmd, config_remote=False)
+
+        # subcommand: console
         cmd = self.console_cmd
         p = subparsers.add_parser(
             "console",
             help="Interact with the device console",
+        )
+        p.add_argument(
+            "-n", "--name", metavar="NAME", default=None,
+            help="Name of the console (default: the default console)",
         )
         p.set_defaults(func=cmd)
         subsub = p.add_subparsers(dest="subcommand")
@@ -718,6 +1458,10 @@ class Application:
             help="Print number of lines present in the console buffer",
         )
         s = subsub.add_parser(
+            "list",
+            help="List the consoles (the default one is marked with '*')",
+        )
+        s = subsub.add_parser(
             "prompt",
             help="Configure or print the target shell prompt",
         )
@@ -749,7 +1493,8 @@ class Application:
         s.add_argument("send_string", type=str, help="String to send")
         s = subsub.add_parser(
             "tail",
-            help="Fetch and print the last line from the console buffer",
+            help="Fetch and print the last line from the console buffer "
+                 "(the buffer is cleared)",
         )
         s = subsub.add_parser(
             "wait",
@@ -762,7 +1507,7 @@ class Application:
         cmd = self.firmware_cmd
         p = subparsers.add_parser(
             "firmware",
-            help="Get or set the boot firmware (qemu power controller only)",
+            help="Get or set the boot firmware (qemu machines only)",
         )
         p.add_argument(
             "mode", type=str, nargs="?", choices=["efi", "legacy"],
@@ -829,25 +1574,29 @@ class Application:
             help="buttons"
         )
 
-        # subcommand: monitor
-        cmd = self.monitor_cmd
+        # subcommand: power
+        cmd = self.power_cmd
         p = subparsers.add_parser(
-            "monitor",
-            help="Interact with the device monitor console (if any)",
+            "power",
+            help="Switch the power outlets ([power.<name>] sections) on "
+                 "their own",
         )
         p.set_defaults(func=cmd)
         subsub = p.add_subparsers(dest="subcommand")
         subsub.required = True
         s = subsub.add_parser(
-            "send",
-            help="Send characters to the device monitor"
+            "list",
+            help="List the power outlets (whether they follow the target "
+                 "and their status)",
         )
-        s.add_argument("send_string", type=str, help="String to send")
-        s = subsub.add_parser(
-            "wait", help="Wait for the specified string on the monitor"
-        )
-        s.add_argument("wait_string", type=str, help="String to wait")
-        s.add_argument("timeout", type=int, nargs="?", help="Timeout")
+        for subcommand, text in (("off", "Switch a power outlet off"),
+                                 ("on", "Switch a power outlet on"),
+                                 ("status", "Print the status of a power "
+                                            "outlet"),
+                                 ("toggle", "Toggle a power outlet")):
+            s = subsub.add_parser(subcommand, help=text)
+            s.add_argument("name", metavar="NAME",
+                           help="Name of the power outlet")
 
         # subcommand: setenv
         cmd = self.setenv_cmd
@@ -865,6 +1614,10 @@ class Application:
             "storage",
             help="Interact with the shared storage device",
         )
+        p.add_argument(
+            "-n", "--name", metavar="NAME", default=None,
+            help="Name of the storage (default: the default storage)",
+        )
         p.set_defaults(func=cmd)
         subsub = p.add_subparsers(dest="subcommand")
         subsub.required = True
@@ -872,41 +1625,131 @@ class Application:
             "commit", help="Commit changes made to shared storage device"
         )
         s = subsub.add_parser(
+            "connect",
+            help="Connect the shared storage device to a local NBD device "
+                 "(through a NBD tunnel, requires sudo)"
+        )
+        s.add_argument(
+            "--foreground", action="store_true",
+            help="Serve the NBD device from this command until it is "
+                 "interrupted (it is served in the background otherwise)",
+        )
+        s.add_argument("--ro", action="store_true", help="Connect read-only")
+        s.add_argument(
+            "--user",
+            metavar="USER",
+            nargs="?",
+            const="",
+            default=None,
+            help="User to give ownership of the NBD device to ($SUDO_USER if "
+                 "omitted)",
+        )
+        s.add_argument("--ready-fd", type=int, default=None, help=SUPPRESS)
+        s = subsub.add_parser(
             "rollback", help="Rollback changes made to shared storage device"
+        )
+        s = subsub.add_parser(
+            "copy",
+            formatter_class=RawTextHelpFormatter,
+            help="Copy a file from/to a shared storage device",
+            description="Copy a file from/to a shared storage device (or "
+                        "between storages).\n\n"
+                        "Files of storages are given as "
+                        "[<storage>]:[p<N>:]<path>, e.g.\n"
+                        "  :p1:/boot/vmlinuz   partition 1 of the default "
+                        "storage (or of -n)\n"
+                        "  data:p2:/etc/fstab  partition 2 of the 'data' "
+                        "storage\n"
+                        "  :/file              an unpartitioned storage\n"
+                        "Local files with colons may be given as ./a:b. "
+                        "Files are copied into\n"
+                        "the destination if it is a directory.",
+        )
+        s.add_argument(
+            "--owner", metavar="USER", default=None,
+            help="Owner of the copy on the storage (name or id; kept when "
+                 "a file is\noverwritten, root for new files by default)",
+        )
+        s.add_argument(
+            "--group", metavar="GROUP", default=None,
+            help="Group of the copy on the storage (name or id; kept when "
+                 "a file is\noverwritten, root for new files by default)",
+        )
+        s.add_argument(
+            "--perms", metavar="MODE", default=None,
+            help="Permissions of the copy on the storage (octal; kept when "
+                 "a file is\noverwritten, 0644 for new files by default)",
+        )
+        s.add_argument("source", metavar="SRC", help="File to copy")
+        s.add_argument("destination", metavar="DST", help="Copy")
+        s = subsub.add_parser(
+            "disconnect",
+            help="Disconnect the shared storage device connected with "
+                 "'storage connect'"
+        )
+        s.add_argument(
+            "--force", action="store_true",
+            help="Disconnect the storage even if it is in use (or connected "
+                 "by another session)",
         )
         s = subsub.add_parser(
             "host", help="Attach the shared storage device to the host"
         )
         s = subsub.add_parser(
-            "mount", help="Mount the shared storage device on the host"
-        )
-        s.add_argument(
-            "partnum",
-            metavar="partition number",
-            type=int,
-            nargs="?",
-            help="Partition number to mount",
+            "info",
+            help="Print the format, partitions and file systems of the "
+                 "shared storage device (attached to the host)",
         )
         s = subsub.add_parser(
-            "network", help="Access the shared storage device over the network"
+            "list",
+            help="List the storages (the default one is marked with '*')",
+        )
+        s = subsub.add_parser(
+            "mount",
+            help="Mount the shared storage device on this machine (through "
+                 "a NBD tunnel, requires sudo) or on the agent (--remote)"
+        )
+        g = s.add_mutually_exclusive_group()
+        g.add_argument(
+            "--local", dest="remote_mount", action="store_false", default=False,
+            help="Mount the storage on this machine (default)",
+        )
+        g.add_argument(
+            "--remote", dest="remote_mount", action="store_true",
+            help="Mount the storage on the agent",
+        )
+        s.add_argument(
+            "--foreground", action="store_true",
+            help="Serve a local mount from this command until it is "
+                 "interrupted (it is served in the background otherwise)",
+        )
+        s.add_argument("--ro", action="store_true", help="Mount read-only")
+        s.add_argument("--ready-fd", type=int, default=None, help=SUPPRESS)
+        s.add_argument(
+            "part",
+            metavar="pN",
+            nargs="?",
+            help="Partition to mount (e.g. p1), all file systems if omitted",
+        )
+        s.add_argument(
+            "mountpoint",
+            metavar="MOUNTPOINT",
+            nargs="?",
+            help="Where to mount the storage on this machine (defaults to "
+                 "/media/mtda/<agent>/<storage>)",
         )
         s = subsub.add_parser(
             "target", help="Attach the shared storage device to the target"
         )
         s = subsub.add_parser(
-            "update",
-            help="Update the specified file on the shared storage device"
+            "umount",
+            help="Unmount the shared storage device mounted with 'storage "
+                 "mount'"
         )
         s.add_argument(
-            "destination",
-            type=str,
-            help="Location in mounted partition"
-        )
-        s.add_argument(
-            "source",
-            metavar="filename",
-            type=str, nargs="?",
-            help="Path to file"
+            "--force", action="store_true",
+            help="Unmount the storage even if it is in use (or mounted by "
+                 "another session)",
         )
         s = subsub.add_parser(
             "write",
@@ -928,61 +1771,117 @@ class Application:
         p.set_defaults(func=cmd)
         subsub = p.add_subparsers(dest="subcommand")
         subsub.required = True
+        s = subsub.add_parser(
+            "lock", help="Lock the target for this session (other sessions "
+                         "may then not control it)")
+        s.add_argument(
+            "-d", "--duration", type=int, default=None,
+            help="Lock duration in minutes (1..240, default 30)",
+        )
+        s.add_argument(
+            "-r", "--reason", type=str, default=None,
+            help="Reason for the lock (optional)",
+        )
+        s.add_argument(
+            "-k", "--key", metavar="KEY", default=None,
+            help="Session key for target lock authorization",
+        )
+        s.add_argument(
+            "--show", action="store_true", default=False,
+            help="Show current lock status",
+        )
+        s = subsub.add_parser("locked",
+                              help="Print the lock status of the target")
         s = subsub.add_parser("on", help="Power on the device")
         s = subsub.add_parser("off", help="Power off the device")
         s = subsub.add_parser("reset", help="Power cycle the device")
+        s = subsub.add_parser("status", help="Print the power status")
+        s.add_argument(
+            "-v", "--verbose", action="store_true", default=False,
+            help="Also print the drivers of the agent and their state",
+        )
         s = subsub.add_parser("toggle", help="Toggle target power")
+        s = subsub.add_parser("unlock", help="Unlock the target")
         s = subsub.add_parser("uptime", help="Print target uptime")
-
-        # subcommand: usb
-        cmd = self.usb_cmd
-        p = subparsers.add_parser(
-            "usb",
-            help="Control USB devices attached to the device",
-        )
-        p.set_defaults(func=cmd)
-        subsub = p.add_subparsers(dest="subcommand")
-        p.add_argument(
-            "option",
-            metavar="class",
-            type=str,
-            help="usb class type"
-        )
-        s = subsub.add_parser("on", help="Power on the specified USB device")
-        s = subsub.add_parser(
-            "off", help="Power off the specified USB device"
-        )
 
         # subcommand: video
         cmd = self.video_cmd
         p = subparsers.add_parser(
             "video",
-            help="Interact with the video capture device",
+            help="Show the video of the target in a VNC viewer (or capture "
+                 "it)",
+            description="Show the video of the target in the VNC viewer "
+                        "of the [ui] section\n(viewer setting, defaults to "
+                        "/usr/bin/vncviewer). The video is relayed\nover "
+                        "the connection to the agent: VNC viewers connect "
+                        "to a local port.",
+            formatter_class=RawTextHelpFormatter,
         )
-        p.set_defaults(func=cmd)
+        g = p.add_mutually_exclusive_group()
+        g.add_argument(
+            "--snapshot", dest="video_mode", action="store_const",
+            const="snapshot",
+            help="Capture a single frame from the video stream",
+        )
+        g.add_argument(
+            "--proxy", dest="video_mode", action="store_const",
+            const="proxy",
+            help="Serve the video to VNC viewers on a local port (printed "
+                 "as HOST:PORT)",
+        )
+        g.add_argument(
+            "--stop", dest="video_mode", action="store_const", const="stop",
+            help="Stop the proxy started with --proxy",
+        )
+        p.add_argument(
+            "--foreground", action="store_true",
+            help="Serve the video from this command until the viewer exits "
+                 "or it is\ninterrupted (it is served in the background "
+                 "otherwise)",
+        )
+        p.add_argument(
+            "--port", type=int, default=0,
+            help="Local port to serve the video on (default: a free port)",
+        )
+        p.add_argument(
+            "-o", "--output",
+            metavar="FILE",
+            type=str,
+            default=None,
+            help="Path to the output image file of --snapshot (default: "
+                 "stdout)",
+        )
+        p.add_argument("--ready-fd", type=int, default=None, help=SUPPRESS)
+        p.set_defaults(func=cmd, video_mode=None)
         subsub = p.add_subparsers(dest="subcommand")
-        subsub.required = True
+        subsub.required = False
         s = subsub.add_parser(
             "snapshot",
-            help="Capture a single frame from the video stream",
+            help="Capture a single frame from the video stream (same as "
+                 "--snapshot)",
         )
         s.add_argument(
             "-o", "--output",
             metavar="FILE",
             type=str,
-            default=None,
+            default=SUPPRESS,
             help="Path to the output image file (default: stdout)",
         )
 
+        return parser
+
+    def main(self):
+        parser = self.build_parser()
         args = parser.parse_args()
         if args.version:
             self.print_version()
             sys.exit(0)
         config = args.config
         self.remote = args.remote
-        self.agent = Client(self.remote, config_files=config)
+        session_key = getattr(args, 'key', None)
+        self.agent = Client(self.remote, config_files=config,
+                            session_key=session_key)
         self.remote = self.agent.remote()
-        self.agent.start()
         # Assume we want an interactive console if called without a command
         if args.command is None:
             args = parser.parse_args(['console', 'interactive'])

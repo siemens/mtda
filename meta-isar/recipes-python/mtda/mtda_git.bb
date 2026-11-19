@@ -38,7 +38,6 @@ RDEPENDS:${PN} = "                       \
     python3-hap-python                   \
     mtda                                 \
     pyodide                              \
-    pytest-whl                           \
     sd-mux-ctrl                          \
 "
 # Ubuntu noble ships sd-mux-ctrl package

@@ -6,22 +6,30 @@ Configuration
 MTDA will attempt to read the following configuration files (and in that
 order):
 
+ * ``mtda.ini`` (in the current directory)
  * ``/etc/mtda/config``
  * ``/etc/mtda/config.d/*.conf``
  * ``$HOME/.mtda/config``
 
 Most recently loaded configuration items take precedence over others. This
-allows a regular user to override system defaults.
+allows a regular user to override system defaults. The ``MTDA_CONFIG``
+environment variable (or the ``-c`` option of ``mtda-cli`` and
+``mtda-service``) names the file to read instead.
+
+``mtda-cli config`` prints the files that were read and the resulting
+configuration of the client, ``mtda-cli config --remote`` those of the agent.
 
 Configuration files are similar to what’s found in Microsoft Windows INI
-files (Python's `configparser` module is used to parse them).
+files (Python's `configparser` module is used to parse them). The agent refuses
+to start on unknown sections, unknown ``[machine]`` settings and unknown
+drivers.
 
 It is possible to override some settings using environment variables.
 
 General settings
 ----------------
 
-* ``main``: section [optional]
+* **[main]** section [optional]
     Usually placed at the top of MTDA configuration files. It contains general
     settings.
 
@@ -32,9 +40,21 @@ General settings
   * ``name``: string [optional]
       Name of this agent on the network (defaults to hostname).
 
-* ``pastebin``: section [optional]
-  Support for posting console content to services like pastebin.com. An API key
-  is required and may be specified with:
+  * ``session-key``: string [optional]
+      Default session key for target lock authorization (defaults to ``default``).
+      When configuring a client, sets the session key sent in gRPC metadata
+      unless overridden by ``-k`` / ``--key`` or the ``MTDA_SESSION_KEY``
+      environment variable. When configured on the agent host, provides the
+      default session key used by ``mtda-www`` for browser sessions that do not
+      enter a custom key.
+
+* **[environment]** section [optional]
+    Define environment variables stored in the agent's environment dictionary
+    (``mtda.env``), accessible by event scripts and custom workflows.
+
+* **[pastebin]** section [optional]
+    Support for posting console content to services like pastebin.com. An
+    API key is required and may be specified with:
 
   * ``api-key``: string [optional]
     Define the API key to be passed to the pastebin service
@@ -43,48 +63,79 @@ General settings
     Specify an alternate pastebin service (defaults to
     http://pastebin.com/api/api_post.php)
 
-* ``ui``: section [optional]
-  User Interface settings for the console. This is relevant only for MTDA clients.
+* **[ui]** section [optional]
+    User Interface settings for the console. This is relevant only for MTDA
+    clients.
 
   * ``prefix``: string [optional]
       Change the key prefix to control the interactive MTDA console. The default
       prefix is ``ctrl-a`` (which is also used by the ``screen`` tool, this
       setting may be used to use e.g. ``ctrl-b`` instead).
 
-* ``console``: section [optional]
-    Specify console settings when running the agent-side of MTDA (this section
-    is ignored when running MTDA as a client). The ``variant`` key should be
-    set, other settings in this section are variant-specific.
+  * ``viewer``: string [optional]
+      VNC viewer started by ``mtda-cli video`` to show the video of the
+      target (defaults to ``/usr/bin/vncviewer``). The address of the local
+      port serving the video is added as ``127.0.0.1::<port>`` (the syntax of
+      TigerVNC, TightVNC and RealVNC viewers) unless the command has
+      ``{host}``, ``{port}`` or ``{address}`` (``<host>::<port>``) arguments,
+      e.g. ``remmina -c vnc://{host}:{port}``.
 
-  * ``variant``: string [required]
-      Select a console variant. MTDA provides the following drivers: ``serial``
-      and ``telnet``.
+* **[machine]** section [optional]
+    Select the type of target controlled by the agent: a physical device, a
+    QEMU/KVM virtual machine or a docker container, see `Machine settings`_.
 
-* ``keyboard``: section [optional]
+  * ``type``: string [optional]
+      Type of the machine: ``physical``, ``qemu`` or ``docker`` (defaults to
+      ``physical``).
+
+* **[console]** and **[console.<name>]** sections [optional]
+    Specify the consoles of the device when running the agent-side of MTDA
+    (these sections are ignored when running MTDA as a client). The
+    ``driver`` key should be set, other settings in these sections are
+    driver-specific.
+
+  * ``driver``: string [required]
+      Select a console driver, see `Console settings`_.
+
+* **[keyboard]** section [optional]
     Specify a keyboard driver.
 
-  * ``variant``: string [required]
-      Select a keyboard driver between ``hid`` and ``qemu``.
+  * ``driver``: string [required]
+      Select a keyboard driver between ``hid`` and ``qemu``, see
+      `Keyboard & Mouse settings`_.
 
-* ``monitor``: section [optional]
-    Specify settings for the monitor console when running the agent-side of
-    MTDA (this section is ignored when running MTDA as a client). The
-    ``variant`` key should be set, other settings in this section are
-    variant-specific.
+* **[mouse]** section [optional]
+    Specify a mouse driver.
 
-  * ``variant``: string [required]
-      Select a console variant. MTDA provides the following drivers: ``serial``
-      and ``telnet``.
+  * ``driver``: string [required]
+      Select a mouse driver between ``hid`` and ``qemu``, see
+      `Keyboard & Mouse settings`_.
 
-* ``power``: section [optional]
-    Configure a power controller for the device attached to MTDA. The driver
-    may be selected with ``variant``.
+* **[power.<name>]** sections [optional]
+    Configure the power outlets: the power controllers of the device (e.g.
+    its power supplies) and of equipment used with it, see `Power
+    outlets`_. The driver may be selected with ``driver``. Power outlets are
+    always named: there is no ``[power]`` section.
 
-  * ``variant``: string [required]
-      Select a power variant from ``aviosys_8800``, ``anel``, ``gpio``,
-      ``pduclient``, ``qemu``, ``shellcmd`` and ``usbrelay``.
+  * ``driver``: string [required]
+      Select a power driver from ``aviosys_8800``, ``anel``, ``gpio``,
+      ``pduclient``, ``shellcmd`` and ``usbrelay``.
 
-* ``remote``: section [optional]
+  * ``follow``: boolean [optional]
+      Whether the outlet is switched on and off with the device, see `Power
+      outlets`_. Defaults to ``yes``. ``follow = no`` requires
+      ``extern = yes``.
+
+  * ``extern``: boolean [optional]
+      Whether the outlet powers external equipment (a debug probe, a USB
+      hub, a fan...) rather than the device, see `Power outlets`_. Defaults
+      to ``no``.
+
+  * ``retries``: integer [optional]
+      Attempts of the power controller to switch the outlet before failing,
+      see `Power outlets`_. Defaults to ``3``.
+
+* **[remote]** section [optional]
     Specify the host and port to connect to when using a MTDA client (such as
     ``mtda-cli``).
 
@@ -97,7 +148,20 @@ General settings
       Remote host name or ip to connect to as a client to interact with the
       MTDA agent (defaults to ``localhost``).
 
-* ``scripts``: section [optional]
+  * ``workers``: integer [optional]
+      Number of threads of the agent serving gRPC requests (defaults to
+      ``32``). Long-lived streams (console and event subscriptions, NBD
+      tunnels of ``storage mount --local``) each hold a thread while they
+      are open: increase this setting if many clients are connected at the
+      same time.
+
+    Clients and the agent send HTTP/2 keepalive pings to each other every
+    30 seconds, also while streams are idle: reverse proxies do not close
+    idle streams and the connections of clients that went away (suspended
+    or disconnected) are dropped when a ping is not acknowledged within 10
+    seconds.
+
+* **[scripts]** section [optional]
     Python scripts to be executed upon certain events. Use ``... `` instead of
     hard/soft spaces to preserve indentation.
 
@@ -109,40 +173,50 @@ General settings
       following::
 
           if 'boot-from-sd' in env and env['boot-from-sd'] == '1':
-          ... mtda.monitor_wait("Hit any key to stop autoboot")
-          ... mtda.monitor_send(" ")
-          ... mtda.monitor_send("run bootcmd_mmc0\n")
+          ... mtda.console_wait("Hit any key to stop autoboot", name='monitor')
+          ... mtda.console_send(" ", name='monitor')
+          ... mtda.console_send("run bootcmd_mmc0\n", name='monitor')
 
       This sample script would instruct MTDA to wait for the ``Hit any key to
-      stop autoboot`` on the ``monitor`` interface before sending a space and
-      sending a custom boot command.
+      stop autoboot`` on the ``monitor`` console (configured in
+      ``[console.monitor]``) before sending a space and sending a custom boot
+      command. Without ``name``, the default console is used.
 
-* ``storage``: section [optional]
-    Configure a shared storage driver that may be swapped between the device
-    attached to MTDA and the host running the agent. The driver will be
-    selected with ``variant``.
+* **[storage]** and **[storage.<name>]** sections [optional]
+    Configure the shared storages that may be swapped between the device
+    attached to MTDA and the host running the agent, see `Shared storage
+    settings`_. The driver of each storage will be selected with ``driver``.
 
-  * ``variant``: string [required]
-      Select a shared storage variant from ``docker``, ``qemu``, ``samsung``,
+  * ``driver``: string [required]
+      Select a shared storage driver from ``docker``, ``qemu``, ``samsung``,
       ``usbsdmux`` and ``usbf``.
 
-* ``usb``: section [optional]
-    Specify how many USB ports may be controlled from this agent.
+  * ``hotplug``: boolean [optional]
+      Whether the shared storage may be swapped while the device is on, see
+      `Shared storage settings`_. Defaults to the default of the driver.
 
-  * ``ports``: integer [optional]
-      Number of USB ports. Each port should then be configured with its own
-      ``[usbN]`` section where ``N`` is the port index (starting from ``1``).
+* **[network]** section [optional]
+    Configure a network link between the device under test and the host running
+    the MTDA agent, see `Network settings`_.
 
-* ``video``: section [optional]
+  * ``driver``: string [required]
+      Select a network driver (e.g. ``usbf``).
+
+* **[video]** section [optional]
     Configure a video capture driver to stream what is displayed on the
-    Device Under Test. The driver will be selected with ``variant``.
+    Device Under Test. The driver will be selected with ``driver``.
 
-  * ``variant``: string [required]
-      Select a ``video`` variant: ``mjpg_streamer`` (deprecated) or ``ustreamer``
+  * ``driver``: string [required]
+      Select a ``video`` driver: ``ustreamer`` or ``qemu`` (requires a
+      ``qemu`` machine).
 
-* ``www``: section [optional]
-   A lightweight web server will be started when this section is present.
-   The following parameters may be customized:
+    The video is served to VNC (RFB) clients over the control port of the
+    agent (``VideoTunnel`` gRPC stream): ``mtda-cli video`` and the web UI
+    relay it, the drivers only listen on the loopback interface.
+
+* **[www]** section [optional]
+    A lightweight web server will be started when this section is present.
+    The following parameters may be customized:
 
   * ``port``: integer [optional]
       Port to run the HTTP service on (defaults to 5000).
@@ -152,12 +226,12 @@ General settings
       accept connections from the machine running the MTDA service.
       Change to ``0.0.0.0`` to accept connections from anywhere.
 
-* ``gateway``: section [optional, mtda-tv only]
-   Lets ``mtda-tv`` act as a discovery source for a reverse proxy sitting
-   in front of it, so agent tiles can be reached through a single
-   hostname/port instead of linking directly to each agent's own
-   ``mtda-www`` instance. See :ref:`mtda-tv-gateway` for a complete setup
-   walkthrough.
+* **[gateway]** section [optional, mtda-tv only]
+    Lets ``mtda-tv`` act as a discovery source for a reverse proxy sitting
+    in front of it, so agent tiles can be reached through a single
+    hostname/port instead of linking directly to each agent's own
+    ``mtda-www`` instance. See :ref:`mtda-tv-gateway` for a complete setup
+    walkthrough.
 
   * ``enabled``: boolean [optional]
       Enables gateway support (defaults to ``false``). When enabled,
@@ -182,10 +256,10 @@ General settings
       ``mtda-tv``'s own port (bypassing the proxy) so tile links keep
       pointing at the proxy instead of ``mtda-tv`` itself.
 
-* ``security``: section [optional]
-   Hardens an agent's gRPC control port, typically when it sits behind a
-   reverse proxy terminating mutual TLS (mTLS). See :ref:`hardening` for a
-   complete walkthrough.
+* **[security]** section [optional]
+    Hardens an agent's gRPC control port, typically when it sits behind a
+    reverse proxy terminating mutual TLS (mTLS). See :ref:`hardening` for a
+    complete walkthrough.
 
   * ``bind``: string [optional]
       Address the gRPC server binds to (defaults to ``[::]``, all
@@ -208,30 +282,279 @@ General settings
       Traefik's ``passTLSClientCert`` middleware). Only the Subject CN is
       extracted and used as the session name, prefixed with ``cert:``.
 
-Console, Monitor & Keyboard settings
-------------------------------------
+* **[timeouts]** section [optional]
+    Configure timeouts for sessions, target locking, and power operations, see
+    `Timeout settings`_.
 
-The ``[console]`` and ``[monitor]`` sections respectively configure the user
-and monitor consoles for interacting with the device under test. The monitor
-console is optional (most devices have a single console). Data received on the
-user console will be streamed to MTDA clients while data received from the
-monitor interface will be logged in a ring buffer (that clients may read).
-For both consoles, the driver is selected with the ``variant`` setting.
+* **[assistant]** section [optional]
+    Configure a smart assistant integration, see :doc:`integration`.
+
+  * ``driver``: string [required]
+      Select an assistant driver (e.g. ``homekit``).
+
+Machine settings
+----------------
+
+The ``[machine]`` section selects the type of target controlled by the
+agent with the ``type`` setting (only the settings listed for the selected
+machine type are accepted):
+
+* ``physical`` (default): a physical device attached to the agent. The
+  drivers talk to the hardware they are configured for.
+
+* ``qemu``: a QEMU/KVM virtual machine run by the agent, see `qemu machine
+  settings`_.
+
+* ``docker``: a docker container run by the agent, see `docker machine
+  settings`_.
+
+The machine runs the virtual target and defines the endpoints of its devices
+(sockets, pipes, ports...). It passes them to the drivers as settings of their
+sections, so the ``qemu`` and ``docker`` drivers of the other sections need
+no further configuration. Settings given explicitly in a section take
+precedence. Drivers only talk to their own endpoint and may only be used with
+their type of machine: the ``qemu`` drivers require a ``qemu`` machine, the
+``docker`` drivers a ``docker`` machine. The agent refuses to start if a
+driver is configured for another type of machine.
+
+The machine also owns the power of the target (see `Power settings`_):
+``qemu`` and ``docker`` machines switch it themselves, ``physical`` machines
+with their board power outlets.
+
+``qemu`` machine settings
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The QEMU process is started (paused) with the agent and lives as long as the
+agent: the machine pauses it to power the target off and resets and resumes
+it to power the target on (over its own QMP socket), so devices may be
+attached to the target while it is off. The process is only restarted to
+switch the boot firmware (see :ref:`qemu-firmware`). The following settings
+are supported:
+
+* ``executable``: string [optional]
+    The QEMU/KVM executable to use as system emulator (defaults to ``kvm``).
+
+* ``cpu``: string [optional]
+    The CPU to be emulated by QEMU/KVM.
+
+* ``smp``: integer [optional]
+    The number of cores the guest is permitted to use. The number can be
+    higher than the available cores on the host system. Use ``smp=0`` to use
+    all currently available cores.
+
+* ``model``: string [optional]
+    The QEMU/KVM machine to emulate (passed via ``-machine``).
+
+* ``memory``: size [optional]
+    The amount of memory of the emulated machine (defaults to ``512MiB``).
+    A unit suffix is required (e.g. ``2048MiB`` or ``2GiB``). Supported units
+    are ``B``, ``K``/``KB``, ``KiB``, ``M``/``MB``, ``MiB``, ``G``/``GB``,
+    and ``GiB``.
+
+* ``hostname``: string [optional]
+    Name of the emulated machine provided by the QEMU/KVM internal DHCP server
+    (defaults to ``mtda-kvm``).
+
+* ``uuid``: string [optional]
+    UUID to assign to the virtual machine (passed via ``-uuid``). When not
+    set, a UUID is generated and stored in ``<state-dir>/qemu-uuid`` so the
+    same value is used across restarts.
+
+* ``watchdog``: string [optional]
+    Name of the watchdog device provided by QEMU/KVM for the selected machine
+    (e.g. ``i6300esb``).
+
+* ``disk.<n>``: string [optional]
+    Path to an internal disk image or physical block device of the emulated
+    machine, numbered from ``disk.0`` (e.g. ``disk.0 = /dev/sda`` or
+    ``disk.0 = /var/lib/mtda/ssd.qcow2``). The format (``raw`` or ``qcow2``)
+    is detected automatically via ``qemu-img info``. The specified file or
+    block device must already exist; MTDA will fail with an error if it does
+    not. Internal disks boot first, in the order of their number.
+
+* ``disk.<n>.ephemeral``: boolean [optional]
+    Whether writes to ``disk.<n>`` are discarded (defaults to ``no``). When
+    enabled, the disk is opened read-only and the writes of the emulated
+    machine go to a temporary copy-on-write overlay that QEMU deletes when it
+    stops (``snapshot=on``): the disk is left untouched, e.g. to start each
+    run from the same image. Otherwise, writes go to the disk itself.
+
+* ``vnc``: integer [optional]
+    TCP port of the emulated display (VNC, defaults to ``5900``, may not be
+    lower), only listening on the loopback interface. It is passed to the
+    ``qemu`` video driver.
+
+* ``ssh``: integer [optional]
+    TCP port of the host forwarded to the SSH port (22) of the emulated
+    machine (defaults to ``2222``).
+
+* ``runtime-dir``: string [optional]
+    Directory of the QMP sockets, console pipes and TPM state (defaults to
+    ``$XDG_RUNTIME_DIR/mtda-qemu`` or ``mtda-qemu`` in the temporary
+    directory).
+
+* ``state-dir``: string [optional]
+    Directory where the selected firmware (``qemu-firmware``) and the
+    generated UUID (``qemu-uuid``) are stored (defaults to
+    ``/var/lib/mtda``).
+
+* ``swtpm``: string [optional]
+    Path to the ``swtpm`` binary emulating a TPM device (defaults to
+    ``/usr/bin/swtpm``, used if it exists). Set to ``none`` to disable the
+    TPM.
+
+The machine passes the following endpoints to the ``qemu`` drivers:
+
+* a QMP socket per driver (``<runtime-dir>/qmp-<name>.sock``): keyboard,
+  mouse, video, each shared storage (``qmp-storage.sock`` for
+  ``[storage]``, ``qmp-storage-<name>.sock`` for ``[storage.<name>]``) have
+  their own QMP connection to QEMU, the machine itself uses
+  ``qmp-machine.sock`` to switch the power of the target;
+
+* a pair of pipes per console (``<runtime-dir>/console-<name>.in`` and
+  ``.out``), connected to a serial port of the emulated machine (see
+  `Console settings`_);
+
+* the VNC port to the video driver;
+
+* the boot index of the USB storage devices: ``100`` for the default shared
+  storage (if configured), the next ones for the other shared storages (in
+  configuration order);
+
+* the default image file of each shared storage in ``<state-dir>``
+  (``<state-dir>/usb-storage.img`` for ``[storage]``,
+  ``<state-dir>/usb-storage-<name>.img`` for ``[storage.<name>]``).
+
+Each shared storage using the ``qemu`` driver is a USB storage device of the
+emulated machine: use a ``[storage.<name>]`` section to give it more USB
+drives (see `Shared storage settings`_).
+
+.. _qemu-firmware:
+
+``[firmware]``, ``[efi]`` and ``[legacy]`` sections
+"""""""""""""""""""""""""""""""""""""""""""""""""""
+
+These optional top-level sections let the boot firmware of a ``qemu``
+machine be switched at runtime with ``mtda-cli firmware efi|legacy``
+(``mtda-cli firmware`` without argument prints the current mode). The
+command is not supported for other types of machines.
+
+Switching the firmware is a power sequence: if the target is on, it is
+powered off, the firmware is switched (QEMU is restarted with the new
+firmware) and the target is powered on again. If the target is off, QEMU is
+restarted and the target stays off. The selected mode is stored in
+``<state-dir>/qemu-firmware`` (see `qemu machine settings`_) and used when
+the agent starts again.
+
+* **[firmware]** section:
+
+  * ``default``: ``efi`` or ``legacy`` [optional]
+      Starting firmware mode, used only until a mode has been selected at
+      least once via ``mtda-cli firmware`` (afterwards the mode stored in
+      ``<state-dir>/qemu-firmware`` wins). Defaults to ``efi`` if omitted,
+      unless only ``[legacy]`` is configured. Setting this to ``efi``
+      requires an ``[efi]`` section.
+
+* **[efi]** section:
+
+  * ``pflash_ro``: string [required to select ``efi``]
+      Path to the read-only OVMF firmware flash (e.g.
+      ``/usr/share/OVMF/OVMF_CODE_4M.fd``).
+
+  * ``pflash_rw``: string [optional]
+      Path to the read-write OVMF variable store. Created automatically if
+      it does not exist yet.
+
+* **[legacy]** section:
+
+  * ``bios``: string [optional]
+      Path to a custom legacy BIOS image. May be omitted entirely — an
+      empty (or absent) ``[legacy]`` section selects QEMU's built-in SeaBIOS.
+
+``docker`` machine settings
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The target runs in a docker container named after the machine. Powering the
+target on starts the container, creating it first if it does not exist,
+powering it off stops it. The container runs ``base-image`` until an image is
+written to the shared storage: it is then imported as ``image``, and the
+machine recreates the container from it on the next power on. A container
+left over with the same name is removed when the agent starts and stops. The
+following settings are supported:
+
+* ``name``: string [optional]
+    Name of the container (defaults to ``mtda-docker``).
+
+* ``base-image``: string [optional]
+    The docker image to run as long as no image was written to the shared
+    storage (defaults to ``alpine``). It is pulled when the agent starts.
+
+* ``image``: string [optional]
+    The docker image the shared storage is imported as (defaults to
+    ``<name>:latest``).
+
+* ``command``: string [optional]
+    The command to execute when the container is started (defaults to
+    ``sh``).
+
+The machine passes these settings to the ``docker`` console and storage
+drivers.
+
+Console settings
+----------------
+
+The ``[console]`` and ``[console.<name>]`` sections configure the consoles
+for interacting with the device under test, e.g. a serial console and a
+second serial port used by the boot loader. Console names may only use
+letters, digits, ``_`` and ``-`` (``[console.primary]`` is invalid). The
+console configured in ``[console]`` is named ``primary`` and is the default
+console: ``[console.<name>]`` sections always configure additional consoles.
+Without a ``[console]`` section, there is no default console and clients have
+to name the console to use.
+
+Data received on each console is logged in its own ring buffer and streamed
+to MTDA clients. All console operations (send, wait, read or clear the ring
+buffer...) are available for every console: clients select a console by its
+name (``mtda-cli console -n <name>``, ``name`` argument of the ``console_*``
+functions) or use the default console. ``mtda-cli console list`` lists the
+configured consoles.
+
+The driver of each console is selected with the ``driver`` setting. The
+following settings apply to all drivers:
+
+* ``timestamps``: boolean [optional]
+    Prefix each line with the time elapsed since the device started to
+    output data.
+
+* ``time-from``: string [optional]
+    Start prefixing lines with timestamps (counted from then) when this
+    string is received.
+
+* ``time-until``: string [optional]
+    Stop prefixing lines with timestamps when this string is received.
+
 Options specific to each driver are documented below.
 
 ``docker`` driver settings
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Use the ``docker`` console driver when the power driver is also set to ``docker``.
-This driver will interact with the selected container over a docker socket. There
-are no further settings for this driver.
+The ``docker`` console driver may only be used with a ``docker`` machine. It
+attaches to the terminal of the container: only one ``docker`` console may be
+configured. There are no further settings for this driver.
 
 ``qemu`` driver settings
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-Use the ``qemu`` console driver when the power driver is also set to ``qemu``.
-This driver will interact with the emulated serial device. There are no further
-settings for this driver.
+The ``qemu`` console driver may only be used with a ``qemu`` machine. Each
+``qemu`` console is a serial port of the emulated machine, connected to a
+pair of pipes the machine creates. The default console is the first serial
+port (``ttyS0``), the ``[console.<name>]`` sections follow in configuration
+order. The following settings are supported:
+
+* ``index``: integer [optional]
+    Number of the serial port of the console (``0`` for ``ttyS0``), to
+    choose the port explicitly. Consoles without ``index`` use the free ports
+    in the order given above. Two consoles may not use the same port.
 
 ``serial`` driver settings
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -239,9 +562,9 @@ settings for this driver.
 The ``serial`` driver may be used when the device uses a serial console. The
 following may be configured:
 
-* ``port``: string [required]
-    Path to the serial device on the host running the MTDA agent (for
-    example /dev/ttyS0).
+* ``port``: string [optional]
+    Path to the serial device on the host running the MTDA agent (defaults to
+    ``/dev/ttyUSB0``).
 
 * ``rate``: integer [optional]
     The baud rate used by the device to communicate with the MTDA agent. This
@@ -255,8 +578,8 @@ to remote clients via telnet. Some debug boards may also be attached to custom
 hardware designs. The ``telnet`` driver may be used in such configurations and
 supports the following settings:
 
-* ``host``: string [required]
-    Hostname of the telnet server.
+* ``host``: string [optional]
+    Hostname of the telnet server (defaults to ``localhost``).
 
 * ``port``: integer [optional]
     The port on which the telnet server is running (defaults to ``23``).
@@ -266,23 +589,218 @@ supports the following settings:
     telnet server (defaults to 5 seconds).
 
 * ``timeout``: integer [optional]
-    Timeout (in seconds) for each connect.
+    Timeout (in seconds) for each connect (defaults to 10 seconds).
 
-``hid`` driver settings
-~~~~~~~~~~~~~~~~~~~~~~~
+``usbf`` driver settings
+~~~~~~~~~~~~~~~~~~~~~~~~
 
-The ``hid`` driver emulates keyboard presses via the ``usbf`` driver:
+The ``usbf`` driver adds a serial function to the USB composite device exposed
+to the device under test (which sees it as e.g. ``/dev/ttyACM0`` and should
+start a login prompt on it). The following settings are supported:
+
+* ``port``: string [optional]
+    Path to the serial gadget device on the host running the MTDA agent. Each
+    ``usbf`` console gets its own serial function: the port defaults to
+    ``/dev/ttyGS<n>``, ``n`` being the number of ``usbf`` consoles configured
+    before it (``/dev/ttyGS0`` for the first one).
+
+* ``rate``: integer [optional]
+    The baud rate of the serial gadget (defaults to ``9600``).
+
+Keyboard & Mouse settings
+-------------------------
+
+The ``[keyboard]`` and ``[mouse]`` sections configure input emulation for the
+device under test. The driver is selected with the ``driver`` setting.
+
+``hid`` keyboard driver settings
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The ``hid`` driver emulates keyboard presses via the USB composite gadget:
 
 * ``device``: string [optional]
-    Name of the kernel hid device (default: ``/dev/hidg0``). The device will
+    Name of the kernel HID device (defaults to ``/dev/hidg0``). The device will
     be created on use.
+
+``qemu`` keyboard driver settings
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The ``qemu`` keyboard driver may only be used with a ``qemu`` machine. This
+driver interacts with the emulated keyboard. There are no further settings
+for this driver.
+
+``hid`` mouse driver settings
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The ``hid`` driver emulates mouse events via the USB composite gadget:
+
+* ``device``: string [optional]
+    Name of the kernel HID device (defaults to ``/dev/hidg1``).
+
+``qemu`` mouse driver settings
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The ``qemu`` mouse driver may only be used with a ``qemu`` machine. This
+driver interacts with the emulated mouse. There are no further settings for
+this driver.
 
 Power settings
 --------------
 
-The ``[power]`` section configures a power controller to power the device on or
-off. The driver is selected with the ``variant`` setting. Driver-specific
-settings are detailed below.
+MTDA powers the device on and off with the power of its machine (see
+`Machine settings`_):
+
+* ``qemu`` and ``docker`` machines switch the power of the target
+  themselves (the QEMU process is paused and resumed, the container stopped
+  and started): they need no power section.
+
+* ``physical`` machines are powered by their board outlets: the power
+  outlets that are not ``extern`` (see `Power outlets`_). Without board
+  outlets, the power of the device is not controlled by MTDA: the device is
+  assumed to be on.
+
+Powering the device on or off runs its lifecycle. The services and drivers of
+MTDA (console logging, shared storages, USB functions, power outlets...) take
+part in it through hooks run in the same order (the configuration order for
+power outlets) when the device is started and when it is stopped:
+
+* powering on: the hooks run before starting the device, the machine
+  switches the target on (``qemu`` and ``docker`` machines), the power
+  outlets following the device are switched on, the hooks run after
+  starting the device, then the ``power on`` script (see the ``[scripts]``
+  section);
+* powering off: the ``power off`` script, the hooks run before stopping
+  the device, the power outlets following the device are switched off, the
+  machine switches the target off, then the hooks run after stopping the
+  device.
+
+A failure while powering the device on (a service that is not ready, the
+machine or a power outlet that cannot be switched, the ``power on`` script
+raising...) ends the power on: the device is then powered off completely
+(including the ``power off`` script) and the power on fails. A failure while
+powering the device off is reported, the other steps are run anyway.
+
+Changes of the power of the device are published as ``TARGET <status>``
+events (e.g. ``TARGET ON``). MTDA powers the device off when it starts and
+when it stops, running the whole power off sequence even if the device is
+already off.
+
+MTDA reads the power status of the device (``qemu`` and ``docker``
+machines) and of all power outlets every 30 seconds to detect changes made
+outside of MTDA, e.g. when a power switch is operated manually or by another
+tool, and before it switches the device. Reading the power status (e.g.
+``mtda-cli target status``) returns the status recorded in the agent state
+without querying the machine or the power controllers. When a change is
+detected, MTDA publishes the new power status (``TARGET`` and ``POWER``
+events) and notifies its services, but does not run the power on/off
+sequence since the device was not powered on or off by MTDA. Power
+operations in progress are never reported as outside changes. Each status
+check invokes the power controllers: with drivers running commands (e.g.
+``shellcmd``) or network power controllers (e.g. ``pduclient``), a process
+is spawned or a request sent every 30 seconds.
+
+When the device cannot be powered off, MTDA leaves its services (e.g. the USB
+functions) as they are since the device may still be on. When this happens
+as MTDA starts, MTDA fails to start: the service is restarted by systemd
+until the device could be powered off. When this happens as MTDA stops, the
+failure is reported and MTDA stops anyway.
+
+Power outlets
+~~~~~~~~~~~~~
+
+``[power.<name>]`` sections configure power outlets: the power controllers
+of the device (e.g. its power supplies, the board outlets) and of external
+equipment used with it such as a debug probe, a USB hub or a fan (extern
+outlets). Outlet names may only use letters, digits, ``_`` and ``-``
+(``[power.primary]`` and ``[power.power]`` are invalid). Each outlet has its
+own driver.
+
+Outlets with ``follow = no`` must be ``extern = yes``: MTDA refuses to start
+otherwise. Outlets following a ``qemu`` or ``docker`` machine should be
+``extern`` as well: board outlets are taken into account for the power status
+of the device.
+
+Changes of the status of an outlet are published as ``POWER <name>
+<status>`` events (e.g. ``POWER probe ON``). Outlets may always be switched
+on their own, whatever the power of the device, by sessions that are not
+locked out of the device: ``mtda-cli power on|off|toggle|status <name>``
+(``power_on``, ``power_off``, ``power_toggle`` and ``power_status``
+functions of the API). ``mtda-cli power list`` lists the outlets, whether
+they follow the device and their status. Outlets do not run the power
+sequence nor the idle power off and do not track the uptime. The following
+settings apply to all outlets:
+
+* ``follow``: boolean [optional]
+    Whether the outlet follows the device (defaults to ``yes``). Outlets
+    following the device are switched on after it was started and off
+    before it is stopped (by ``qemu`` and ``docker`` machines), in
+    configuration order: an outlet that cannot be switched fails the power
+    on or off of the device, whatever the type of machine. Outlets that do
+    not follow the device are only switched by hand: they are left as they
+    are when MTDA starts or stops and by the idle power off. ``follow = no``
+    requires ``extern = yes``: board outlets always follow the device.
+
+* ``extern``: boolean [optional]
+    Whether the outlet powers external equipment (defaults to ``no``).
+    Outlets that are not extern are board outlets: they power the device,
+    its power status is derived from them, and they make the power of a
+    ``physical`` machine controllable. Extern outlets are never taken into
+    account for the power status of the device.
+
+* ``retries``: integer [optional]
+    Number of attempts of the power controller to switch the outlet on or
+    off before reporting a failure (defaults to ``3``). Attempts are made one
+    after the other, timeouts are left to the driver. An attempt succeeds if
+    the power controller then reports the requested status (the value
+    returned by the driver when switching is ignored).
+
+Outside of a power sequence (e.g. when a board outlet is switched with
+``mtda-cli power`` or when a change made outside of MTDA is detected), the
+power status of the device is derived from the status of the machine
+(``qemu`` and ``docker`` machines) and of the board outlets:
+
+=================================  ==========================
+Board outlets (and machine)        Power status of the device
+=================================  ==========================
+any ``UNSURE``                     ``UNSURE``
+otherwise any on                   ``ON``
+all off                            ``OFF``
+=================================  ==========================
+
+Without board outlets on a ``physical`` machine, the recorded status is
+kept. A status derived this way means the device was powered on or off
+without the power sequence: only the services of MTDA learn the new status. MTDA cannot protect the shared
+storages attached to a device powered on this way: it reports when a leased
+shared storage may be used by the device.
+
+Example of a PC with redundant power supplies and a debug probe::
+
+    [power.psu1]
+    driver = gpio
+    gpio = gpiochip0@201
+
+    [power.psu2]
+    driver = gpio
+    gpio = gpiochip0@202
+
+    [power.probe]
+    driver = usbrelay
+    lines = HURTM_1
+    follow = no
+    extern = yes
+
+``mtda-cli target on`` switches ``psu1`` then ``psu2`` on, the debug probe
+is left as it is (``mtda-cli power on probe``). To test the outage of a power
+supply while the device keeps running::
+
+    $ mtda-cli power off psu2
+    $ mtda-cli target status
+    ON
+    $ mtda-cli power on psu2
+
+Switching both power supplies off powers the device off (``TARGET OFF``).
+
+Driver-specific settings are detailed below.
 
 ``aviosys_8800`` driver settings
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -321,20 +839,6 @@ from Anel. The following settings are supported:
 * ``port_out``: integer [optional]
     The send of the UDP api as configured in the web interface
     (defaults to ``75``).
-
-``docker`` driver settings
-~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-The ``docker`` driver may be used to use a docker container instead of a
-physical device. The following settings are supported:
-
-* ``image``: string [optional]
-    The docker image to use for this container. This setting defaults to
-    ``alpine``.
-
-* ``command``: string [optional]
-    The command to execute when the container is started. The default
-    command is ``sh``.
 
 ``gpio`` driver settings
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -381,113 +885,6 @@ of the device attached to MTDA. The following settings are supported:
         port = 1
         port = 1,2
 
-``qemu`` driver settings
-~~~~~~~~~~~~~~~~~~~~~~~~
-
-The ``qemu`` driver may be used to use QEMU/KVM instead of a physical device.
-The following settings are supported:
-
-* ``bios``: string [optional]
-    The BIOS to be loaded by QEMU/KVM. Prefer a ``[legacy]`` section (see
-    below) if the boot firmware should be switchable with ``mtda-cli
-    firmware``.
-
-* ``cpu``: string [optional]
-    The CPU to be emulated by QEMU/KVM.
-
-* ``smp``: integer [optional]
-    ``smp=<NUMBER>`` specifies the number of cores the guest is permitted to
-    use. The number can be higher than the available cores on the host system.
-    Use ``smp=0`` to use all currently available cores.
-
-* ``executable``: string [optional]
-    The QEMU/KVM executable to use as system emulator. This setting defaults
-    to ``kvm``
-
-* ``hostname``: string [optional]
-    Name of emulated machine to be provided by QEMU/KVM internal DHCP server.
-
-* ``machine``: string [optional]
-    The QEMU/KVM machine to emulate.
-
-* ``memory``: integer [optional]
-    The amount of memory (in mega-bytes) for the emulated machine (defaults to
-    512 MiB).
-
-* ``pflash_ro``: string [optional]
-    Path to the read-only firmware flash. Prefer an ``[efi]`` section (see
-    below) if the boot firmware should be switchable with ``mtda-cli
-    firmware``.
-
-* ``pflash_rw``: string [optional]
-    Path to the read-write firmware flash. See ``pflash_ro`` above.
-
-* ``storage``: string [optional]
-    Path to the emulated machine storage. Use ``storage.0``, ``storage.1``,
-    etc. if more than one system drive should be emulated.
-
-* ``storage.size``: integer [optional]
-    Size in GB for emulated machine storage. Use ``storage.0.size``,
-    ``storage.1.size``, etc. if more than one system drive should be emulated.
-
-    *Note* an existing storage device will not be recreated or deleted based
-    on a config change. To trigger recreation delete your storage devices
-    manually.
-
-* ``swtpm``: string [optional]
-    Path to the ``swtpm`` binary to support emulation of a TPM device.
-
-* ``uuid``: string [optional]
-    UUID to assign to the QEMU/KVM virtual machine (passed via ``-uuid``).
-    When not set, a UUID is automatically generated and persisted in
-    ``/var/lib/mtda/qemu-uuid`` so the same value is reused across restarts.
-
-* ``watchdog``: string [optional]
-    Name of the watchdog driver provided by QEMU/KVM for the selected machine.
-
-``[firmware]``, ``[efi]`` and ``[legacy]`` sections
-""""""""""""""""""""""""""""""""""""""""""""""""""
-
-These optional top-level sections let the boot firmware be switched at
-runtime with ``mtda-cli firmware efi|legacy`` (querying the current mode
-with no argument works too). The selected mode is persisted across
-mtda-agent restarts in ``/var/lib/mtda/qemu-firmware`` and applied the next
-time QEMU is started; if the target is already powered on when switching,
-``mtda-cli firmware`` restarts it automatically. This command returns "not
-supported" for power controllers other than ``qemu``.
-
-* ``[firmware]`` section:
-
-  * ``default``: ``efi`` or ``legacy`` [optional]
-      Starting firmware mode, used only until a mode has been selected at
-      least once via ``mtda-cli firmware`` (afterwards the persisted state
-      in ``/var/lib/mtda/qemu-firmware`` wins). Defaults to ``efi`` if
-      omitted, unless only ``[legacy]`` is configured. Setting this to
-      ``efi`` requires an ``[efi]`` section (or the legacy flat
-      ``pflash_ro``/``pflash_rw`` keys) to also be configured.
-
-* ``[efi]`` section:
-
-  * ``pflash_ro``: string [required to select ``efi``]
-      Path to the read-only OVMF firmware flash (e.g.
-      ``/usr/share/OVMF/OVMF_CODE_4M.fd``).
-
-  * ``pflash_rw``: string [optional]
-      Path to the read-write OVMF variable store. Created automatically if
-      it does not exist yet.
-
-* ``[legacy]`` section:
-
-  * ``bios``: string [optional]
-      Path to a custom legacy BIOS image. May be omitted entirely — an
-      empty (or absent) ``[legacy]`` section selects QEMU's built-in SeaBIOS.
-
-For backward compatibility, a config using the flat ``pflash_ro``/
-``pflash_rw``/``bios`` keys directly under ``[power]`` (without ``[efi]``/
-``[legacy]`` sections) still works: ``mtda-cli firmware`` reports the fixed
-mode implied by those keys, but switching to the other mode requires adding
-the corresponding section.
-
 ``shellcmd`` driver settings
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -517,28 +914,162 @@ system running the MTDA agent. The following settings are supported:
 Shared storage settings
 -----------------------
 
-The ``[storage]`` section configures a shared storage device that may be used
-either from the device under test or from the host running the MTDA agent. The
-driver is selected with the ``variant`` setting. Driver-specific settings are
-detailed below.
+The ``[storage]`` and ``[storage.<name>]`` sections configure the shared
+storage devices that may be used either from the device under test or from
+the host running the MTDA agent, e.g. a SD card the device boots from and a
+USB drive holding data. Storage names may only use letters, digits, ``_`` and
+``-`` (``[storage.primary]`` is invalid). The storage configured in
+``[storage]`` is named ``primary`` and is the default storage:
+``[storage.<name>]`` sections always configure additional storages. Without a
+``[storage]`` section, there is no default storage and clients have to name
+the storage to use.
+
+Each storage has its own driver, settings, state and lock: it is swapped,
+written and mounted independently from the others, and
+different sessions may use different storages at the same time. Clients select
+a storage by its name (``mtda-cli storage -n <name>``, ``name`` argument of
+the ``storage_*`` functions) or use the default storage. ``mtda-cli storage
+list`` lists the configured storages. Storage events name the storage they
+are about: ``STORAGE <name> <status> [details]``.
+
+The resources of the host used by a storage are named after it: no suffix
+for the default storage (``[storage]``), ``-<name>`` for the others. Its
+partitions are mounted below ``/media/mtda/storage`` (or
+``/media/mtda/storage-<name>``): partition ``N`` on ``p<N>``, an
+unpartitioned storage on ``disk``. When it is mounted by a client (``storage
+mount --local``), it is served by ``qemu-nbd`` on the UNIX socket
+``/run/mtda/nbd/storage.sock`` (or ``storage-<name>.sock``) and its NBD
+traffic is tunneled through the gRPC connection of the client: no other port
+is used.
+
+A storage is used by a single session at a time: while an image is written to
+it, its partitions are mounted (on the host or a client) or files are copied
+(``storage copy``, its partitions being mounted below ``/run/mtda/copy``
+meanwhile), it is leased to the session doing so. Operations conflicting with
+the lease are refused rather than ending it, for the session holding it too:
+the storage may neither be used by other sessions nor swapped and, unless it
+is hotplugged, the device may not be powered on (unmount the storage first
+with ``storage umount``). Powering the device off does not affect leases.
+When the target lock is acquired by another session, any active leases held
+by other session keys are automatically ended.
+
+A lease ends when its session releases it, when the target is locked by another
+session, when its session goes inactive (see the ``session`` timeout of the
+``[timeouts]`` section) or when the agent stops. Clients that mounted the storage
+are told why before it is taken away from them. They are given up to the
+``storage-release`` timeout of the
+``[timeouts]`` section to write their data back and unmount it when the
+agent stops or when the storage is released without force (copies in
+progress are completed meanwhile), the wait ending as soon as they did; the
+mounts are ended at once when the storage is released by force or when their
+session went inactive.
+
+The agent accesses the medium of the storages (the block device or image
+file attached to the host) with ``qemu-nbd`` (from ``qemu-utils``) and the
+``nbd`` kernel module, loaded with partition support (``max_part=16``) if
+needed: ``raw`` and ``qcow2`` images are written, inspected, mounted,
+exported and copied to or from whatever their format. A module loaded
+without partition support is reloaded unless one of its devices is in use
+(an error is reported then). The NBD devices and exports of the agent are
+recorded in ``/run/mtda/nbd``: those left behind by an agent that did not
+stop properly (they keep the media locked) are released when it starts.
+
+The driver of each storage is selected with the ``driver`` setting. The
+following settings apply to all drivers:
+
+* ``hotplug``: boolean [optional]
+    Whether the shared storage may be swapped between the host and the device
+    while the device is on. Only drivers able to swap the storage at run-time
+    may be hotplugged; the default depends on the driver:
+
+    ============  =============  =======
+    Driver        Hotplug        Default
+    ============  =============  =======
+    ``docker``    not supported  ``no``
+    ``qemu``      supported      ``yes``
+    ``samsung``   supported      ``no``
+    ``usbf``      supported      ``no``
+    ``usbsdmux``  supported      ``no``
+    ============  =============  =======
+
+    Setting ``hotplug = yes`` for a driver that does not support it is
+    reported as an error and ignored.
+
+    A shared storage that is not hotplugged is attached to the device each
+    time the device is powered on (if it was attached to the host) and may
+    only be swapped while the device is known to be off: it stays locked
+    while the device is on and when its power status is unknown (e.g. when
+    the power controller failed). Powering the
+    device on is refused while the shared storage is leased (an image is
+    written to it, it is mounted or files are copied, by any session) and
+    fails when it cannot be attached to the device. Use this mode when the
+    device boots from the shared storage.
+
+    A hotplugged shared storage is never attached to the device automatically
+    and may be swapped while the device is on, e.g. to replace data used by
+    a running device.
+
+    .. warning::
+       MTDA cannot know whether the running device uses the shared storage
+       (e.g. if it is mounted). Swapping a shared storage in use crashes the
+       software using it and may corrupt its content: only hotplug storage
+       the device does not boot from and make sure it is not in use before
+       swapping it.
+
+    The ``usbf`` driver provides the shared storage to the device as a
+    removable USB drive: when hotplugged, its medium is inserted and ejected
+    while the device is on and the device sees a drive without medium while
+    the shared storage is attached to the host. Swapping it to the host is
+    refused while the device prevents the removal of the medium (Linux does
+    so while the drive is in use, e.g. mounted), but not while it is used by
+    the firmware of the device (e.g. while booting from it).
+
+    MTDA tracks the power status of the device from its own power operations
+    and detects changes made outside of MTDA within 30 seconds (see `Power
+    settings`_).
+
+Driver-specific settings are detailed below.
+
+``docker`` driver settings
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The ``docker`` storage driver may only be used with a ``docker`` machine. A
+root file system (tarball) written to the shared storage is imported as the
+``image`` of the machine (see `docker machine settings`_): the machine
+recreates the container from it on the next power on. The
+shared storage may only be swapped while the target is off, so the target
+must be off to write to it. A single storage may use this driver: the agent
+refuses to start otherwise. There are no further settings for this driver.
 
 ``qemu`` driver settings
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-The ``qemu`` driver may only be used with the ``qemu`` power controller. The
-following settings are supported:
+The ``qemu`` driver may only be used with a ``qemu`` machine. It attaches
+the shared storage to the emulated machine as a USB mass storage device
+(attached again on the next power on if QEMU was restarted to switch the
+firmware). The following settings are supported:
 
 * ``file``: string [optional]
-  Path to the ``raw`` image to be used as virtual USB mass storage (defaults
-  to ``/var/lib/mtda/usb-shared-storage.raw``
+  Path to the image (``raw`` or ``qcow2``) to be used as virtual USB mass
+  storage (defaults to ``usb-storage.img``, ``usb-storage-<name>.img`` for
+  ``[storage.<name>]``, in ``<state-dir>``, which defaults to
+  ``/var/lib/mtda``). A ``raw`` image is created if it does not exist.
+
+* ``name``: string [optional]
+  Identifier of the USB mass storage device in QEMU (defaults to
+  ``usb-storage``, ``usb-storage-<name>`` for ``[storage.<name>]``).
 
 * ``cow``: string [optional]
   Path to the ``qcow2`` image where changes happening at run-time will be
   written to. These changes may be written to the base image using `storage
-  commit` or reverted with `storage rollback`.
+  commit` or reverted with `storage rollback`. Images are written to the
+  base image (the changes are then dropped) while the storage is mounted,
+  inspected and copied to or from through the ``qcow2`` image.
 
-* ``size``: integer [optional]
-  Size in GiB of the virtual USB shared storage device (defaults to 8).
+* ``size``: size [optional]
+  Size of the virtual USB shared storage device when created (defaults to
+  ``1GiB``). A unit suffix is required (e.g. ``32GiB``, ``512MiB``). Existing
+  files are preserved with their current size.
 
 ``samsung`` driver settings
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -574,13 +1105,19 @@ distributions and via pip. The following settings are supported:
 
 The ``usbf`` driver adds a Mass Storage function to the USB composite
 configuration to expose either a file or a physical device or partition to
-the DUT as a Mass Storage device. The following settings are supported:
+the DUT as a Mass Storage device. Each ``usbf`` storage gets its own function
+(``mass_storage.usb<n>``, ``n`` following the configuration order of the
+``usbf`` storages): their media are inserted and ejected independently. The
+copy-on-write devices of a storage are named ``mtda-base`` and ``mtda-cow``
+(``mtda-base-<name>`` and ``mtda-cow-<name>`` for ``[storage.<name>]``). The
+following settings are supported:
 
 * ``device``: string [optional]
   Block device for the shared storage as seen on the host. A systemd
   dependency is added to ensure the service is started only after the
-  specified block device was found. A warning is issued if the input
-  is not a block device.
+  specified block device was found (drop-in ``auto-dep-storage.conf``, or
+  ``auto-dep-storage-<name>.conf`` for ``[storage.<name>]``). A warning is
+  issued if the input is not a block device.
 
 * ``cow``: string [optional]
   Block device to receive writes to the shared storage in lieu of the source
@@ -590,21 +1127,27 @@ the DUT as a Mass Storage device. The following settings are supported:
   File for the shared storage: a loopback device will be created to make
   sure that writes to the shared storage do not cause this file to
   expand and leave the host without free space. If the file does not exist,
-  it is automatically created with a fixed size of 8GB. It also can be created
-  manually by running ``truncate -s 2G storage.img``.
+  it is automatically created with the configured ``size`` (defaults to
+  ``1GiB``). Existing files are preserved with their current size.
+
+* ``size``: size [optional]
+  Size of the shared storage file when created (defaults to ``1GiB``).
+  A unit suffix is required (e.g. ``32GiB``, ``512MiB``).
 
 Network settings
 ----------------
 
 The ``[network]`` section configures a controllable network link between the
-agent and the device under test. The driver is selected with the ``variant``
+agent and the device under test. The driver is selected with the ``driver``
 setting. Driver-specific settings are detailed below.
 
 ``usbf`` driver settings
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-The ``usbf`` driver adds an ECM function to USB composite device exposed to
-the DUT. The following settings are supported:
+The ``usbf`` driver adds a CDC NCM (Network Control Model) function to the USB
+composite device exposed to the DUT. NCM is supported by the ``cdc_ncm``
+driver on Linux and natively on Windows 10 (1903 and later) and macOS. The
+following settings are supported:
 
 * ``dhcp``: boolean [optional]
   Whether to offer an IPv4 address to the Device Under Test
@@ -632,56 +1175,85 @@ the DUT. The following settings are supported:
 Timeout settings
 ----------------
 
-The ``[timeouts]`` section allows various timeouts to be configured:
+The ``[timeouts]`` section allows various timeouts to be configured.
+Timeout values in this section are specified in **minutes** unless stated
+otherwise.
 
 * ``lock``: integer [optional]
-  Automatically release the DUT after the specified number of minutes.
+  Timeout in minutes (1 to 240, defaults to ``30``).
+  Sets the default duration of the exclusive DUT lock. The target lock uses a
+  fixed deadline: client activity does not extend it. Re-locking with the same key
+  before the deadline expires re-arms the deadline. When the deadline expires or
+  the target is unlocked, the exclusive lock is released.
 
 * ``power``: integer [optional]
-  Automatically power off the DUT if there are no active sessions. Use
-  ``0`` to disable.
+  Timeout in minutes (defaults to ``60``).
+  Automatically powers off the DUT when no active client sessions remain for
+  this duration. When the last session disconnects or expires, MTDA arms an idle
+  timer and shuts down the target once it elapses to save power and protect
+  hardware; set to ``0`` to disable auto-power-off entirely.
 
 * ``session``: integer [optional]
-  Mark a session inactive after the specified number of minutes.
+  Timeout in minutes (defaults to ``5``).
+  Specifies the duration of client inactivity before a session is marked
+  inactive and removed. Periodic interactions (such as sending console input or
+  remote API calls) keep the session alive; once all sessions expire, any held
+  locks are released and the idle power-off countdown begins.
+
+* ``storage-release``: number [optional]
+  Timeout in **seconds** (defaults to ``60``).
+  Longest time given to the clients using a shared storage (e.g. mounted with
+  ``storage mount --local``) to release it when the agent stops or when the
+  storage is released without force (``storage umount`` by its session),
+  and to the copies in progress to complete: the wait ends as soon as they
+  did, a client that does not respond in time is stopped (the data it did not
+  write back yet is lost). The agent has 180 seconds to stop (see the
+  ``mtda-service`` systemd unit). Partitions mounted on the agent
+  (``storage mount --remote``, ``storage copy``) that are busy are retried
+  for 10 seconds before being unmounted lazily (what is written to them
+  afterwards is lost).
 
 Video capture settings
 ----------------------
 
 The ``[video]`` section configures a video capture device to stream the
-contents of the device display. The driver is selected with the ``variant``
+contents of the device display. The driver is selected with the ``driver``
 setting. Driver-specific settings are detailed below.
-
-``mjpg_streamer`` driver settings
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-The ``mjpg_streamer`` driver supports Webcams and video capture devices
-such as the Tihokile HDMI capture dongle. The following settings are
-supported:
-
-* ``device``: string [optional]
-  Video device to grab MJPEG images from (defaults to ``/dev/video0``)
-
-* ``port``: integer [optional]
-  HTTP port to serve on (defaults to ``8080``)
-
-* ``resolution``: string [optional]
-  Resolution of the video stream (defaults to ``1280x780``)
-
-* ``www``: string [optional]
-  Path to static web pages to serve (defaults to
-  ``/usr/share/mjpg-streamer/www``)
-
-Point VLC (or similar) to ``http://<mtda-ip-or-name>:8080/?action=stream``
-to stream video from the Device Under Test.
 
 ``qemu`` driver settings
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-The ``qemu`` driver may be used with clients supporting the RFB (VNC)
-protocol. The following settings are supported:
+The ``qemu`` driver may only be used with a ``qemu`` machine. It may be used
+with clients supporting the RFB (VNC) protocol (see ``mtda-cli video``),
+relayed to the VNC port of the machine (``vnc`` setting of the ``[machine]``
+section). The following settings are supported:
 
 * ``sink``: string [optional]
   GStreamer sink element to be used on the client-side for rendering
 
 The ``url()`` method of the driver will return the GStreamer pipeline
 to be used on the client side.
+
+``ustreamer`` driver settings
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The ``ustreamer`` driver captures and streams video using ``ustreamer``:
+
+* ``device``: string [optional]
+    Video device to grab images from (defaults to ``/dev/video0``).
+
+* ``port``: integer [optional]
+    HTTP port to serve the stream on (defaults to ``8080``), only on the
+    loopback interface. The video is shown with ``mtda-cli video`` (or the
+    web UI): the agent serves the MJPEG stream to VNC clients (sending their
+    keyboard and mouse input to the target).
+
+* ``resolution``: string [optional]
+    Resolution of the video stream (defaults to ``1280x780``).
+
+* ``executable``: string [optional]
+    Path or name of the ``ustreamer`` binary (defaults to ``ustreamer``).
+
+* ``www``: string [optional]
+    Path to static web assets to serve.
+

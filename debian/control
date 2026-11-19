@@ -132,9 +132,7 @@ Depends: mtda-assets,
          python3-systemd,
          python3-tornado,
          novnc,
-         pyodide,
-         pytest-whl,
-         websockify
+         pyodide
 Description: web-based user-interface for MTDA
  Provide a simple web-base user-interface to interact with
  devices under test.
