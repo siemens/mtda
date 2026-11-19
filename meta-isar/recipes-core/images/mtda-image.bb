@@ -43,7 +43,6 @@ IMAGE_INSTALL += "                       \
 IMAGE_PREINSTALL += "                    \
     iproute2                             \
     isc-dhcp-client                      \
-    mjpg-streamer                        \
     ustreamer                            \
     pdudaemon-client                     \
     sd-mux-ctrl                          \

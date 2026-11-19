@@ -11,23 +11,24 @@
 
 # System imports
 import os
-import socket
 import threading
 import signal
 import subprocess
 
 # Local imports
 from mtda.video.controller import VideoController
+from mtda.video.vnc import MjpegStreamFrames, open_rfb_socket, \
+    parse_resolution
 from mtda.utils import SystemdDeviceUnit
 
 
-class UStreamerVideoController(VideoController):
+class UStreamerVideoController(VideoController, driver='ustreamer'):
 
-    def __init__(self, mtda):
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
         self.dev = "/dev/video0"
         self.executable = "ustreamer"
         self.lock = threading.Lock()
-        self.mtda = mtda
         self.worker = None
         self.ustreamer = None
         self.port = 8080
@@ -80,7 +81,8 @@ class UStreamerVideoController(VideoController):
 
         options = [
             '-d', self.dev, '-r', self.resolution,
-            '-s', '0.0.0.0',
+            # only reached through the video tunnels of the agent
+            '-s', '127.0.0.1',
             '-p', str(self.port),
             '--drop-same-frames', '30',
             '-c', 'HW',    # do not transcode frames (if supported)
@@ -114,7 +116,7 @@ class UStreamerVideoController(VideoController):
         self.mtda.debug(3, "video.ustreamer.snapshot()")
 
         import urllib.request
-        url = f"http://localhost:{self.port}/snapshot"
+        url = f"http://127.0.0.1:{self.port}/snapshot"
         try:
             with urllib.request.urlopen(url, timeout=5) as resp:
                 data = resp.read()
@@ -123,18 +125,22 @@ class UStreamerVideoController(VideoController):
             self.mtda.debug(1, f"video.ustreamer.snapshot(): {e}")
             return (None, None)
 
+    def frames(self):
+        return MjpegStreamFrames(f"http://127.0.0.1:{self.port}/stream",
+                                 self.mtda.debug)
+
+    def connect(self, session=None):
+        self.mtda.debug(3, "video.ustreamer.connect()")
+
+        return open_rfb_socket(self.mtda, session, self.frames(),
+                               parse_resolution(self.resolution))
+
     def url(self, host="", opts=None):
+        """URL of the stream on the agent (ustreamer only listens on the
+        loopback interface: clients use the video tunnel)."""
         self.mtda.debug(3, f"video.ustreamer.url(host='{str(host)}')")
 
-        if host is None or host == "":
-            host = socket.getfqdn()
-            self.mtda.debug(3, "video.ustreamer."
-                               f"url: using host='{str(host)}'")
-        result = f"http://{host}:{self.port}/?action=stream"
+        result = f"http://127.0.0.1:{self.port}/?action=stream"
 
         self.mtda.debug(3, f'video.ustreamer.url(): {str(result)}')
         return result
-
-
-def instantiate(mtda):
-    return UStreamerVideoController(mtda)

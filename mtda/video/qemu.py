@@ -13,15 +13,19 @@
 import socket
 
 # Local imports
+from mtda.support.qmp import QmpClient
 from mtda.video.controller import VideoController
 
 
-class QemuVideoController(VideoController):
+class QemuVideoController(VideoController, driver='qemu'):
 
-    def __init__(self, mtda):
-        self.mtda = mtda
+    machine = 'qemu'
+
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
         self.sink = "xvimagesink"
-        self.qemu = mtda.power
+        self.qmp = None
+        self.vnc = 5900
 
     def configure(self, conf):
         self.mtda.debug(3, "video.qemu.configure()")
@@ -29,6 +33,9 @@ class QemuVideoController(VideoController):
         result = True
         if 'sink' in conf:
             self.sink = conf['sink']
+        if 'vnc' in conf:
+            self.vnc = int(conf['vnc'])
+        self.qmp = QmpClient.from_config(conf, self.mtda.debug)
 
         self.mtda.debug(3, f"video.qemu.configure(): {str(result)}")
         return result
@@ -39,20 +46,25 @@ class QemuVideoController(VideoController):
 
     def probe(self):
         self.mtda.debug(3, "video.qemu.probe()")
-
-        result = self.qemu.variant == "qemu"
-        if result is False:
-            self.mtda.debug(1, "video.qemu.probe(): "
-                            "qemu power controller required!")
-
-        self.mtda.debug(3, f"video.qemu.probe(): {str(result)}")
-        return result
+        return True
 
     def start(self):
         return True
 
     def stop(self):
         return True
+
+    def deactivate(self):
+        super().deactivate()
+        self.qmp.close()
+
+    def connect(self, session=None):
+        self.mtda.debug(3, "video.qemu.connect()")
+
+        # the VNC server of qemu only listens on the loopback interface
+        sock = socket.create_connection(('127.0.0.1', self.vnc), timeout=5)
+        sock.settimeout(None)
+        return sock
 
     def snapshot(self):
         self.mtda.debug(3, "video.qemu.snapshot()")
@@ -63,7 +75,7 @@ class QemuVideoController(VideoController):
 
         try:
             with tempfile.NamedTemporaryFile(suffix=".ppm") as tmp:
-                self.qemu.qmp("screendump", {"filename": tmp.name})
+                self.qmp.execute("screendump", {"filename": tmp.name})
                 tmp.seek(0)
                 img = Image.open(tmp.name)
                 buf = io.BytesIO()
@@ -79,7 +91,7 @@ class QemuVideoController(VideoController):
         if host is None or host == "":
             host = socket.getfqdn()
             self.mtda.debug(3, f"video.qemu.url: using host='{str(host)}'")
-        result = f'gst-pipeline: rfbsrc host={host} ! {self.sink}'
+        result = f'gst-pipeline: rfbsrc host={host} port={self.vnc} ! {self.sink}'
         if opts is not None:
             if 'sink' in opts:
                 if 'name' in opts['sink']:
@@ -87,7 +99,3 @@ class QemuVideoController(VideoController):
 
         self.mtda.debug(3, f"video.qemu.url(): {str(result)}")
         return result
-
-
-def instantiate(mtda):
-    return QemuVideoController(mtda)

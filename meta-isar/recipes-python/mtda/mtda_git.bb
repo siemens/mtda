@@ -36,7 +36,6 @@ DPKG_ARCH = "all"
 # Here's our list of custom packages
 RDEPENDS:${PN} = "                       \
     python3-hap-python                   \
-    mjpg-streamer                        \
     mtda                                 \
     pyodide                              \
     pytest-whl                           \
