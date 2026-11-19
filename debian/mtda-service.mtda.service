@@ -9,6 +9,8 @@ Type=notify
 ExecStart=/usr/sbin/mtda-service -n
 Restart=on-failure
 RestartSec=10s
+# clients are given time to release the shared storages (storage-release)
+TimeoutStopSec=180
 
 [Install]
 WantedBy=multi-user.target

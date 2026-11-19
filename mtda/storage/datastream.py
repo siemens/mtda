@@ -56,8 +56,11 @@ class QueueDataStream(DataStream):
         return None
 
     def close(self):
-        """Nothing to clean up."""
-        pass
+        """Unblock any waiting consumer."""
+        try:
+            self._queue.put_nowait(b'')
+        except Exception:
+            pass
 
     def push(self, data, callback=None):
         """Enqueue a chunk of data.  Blocks if the queue is full (back-pressure)."""

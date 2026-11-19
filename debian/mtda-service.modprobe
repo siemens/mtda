@@ -1,0 +1,3 @@
+# NBD devices used by MTDA to access the shared storages (storage write,
+# info, mount and copy): partitions are needed to mount them
+options nbd max_part=16

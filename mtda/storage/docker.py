@@ -9,6 +9,9 @@
 # SPDX-License-Identifier: MIT
 # ---------------------------------------------------------------------------
 
+# System imports
+import shutil
+import subprocess
 import threading
 
 # Local imports
@@ -16,32 +19,43 @@ import mtda.constants as CONSTS
 from mtda.storage.controller import StorageController
 
 
-class DockerController(StorageController):
+class DockerController(StorageController, driver='docker'):
+    """Shared storage of a docker machine: the root filesystem written to
+    it (a tarball) is imported as the image the target runs ("image"
+    setting), the container is recreated with it on the next power on."""
 
-    def __init__(self, mtda):
-        self.mtda = mtda
-        self._docker = mtda.power
+    machine = 'docker'
+    # the machine runs a single image
+    single_instance = True
+
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
+        self._image = "mtda-docker:latest"
         self._lock = threading.Lock()
         self._mode = CONSTS.STORAGE.ON_TARGET
         self._handle = None
+        self._proc = None
 
     def close(self):
         self.mtda.debug(3, "storage.docker.close()")
 
         result = True
         with self._lock:
-            if self._handle is not None:
+            if self._proc is not None:
+                self._proc.communicate()
+                result = self._proc.returncode == 0
+                if result is False:
+                    self.mtda.debug(1, "storage.docker.close(): docker "
+                                       f"import failed ({self._proc.returncode})")
+                self._proc = None
                 self._handle = None
-                result = self._docker.import_close()
 
         self.mtda.debug(3, f"storage.docker.close(): {result}")
         return result
 
     def configure(self, conf):
+        self._image = conf.get('image', self._image)
         return True
-
-    def mount(self, part):
-        return False
 
     def open(self):
         self.mtda.debug(3, "storage.docker.open()")
@@ -49,7 +63,13 @@ class DockerController(StorageController):
         with self._lock:
             result = False
             if self._mode == CONSTS.STORAGE.ON_HOST:
-                self._handle = self._docker.import_open()
+                if self._proc is not None:
+                    raise RuntimeError("an import is already in progress!")
+                cmd = ['docker', 'import', '-', self._image]
+                self._proc = subprocess.Popen(cmd,
+                                              stdin=subprocess.PIPE,
+                                              stdout=subprocess.PIPE)
+                self._handle = self._proc.stdin
                 result = self._handle is not None
 
         self.mtda.debug(3, f"storage.docker.open(): {result}")
@@ -57,15 +77,13 @@ class DockerController(StorageController):
 
     def probe(self):
         self.mtda.debug(3, "storage.docker.probe()")
-        self._lock.acquire()
 
-        result = self._docker.variant == "docker"
+        result = shutil.which('docker') is not None
         if result is False:
             self.mtda.debug(1, "storage.docker.probe(): "
-                            "docker power controller required!")
+                               "docker command not found!")
 
         self.mtda.debug(3, f"storage.docker.probe(): {result}")
-        self._lock.release()
         return result
 
     def supports_hotplug(self):
@@ -82,9 +100,6 @@ class DockerController(StorageController):
     def status(self):
         return self._mode
 
-    def update(self, dst, offset):
-        raise RuntimeError('update not supported for docker')
-
     def write(self, data):
         self.mtda.debug(3, "storage.docker.write()")
 
@@ -93,10 +108,6 @@ class DockerController(StorageController):
             if self._handle is not None:
                 result = self._handle.write(data)
 
-        self.mtda.notify_write(size=len(data))
+        self.mtda.notify_write(size=len(data), name=self.name)
         self.mtda.debug(3, f"storage.docker.write(): {result}")
         return result
-
-
-def instantiate(mtda):
-    return DockerController(mtda)
