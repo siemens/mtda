@@ -21,8 +21,9 @@ import tornado.escape
 import os
 import uuid
 import concurrent.futures
-import logging
 import functools
+import logging
+import threading
 
 from mtda.client import Client
 from mtda.utils import BmapUtils, Compression, SafeXml
@@ -49,11 +50,31 @@ logger = logging.getLogger(__name__)
 # Utility decorator for remote call execution
 # ---------------------------------------------------------------------------
 
+_shared_client = None
+_client_lock = threading.Lock()
+
+
+def get_shared_client():
+    global _shared_client
+    if _shared_client is None:
+        with _client_lock:
+            if _shared_client is None:
+                _shared_client = Client("localhost")
+    return _shared_client
+
+
+def close_shared_client():
+    global _shared_client
+    with _client_lock:
+        if _shared_client is not None:
+            _shared_client.close()
+            _shared_client = None
+
 
 def remote_call(func):
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
-        mtda = Client("localhost")
+        mtda = get_shared_client()
         return func(mtda, *args, **kwargs)
     return wrapper
 
@@ -63,6 +84,11 @@ def remote_call(func):
 
 
 class MainHandler(tornado.web.RequestHandler):
+    def set_default_headers(self):
+        self.set_header("Cache-Control", "no-cache, no-store, must-revalidate")
+        self.set_header("Pragma", "no-cache")
+        self.set_header("Expires", "0")
+
     def get(self):
         self.render("index.html")
 
@@ -76,10 +102,6 @@ class NoVNCHandler(tornado.web.StaticFileHandler):
 
 
 class PyodideHandler(tornado.web.StaticFileHandler):
-    pass
-
-
-class WheelHandler(tornado.web.StaticFileHandler):
     pass
 
 
@@ -116,11 +138,19 @@ class RemoteCallHandler(BaseHandler):
             # For 204 No Content, we just set status and finish, no body needed
             if response is not None:
                 self.result_as_json(response)
-        except grpc.RpcError:
-            logger.warning("Remote service timed out for "
-                           f"{self.__class__.__name__}")
-            self.set_status(504)  # Gateway Timeout
-            self.write({"error": "Remote service timed out."})
+        except grpc.RpcError as e:
+            code = e.code() if hasattr(e, 'code') else None
+            if code == grpc.StatusCode.PERMISSION_DENIED:
+                self.set_status(403)
+                self.result_as_json({"error": e.details() or "Permission denied"})
+            elif code == grpc.StatusCode.INVALID_ARGUMENT:
+                self.set_status(400)
+                self.result_as_json({"error": e.details() or "Invalid argument"})
+            else:
+                logger.warning("Remote service timed out for "
+                               f"{self.__class__.__name__}")
+                self.set_status(504)  # Gateway Timeout
+                self.write({"error": "Remote service timed out."})
         except Exception as e:
             logger.exception(f"Unhandled error in {self.__class__.__name__}: {e}")
             self.set_status(500)
@@ -182,26 +212,75 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
             version = mtda.agent_version()
             messages.append({"mtda-version": {"version": version}})
 
-            console_output = mtda.console_dump()
-            if console_output is not None:
-                console_output = base64.b64encode(
-                        console_output.encode('utf-8')).decode('utf-8')
-            messages.append({"console-output": {"output": console_output}})
+            consoles = mtda.console_list()
+            default = next((name for name, _, default in consoles
+                            if default), None)
+            messages.append({"console-list": {
+                "consoles": [name for name, _, _ in consoles],
+                "default": default}})
+            for name, _, _ in consoles:
+                output = mtda.console_dump(name=name)
+                if output is not None:
+                    output = base64.b64encode(
+                            output.encode('utf-8')).decode('utf-8')
+                messages.append({"console-output": {"name": name,
+                                                    "output": output}})
 
             power_status = mtda.target_status()
-            messages.append({"POWER": {"event": power_status}})
+            messages.append({CONSTS.EVENTS.TARGET: {
+                "event": f"{power_status}"}})
 
-            status, _, _ = mtda.storage_status()
-            messages.append({"STORAGE": {"event": status}})
+            # the web UI shows all configured storages
+            storages = mtda.storage_list()
+            storage_list = []
+            default_storage = None
+            for name, driver, default in storages:
+                try:
+                    status, _, _ = mtda.storage_status(name=name)
+                except Exception as e:
+                    logger.debug(f"error getting status for storage {name}: {e}")
+                    status = CONSTS.STORAGE.UNKNOWN
+                storage_list.append({
+                    "name": name,
+                    "driver": driver,
+                    "default": default,
+                    "status": status,
+                })
+                if default:
+                    default_storage = name
+
+            if storage_list:
+                messages.append({"storage-list": {"storages": storage_list}})
+                for item in storage_list:
+                    messages.append({"STORAGE": {"event": f"{item['name']} {item['status']}"}})
+            if default_storage is not None:
+                messages.append({"storage-default": {"name": default_storage}})
 
             fmt = mtda.video_format()
             if fmt is not None:
-                from urllib.parse import urlparse
-                url = urlparse(f'http://{self.request.host}')
-                video_url = mtda.video_url(host=url.hostname)
-                messages.append(
-                        {"video-info": {"format": fmt, "url": video_url}}
-                )
+                messages.append({"video-info": {"format": fmt}})
+
+            try:
+                owner_info = mtda.target_owner(details=True)
+            except (TypeError, AttributeError):
+                owner_info = mtda.target_owner() if hasattr(mtda, 'target_owner') else None
+            if isinstance(owner_info, tuple) and len(owner_info) >= 3:
+                owner, remaining, reason = owner_info[0], owner_info[1], owner_info[2]
+            elif isinstance(owner_info, tuple) and len(owner_info) == 2:
+                owner, remaining, reason = owner_info[0], owner_info[1], None
+            elif isinstance(owner_info, str):
+                owner, remaining, reason = owner_info, 0, None
+            else:
+                owner, remaining, reason = None, 0, None
+            lock_dict = {
+                "locked": bool(owner),
+                "owner": owner,
+            }
+            if remaining:
+                lock_dict["remaining"] = remaining
+            if reason:
+                lock_dict["reason"] = reason
+            messages.append({"target-lock": lock_dict})
 
             return messages
 
@@ -209,33 +288,179 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
             messages = await self.blocking_call(query)
             for msg in messages:
                 logger.debug(f"www.ws.open: send {msg}")
-                self.write_message(msg)
+                self._write(msg)
 
         except grpc.RpcError:
             logger.warning("timeout during WebSocket for session "
                            f"{self.session_id}.")
-            self.write_message({"error": "timeout during WebSocket "
-                                "initialization"})
+            self._write({"error": "timeout during WebSocket "
+                         "initialization"})
         except Exception as e:
             logger.exception("Error during WebSocket initialization "
                              f"for session {self.session_id}: {e}")
-            self.write_message({"error": "Failed to initialize WebSocket: "
-                                f"{e}"})
+            self._write({"error": "Failed to initialize WebSocket: "
+                         f"{e}"})
+        finally:
+            # send what happened meanwhile after the initial state
+            pending, self._pending = self._pending, None
+            for msg in pending:
+                self._write(msg)
+
+    def _write(self, message):
+        try:
+            self.write_message(message)
+        except tornado.websocket.WebSocketClosedError:
+            logger.debug(f"www.ws: session {self.session_id} is closed")
+
+    def send(self, message):
+        """Send message to the browser, queued until it got the initial
+        state (or it would be received out of order)."""
+        if self._pending is not None:
+            self._pending.append(message)
+        else:
+            self._write(message)
+
+    async def _remote(self, func, *args):
+        try:
+            await self.blocking_call(func, *args)
+        except grpc.RpcError:
+            logger.warning(f"timeout for {func.__name__} "
+                           f"for session {self.session_id}.")
+        except Exception as e:
+            logger.exception(f"Error in {func.__name__} "
+                             f"for session {self.session_id}: {e}")
+
+    async def _console_input(self, func, *args):
+        # keep the order of the input (one call at a time)
+        async with self._input_lock:
+            try:
+                locked_owner = await self.blocking_call(func, *args)
+                if locked_owner:
+                    self._write({"target-lock-blocked": {"owner": locked_owner}})
+            except grpc.RpcError:
+                logger.warning(f"timeout for {func.__name__} "
+                               f"for session {self.session_id}.")
+            except Exception as e:
+                logger.exception(f"Error in {func.__name__} "
+                                 f"for session {self.session_id}: {e}")
 
     def open(self):
-        self.session_id = uuid.uuid4().hex
-        logger.debug(f"www.ws.open(sid={self.session_id}")
+        remote_ip = self.request.remote_ip or 'unknown'
+        default_key = self.application.settings.get('default_key') or 'default'
+        key = self.get_argument('key', None) or default_key
+        self.session_id = f"web@{remote_ip}#{key}"
+        self._default_key = default_key
+        self._closed = False
+        self._subscribe_task = None
+        logger.debug(f"www.ws.open(sid={self.session_id})")
         self.set_nodelay(True)
+        self._pending = []
+        self._input_lock = asyncio.Lock()
         WebSocketHandler.clients.add(self)
-        self.write_message({"session": {"id": self.session_id}})
+        self._write({"session": {"id": self.session_id, "default_key": default_key}})
         tornado.ioloop.IOLoop.current().add_callback(self._initialize)
+        self._subscribe_task = asyncio.create_task(self._subscribe_reader())
+
+    async def _subscribe_reader(self):
+        agent = self.application.settings.get('mtda')
+        if not agent:
+            return
+        target = f"{agent._config.remote}:{agent._config.ctrlport}"
+        while not self._closed:
+            try:
+                channel_cm = mtda.tls.build_aio_channel(target, agent)
+                async with channel_cm as channel:
+                    stub = mtda_pb2_grpc.MtdaServiceStub(channel)
+                    metadata = (('mtda-session', self.session_id),)
+                    stream = stub.Subscribe(mtda_pb2.SubscribeRequest(),
+                                            metadata=metadata)
+
+                    @remote_call
+                    def query_lock(mtda):
+                        try:
+                            owner_info = mtda.target_owner(details=True)
+                        except (TypeError, AttributeError):
+                            owner_info = mtda.target_owner() if hasattr(mtda, 'target_owner') else None
+                        if isinstance(owner_info, tuple) and len(owner_info) >= 3:
+                            owner, remaining, reason = owner_info[0], owner_info[1], owner_info[2]
+                        elif isinstance(owner_info, tuple) and len(owner_info) == 2:
+                            owner, remaining, reason = owner_info[0], owner_info[1], None
+                        elif isinstance(owner_info, str):
+                            owner, remaining, reason = owner_info, 0, None
+                        else:
+                            owner, remaining, reason = None, 0, None
+                        lock_dict = {
+                            "locked": bool(owner),
+                            "owner": owner,
+                        }
+                        if remaining:
+                            lock_dict["remaining"] = remaining
+                        if reason:
+                            lock_dict["reason"] = reason
+                        return lock_dict
+                    try:
+                        lock_info = await self.blocking_call(query_lock)
+                        self.send({"target-lock": lock_info})
+                    except Exception:
+                        pass
+
+                    async for msg in stream:
+                        if self._closed:
+                            return
+                        topic = msg.topic
+                        if isinstance(topic, str):
+                            topic = topic.encode("utf-8")
+                        if topic == CONSTS.CHANNEL.EVENTS:
+                            data_str = msg.data.decode("utf-8") if isinstance(msg.data, bytes) else str(msg.data)
+                            info = data_str.split()
+                            domain = info[0]
+                            if domain == 'SESSION':
+                                sid_part = info[1] if len(info) > 1 else ''
+                                if info[0] == 'INACTIVE' and sid_part in self.application.settings.get('sockets', {}):
+                                    del self.application.settings['sockets'][sid_part]
+                            self.send({domain: {"event": ' '.join(info[1:])}})
+                        else:
+                            name = console_name(topic)
+                            data_b64 = base64.b64encode(msg.data).decode('utf-8')
+                            self.send({"console-output": {"name": name, "output": data_b64}})
+            except asyncio.CancelledError:
+                return
+            except grpc.aio.AioRpcError as e:
+                if self._closed:
+                    return
+                if e.code() == grpc.StatusCode.PERMISSION_DENIED:
+                    self.send({"target-lock-blocked": {"owner": str(e.details())}})
+                await asyncio.sleep(1)
+            except Exception as e:
+                if self._closed:
+                    return
+                await asyncio.sleep(1)
 
     def on_message(self, message):
+        # an exception would make tornado close the connection
+        try:
+            self._on_message(message)
+        except Exception as e:
+            logger.exception("Error handling message for session "
+                             f"{self.session_id}: {e}")
+
+    def _on_message(self, message):
         @remote_call
-        def console_send(mtda, data, session):
-            mtda.console_send(data, raw=False, session=session)
+        def console_send(mtda, data, session, name):
+            owner = mtda.target_owner()
+            if owner is not None:
+                user_id = (session or '').split('#')[0]
+                if user_id != owner:
+                    return owner
+            mtda.console_send(data, raw=False, session=session, name=name)
+            return None
+
+        @remote_call
+        def session_keepalive(mtda, session):
+            mtda.target_locked(session=session)
 
         sid = self.session_id
+        loop = tornado.ioloop.IOLoop.current()
         if isinstance(message, bytes):
             logger.debug(f"www.ws.on_message({len(message)} bytes, "
                          f"session={sid})")
@@ -248,28 +473,119 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
             logger.debug(f"www.ws.on_message(message={message})")
             data = tornado.escape.json_decode(message)
             logger.debug(f"www.ws.on_message(data={data})")
-            if 'console-input' in data:
+            if 'session-key' in data:
+                key = data['session-key'] or self._default_key
+                remote_ip = self.request.remote_ip or 'unknown'
+                self.session_id = f"web@{remote_ip}#{key}"
+                self._write({"session": {"id": self.session_id, "default_key": self._default_key}})
+                if self._subscribe_task:
+                    self._subscribe_task.cancel()
+                self._subscribe_task = asyncio.create_task(self._subscribe_reader())
+            elif 'ping' in data:
+                loop.add_callback(self._remote, session_keepalive, sid)
+            elif 'console-input' in data:
+                name = data['console-input'].get('name')
                 data = data['console-input']['input']
-                try:
-                    tornado.ioloop.IOLoop.current().add_callback(
-                            console_send, data, sid
-                    )
-                except grpc.RpcError:
-                    logger.warning("timeout for console_send "
-                                   f"for session {sid}.")
-                    self.write_message(
-                            {"error": "console send timed out"}
-                    )
-                except Exception as e:
-                    logger.exception("Error sending console input "
-                                     f"for session {sid}: {e}")
-                    self.write_message(
-                            {"error": "Error sending console"
-                                      f"console input: {e}"}
-                    )
+                loop.add_callback(self._console_input,
+                                  console_send, data, sid, name)
 
     def on_close(self):
-        WebSocketHandler.clients.remove(self)
+        self._closed = True
+        if self._subscribe_task:
+            self._subscribe_task.cancel()
+        WebSocketHandler.clients.discard(self)
+
+# ---------------------------------------------------------------------------
+# /video: RFB (VNC) WebSocket of noVNC
+# ---------------------------------------------------------------------------
+
+
+class VideoWebSocketHandler(tornado.websocket.WebSocketHandler):
+    """RFB (VNC) connection of noVNC to the video of the target: its
+    traffic is relayed over a VideoTunnel stream of the agent (no other
+    port of the agent is used). The input of the browser is sent on behalf
+    of the session given as "session" argument."""
+
+    def select_subprotocol(self, subprotocols):
+        return 'binary' if 'binary' in subprotocols else None
+
+    async def open(self):
+        self.set_nodelay(True)
+        self._requests = asyncio.Queue()
+        self._call = None
+        self._channel = None
+        client = get_shared_client()
+        sid = self.get_argument('session', None)
+        meta = (('mtda-session', sid),) if sid else ()
+        target = f"{client.remote()}:{client.ctrlport()}"
+        try:
+            self._channel = mtda.tls.build_aio_channel(target, client.config)
+            stub = mtda_pb2_grpc.MtdaServiceStub(self._channel)
+            self._requests.put_nowait(mtda_pb2.VideoTunnelMessage(
+                open=mtda_pb2.VideoOpen()))
+            self._call = stub.VideoTunnel(self._request_iter(),
+                                          metadata=meta)
+            first = await self._call.read()
+        except grpc.aio.AioRpcError as e:
+            first = e.details() or str(e.code())
+        if (isinstance(first, str) or first is grpc.aio.EOF or
+                first.WhichOneof('msg') != 'control' or
+                first.control.type != mtda_pb2.VideoControl.READY):
+            if isinstance(first, str):
+                reason = first
+            elif first is grpc.aio.EOF:
+                reason = 'the video could not be opened'
+            else:
+                reason = first.control.message or 'the video could not ' \
+                                                  'be opened'
+            logger.warning(f"www.video: {reason}")
+            await self._cleanup()
+            self.close(1011, reason[:120])
+            return
+        asyncio.create_task(self._downstream())
+
+    async def _request_iter(self):
+        while True:
+            msg = await self._requests.get()
+            if msg is None:
+                return
+            yield msg
+
+    async def _downstream(self):
+        """Agent to browser, until either side closes."""
+        call = self._call
+        try:
+            while True:
+                msg = await call.read()
+                if msg is grpc.aio.EOF:
+                    break
+                if msg.WhichOneof('msg') == 'data':
+                    await self.write_message(msg.data, binary=True)
+        except (grpc.aio.AioRpcError, asyncio.CancelledError,
+                tornado.websocket.WebSocketClosedError):
+            pass
+        finally:
+            await self._cleanup()
+            self.close()
+
+    def on_message(self, message):
+        if isinstance(message, bytes):
+            self._requests.put_nowait(
+                mtda_pb2.VideoTunnelMessage(data=message))
+
+    def on_close(self):
+        requests = getattr(self, '_requests', None)
+        if requests is not None:
+            requests.put_nowait(None)
+        tornado.ioloop.IOLoop.current().add_callback(self._cleanup)
+
+    async def _cleanup(self):
+        call, self._call = getattr(self, '_call', None), None
+        if call is not None:
+            call.cancel()
+        channel, self._channel = getattr(self, '_channel', None), None
+        if channel is not None:
+            await channel.close()
 
 # ---------------------------------------------------------------------------
 # /console-clear
@@ -285,6 +601,13 @@ class ConsoleClearHandler(RemoteCallHandler):
             "required": True,
             "schema": {"type": "string"},
             "description": "session ID"
+        }, {
+            "name": "name",
+            "in": "query",
+            "required": False,
+            "schema": {"type": "string"},
+            "description": "name of the console (default console if "
+                           "omitted)"
         }], "responses": {
             "204": {
                 "description": "Console ring buffer cleared"
@@ -296,11 +619,13 @@ class ConsoleClearHandler(RemoteCallHandler):
 
     async def _handle_remote_request(self):
         @remote_call
-        def console_clear(mtda, session):
-            mtda.console_clear(session=session)
+        def console_clear(mtda, session, name):
+            mtda.console_clear(session=session, name=name)
 
         sid = self.get_argument('session')
-        await self.blocking_call(console_clear, session=sid)
+        name = self.get_argument('name', None)
+        await self.blocking_call(console_clear, session=sid,
+                                 name=name)
         return 204, None
 
 # ---------------------------------------------------------------------------
@@ -317,6 +642,13 @@ class ConsoleDumpHandler(RemoteCallHandler):
             "required": True,
             "schema": {"type": "string"},
             "description": "session ID"
+        }, {
+            "name": "name",
+            "in": "query",
+            "required": False,
+            "schema": {"type": "string"},
+            "description": "name of the console (default console if "
+                           "omitted)"
         }], "responses": {
             "200": {
                 "description": "Console ring buffer returned"
@@ -328,11 +660,13 @@ class ConsoleDumpHandler(RemoteCallHandler):
 
     async def _handle_remote_request(self):
         @remote_call
-        def console_dump(mtda, session):
-            return mtda.console_dump(session=session)
+        def console_dump(mtda, session, name):
+            return mtda.console_dump(session=session, name=name)
 
         sid = self.get_argument('session')
-        content = await self.blocking_call(console_dump, session=sid)
+        name = self.get_argument('name', None)
+        content = await self.blocking_call(console_dump, session=sid,
+                                           name=name)
         return 200, {"content": content}
 
 # ---------------------------------------------------------------------------
@@ -350,6 +684,13 @@ class ConsoleFlushHandler(RemoteCallHandler):
             "required": True,
             "schema": {"type": "string"},
             "description": "session ID"
+        }, {
+            "name": "name",
+            "in": "query",
+            "required": False,
+            "schema": {"type": "string"},
+            "description": "name of the console (default console if "
+                           "omitted)"
         }], "responses": {
             "200": {
                 "description": "Console ring buffer returned (and cleared)"
@@ -361,11 +702,13 @@ class ConsoleFlushHandler(RemoteCallHandler):
 
     async def _handle_remote_request(self):
         @remote_call
-        def console_flush(mtda, session):
-            return mtda.console_flush(session=session)
+        def console_flush(mtda, session, name):
+            return mtda.console_flush(session=session, name=name)
 
         sid = self.get_argument('session')
-        content = await self.blocking_call(console_flush, session=sid)
+        name = self.get_argument('name', None)
+        content = await self.blocking_call(console_flush, session=sid,
+                                           name=name)
         return 200, {"content": content}
 
 # ---------------------------------------------------------------------------
@@ -382,6 +725,13 @@ class ConsoleHeadHandler(RemoteCallHandler):
             "required": True,
             "schema": {"type": "string"},
             "description": "session ID"
+        }, {
+            "name": "name",
+            "in": "query",
+            "required": False,
+            "schema": {"type": "string"},
+            "description": "name of the console (default console if "
+                           "omitted)"
         }], "responses": {
             "200": {
                 "description": "First line of the console ring buffer returned"
@@ -393,11 +743,13 @@ class ConsoleHeadHandler(RemoteCallHandler):
 
     async def _handle_remote_request(self):
         @remote_call
-        def console_head(mtda, session):
-            return mtda.console_head(session=session)
+        def console_head(mtda, session, name):
+            return mtda.console_head(session=session, name=name)
 
         sid = self.get_argument('session')
-        content = await self.blocking_call(console_head, session=sid)
+        name = self.get_argument('name', None)
+        content = await self.blocking_call(console_head, session=sid,
+                                           name=name)
         return 200, {"content": content}
 
 # ---------------------------------------------------------------------------
@@ -415,6 +767,13 @@ class ConsoleLinesHandler(RemoteCallHandler):
             "required": True,
             "schema": {"type": "string"},
             "description": "session ID"
+        }, {
+            "name": "name",
+            "in": "query",
+            "required": False,
+            "schema": {"type": "string"},
+            "description": "name of the console (default console if "
+                           "omitted)"
         }], "responses": {
             "200": {
                 "description": "Number of lines returned"
@@ -426,11 +785,13 @@ class ConsoleLinesHandler(RemoteCallHandler):
 
     async def _handle_remote_request(self):
         @remote_call
-        def console_lines(mtda, session):
-            return mtda.console_lines(session=session)
+        def console_lines(mtda, session, name):
+            return mtda.console_lines(session=session, name=name)
 
         sid = self.get_argument('session')
-        count = await self.blocking_call(console_lines, session=sid)
+        name = self.get_argument('name', None)
+        count = await self.blocking_call(console_lines, session=sid,
+                                         name=name)
         return 200, {"count": count}
 
 # ---------------------------------------------------------------------------
@@ -440,8 +801,7 @@ class ConsoleLinesHandler(RemoteCallHandler):
 
 class ConsoleSendHandler(RemoteCallHandler):
     spec = {"get": {
-        "summary": "Get the number of lines available in the console "
-                   "ring-buffer",
+        "summary": "Send text to the console",
         "parameters": [{
             "name": "session",
             "in": "query",
@@ -454,6 +814,13 @@ class ConsoleSendHandler(RemoteCallHandler):
             "required": True,
             "schema": {"type": "string"},
             "description": "text to send to the console"
+        }, {
+            "name": "name",
+            "in": "query",
+            "required": False,
+            "schema": {"type": "string"},
+            "description": "name of the console (default console if "
+                           "omitted)"
         }], "responses": {
             "204": {
                 "description": "Text sent to the console"
@@ -465,11 +832,13 @@ class ConsoleSendHandler(RemoteCallHandler):
 
     async def _handle_remote_request(self):
         @remote_call
-        def console_send(mtda, session):
-            return mtda.console_send(session=session)
+        def console_send(mtda, what, session, name):
+            return mtda.console_send(what, session=session, name=name)
 
         sid = self.get_argument('session')
-        await self.blocking_call(console_send, session=sid)
+        what = self.get_argument('what')
+        name = self.get_argument('name', None)
+        await self.blocking_call(console_send, what, session=sid, name=name)
         return 204, None
 
 # ---------------------------------------------------------------------------
@@ -486,6 +855,13 @@ class ConsoleTailHandler(RemoteCallHandler):
             "required": True,
             "schema": {"type": "string"},
             "description": "session ID"
+        }, {
+            "name": "name",
+            "in": "query",
+            "required": False,
+            "schema": {"type": "string"},
+            "description": "name of the console (default console if "
+                           "omitted)"
         }], "responses": {
             "200": {
                 "description": "Last line of the console ring buffer returned"
@@ -497,11 +873,13 @@ class ConsoleTailHandler(RemoteCallHandler):
 
     async def _handle_remote_request(self):
         @remote_call
-        def console_tail(mtda, session):
-            return mtda.console_tail(session=session)
+        def console_tail(mtda, session, name):
+            return mtda.console_tail(session=session, name=name)
 
         sid = self.get_argument('session')
-        content = await self.blocking_call(console_tail, session=sid)
+        name = self.get_argument('name', None)
+        content = await self.blocking_call(console_tail, session=sid,
+                                           name=name)
         return 200, {"content": content}
 
 # ---------------------------------------------------------------------------
@@ -560,17 +938,33 @@ class KeyboardInputHandler(RemoteCallHandler):
             },
             "400": {
                 "description": "Invalid input parameter"
+            },
+            "409": {
+                "description": "Target is locked by another session"
             }
         }}}
 
     async def _handle_remote_request(self):
         @remote_call
+        def check_lock(mtda, session):
+            owner = mtda.target_owner()
+            if owner is not None:
+                sid = (session or '').split('#')[0]
+                if sid != owner:
+                    return owner
+            return None
+
+        @remote_call
         def keyboard_press(mtda, key, ctrl, shift, alt, meta, session):
             mtda.keyboard_press(key, ctrl=ctrl, shift=shift, alt=alt,
                                 meta=meta, session=session)
 
-        input_key = self.get_argument("input", "")
         sid = self.get_argument('session', None)
+        lock_owner = await self.blocking_call(check_lock, session=sid)
+        if lock_owner:
+            return 409, {"error": f"Target is locked by {lock_owner}"}
+
+        input_key = self.get_argument("input", "")
 
         key_map = {
             "esc": "<esc>",
@@ -715,6 +1109,9 @@ class StorageBmapHandler(RemoteCallHandler):
                             },
                             "session": {
                                 "type": "string"
+                            },
+                            "name": {
+                                "type": "string"
                             }
                         },
                         "required": ["filename", "session"]
@@ -733,17 +1130,18 @@ class StorageBmapHandler(RemoteCallHandler):
 
     async def _handle_remote_request(self):
         @remote_call
-        def storage_bmap_dict(mtda, bmap, session):
-            mtda.storage_bmap_dict(bmap, session=session)
+        def storage_bmap_dict(mtda, bmap, session, name=None):
+            mtda.storage_bmap_dict(bmap, session=session, name=name)
 
         sid = self.get_argument('session')
+        name = self.get_argument('name', None)
         file_info = self.request.files.get('filename')[0]
         file_content = file_info['body'].decode('utf-8')
         filename = file_info['filename']
 
         bmap_xml = SafeXml.fromstring(file_content)
         bmap = BmapUtils.parseBmap(bmap_xml, filename)
-        await self.blocking_call(storage_bmap_dict, bmap, session=sid)
+        await self.blocking_call(storage_bmap_dict, bmap, session=sid, name=name)
         return 204, None
 
 # ---------------------------------------------------------------------------
@@ -775,6 +1173,12 @@ class StorageOpenHandler(RemoteCallHandler):
                 "default": 0
             },
             "description": "size of the file in bytes"
+        }, {
+            "name": "name",
+            "in": "query",
+            "required": False,
+            "schema": {"type": "string"},
+            "description": "storage name (default: default storage)"
         }], "responses": {
             "204": {
                 "description": "Storage opened"
@@ -786,15 +1190,16 @@ class StorageOpenHandler(RemoteCallHandler):
 
     async def _handle_remote_request(self):
         @remote_call
-        def storage_compression(mtda, compr):
-            return mtda.storage_compression(compr)
+        def storage_compression(mtda, compr, name=None):
+            return mtda.storage_compression(compr, name=name)
 
         @remote_call
-        def storage_open(mtda, size, session):
-            return mtda.storage_open(size, session=session)
+        def storage_open(mtda, size, session, name=None):
+            return mtda.storage_open(size, session=session, name=name)
 
         compr = CONSTS.IMAGE.RAW.value
         file = self.get_argument('file')
+        name = self.get_argument('name', None)
         try:
             size = int(self.get_argument('size', 0))
         except ValueError:
@@ -802,11 +1207,11 @@ class StorageOpenHandler(RemoteCallHandler):
         if file:
             logger.debug(f'file to be uploaded: {file}')
             compr = Compression.from_extension(file)
-            await self.blocking_call(storage_compression, compr)
+            await self.blocking_call(storage_compression, compr, name=name)
 
         sid = self.get_argument('session')
         zmq_socket = await self.blocking_call(
-            storage_open, size, session=sid
+            storage_open, size, session=sid, name=name
         )
         self.application.settings['sockets'][sid] = zmq_socket
         return 204, None
@@ -825,6 +1230,12 @@ class StorageCloseHandler(RemoteCallHandler):
             "required": True,
             "schema": {"type": "string"},
             "description": "session ID"
+        }, {
+            "name": "name",
+            "in": "query",
+            "required": False,
+            "schema": {"type": "string"},
+            "description": "storage name (default: default storage)"
         }], "responses": {
             "204": {
                 "description": "Shared storage closed"
@@ -836,11 +1247,12 @@ class StorageCloseHandler(RemoteCallHandler):
 
     async def _handle_remote_request(self):
         @remote_call
-        def storage_close(mtda, session):
-            mtda.storage_close(session=session)
+        def storage_close(mtda, session, name=None):
+            mtda.storage_close(session=session, name=name)
 
         sid = self.get_argument('session')
-        await self.blocking_call(storage_close, session=sid)
+        name = self.get_argument('name', None)
+        await self.blocking_call(storage_close, session=sid, name=name)
         if sid in self.application.settings['sockets']:
             del self.application.settings['sockets'][sid]
         return 204, None
@@ -859,6 +1271,12 @@ class StorageCommitHandler(RemoteCallHandler):
             "required": True,
             "schema": {"type": "string"},
             "description": "session ID"
+        }, {
+            "name": "name",
+            "in": "query",
+            "required": False,
+            "schema": {"type": "string"},
+            "description": "storage name (default: default storage)"
         }], "responses": {
             "204": {
                 "description": "Changes to the shared storage committed to disk"
@@ -874,11 +1292,12 @@ class StorageCommitHandler(RemoteCallHandler):
 
     async def _handle_remote_request(self):
         @remote_call
-        def storage_commit(mtda, session):
-            mtda.storage_commit(session=session)
+        def storage_commit(mtda, session, name=None):
+            mtda.storage_commit(session=session, name=name)
 
         sid = self.get_argument('session')
-        await self.blocking_call(storage_commit, session=sid)
+        name = self.get_argument('name', None)
+        await self.blocking_call(storage_commit, session=sid, name=name)
         return 204, None
 
 # ---------------------------------------------------------------------------
@@ -895,6 +1314,12 @@ class StorageRollbackHandler(RemoteCallHandler):
             "required": True,
             "schema": {"type": "string"},
             "description": "session ID"
+        }, {
+            "name": "name",
+            "in": "query",
+            "required": False,
+            "schema": {"type": "string"},
+            "description": "storage name (default: default storage)"
         }], "responses": {
             "204": {
                 "description": "Changes to the shared storage were rolled "
@@ -911,11 +1336,12 @@ class StorageRollbackHandler(RemoteCallHandler):
 
     async def _handle_remote_request(self):
         @remote_call
-        def storage_rollback(mtda, session):
-            mtda.storage_rollback(session=session)
+        def storage_rollback(mtda, session, name=None):
+            mtda.storage_rollback(session=session, name=name)
 
         sid = self.get_argument('session')
-        await self.blocking_call(storage_rollback, session=sid)
+        name = self.get_argument('name', None)
+        await self.blocking_call(storage_rollback, session=sid, name=name)
         return 204, None
 
 # ---------------------------------------------------------------------------
@@ -932,6 +1358,12 @@ class StorageToggleHandler(RemoteCallHandler):
             "required": True,
             "schema": {"type": "string"},
             "description": "session ID"
+        }, {
+            "name": "name",
+            "in": "query",
+            "required": False,
+            "schema": {"type": "string"},
+            "description": "storage name (default: default storage)"
         }], "responses": {
             "200": {
                 "description": "Storage toggled"
@@ -943,11 +1375,12 @@ class StorageToggleHandler(RemoteCallHandler):
 
     async def _handle_remote_request(self):
         @remote_call
-        def storage_toggle(mtda, session):
-            return mtda.storage_toggle(session=session)
+        def storage_toggle(mtda, session, name=None):
+            return mtda.storage_toggle(session=session, name=name)
 
         sid = self.get_argument('session')
-        status = await self.blocking_call(storage_toggle, session=sid)
+        name = self.get_argument('name', None)
+        status = await self.blocking_call(storage_toggle, session=sid, name=name)
         return 200, {"status": status}
 
 # ---------------------------------------------------------------------------
@@ -964,6 +1397,12 @@ class StorageToHostHandler(RemoteCallHandler):
             "required": True,
             "schema": {"type": "string"},
             "description": "session ID"
+        }, {
+            "name": "name",
+            "in": "query",
+            "required": False,
+            "schema": {"type": "string"},
+            "description": "storage name (default: default storage)"
         }], "responses": {
             "204": {
                 "description": "Shared storage on HOST"
@@ -979,11 +1418,12 @@ class StorageToHostHandler(RemoteCallHandler):
 
     async def _handle_remote_request(self):
         @remote_call
-        def storage_to_host(mtda, session):
-            mtda.storage_to_host(session=session)
+        def storage_to_host(mtda, session, name=None):
+            mtda.storage_to_host(session=session, name=name)
 
         sid = self.get_argument('session')
-        await self.blocking_call(storage_to_host, session=sid)
+        name = self.get_argument('name', None)
+        await self.blocking_call(storage_to_host, session=sid, name=name)
         return 204, None
 
 # ---------------------------------------------------------------------------
@@ -1000,6 +1440,12 @@ class StorageToTargetHandler(RemoteCallHandler):
             "required": True,
             "schema": {"type": "string"},
             "description": "session ID"
+        }, {
+            "name": "name",
+            "in": "query",
+            "required": False,
+            "schema": {"type": "string"},
+            "description": "storage name (default: default storage)"
         }], "responses": {
             "204": {
                 "description": "Shared storage on HOST"
@@ -1015,11 +1461,12 @@ class StorageToTargetHandler(RemoteCallHandler):
 
     async def _handle_remote_request(self):
         @remote_call
-        def storage_to_target(mtda, session):
-            mtda.storage_to_target(session=session)
+        def storage_to_target(mtda, session, name=None):
+            mtda.storage_to_target(session=session, name=name)
 
         sid = self.get_argument('session')
-        await self.blocking_call(storage_to_target, session=sid)
+        name = self.get_argument('name', None)
+        await self.blocking_call(storage_to_target, session=sid, name=name)
         return 204, None
 
 # ---------------------------------------------------------------------------
@@ -1150,24 +1597,128 @@ class TargetUptimeHandler(RemoteCallHandler):
         uptime = await self.blocking_call(target_uptime, session=sid)
         return 200, {"uptime": uptime}
 
+# ---------------------------------------------------------------------------
+# /target-lock
+# ---------------------------------------------------------------------------
+
+
+class TargetLockHandler(RemoteCallHandler):
+    spec = {"get": {
+        "summary": "Lock the target device for this session",
+        "parameters": [{
+            "name": "session",
+            "in": "query",
+            "required": True,
+            "schema": {"type": "string"},
+            "description": "session ID"
+        }, {
+            "name": "duration",
+            "in": "query",
+            "required": False,
+            "schema": {"type": "integer"},
+            "description": "duration in minutes (1..240, 0=default 30)"
+        }, {
+            "name": "reason",
+            "in": "query",
+            "required": False,
+            "schema": {"type": "string"},
+            "description": "lock reason (optional)"
+        }], "responses": {
+            "200": {
+                "description": "Target locked"
+            },
+            "403": {
+                "description": "Permission denied"
+            },
+            "409": {
+                "description": "Target already locked"
+            }
+        }}}
+
+    async def _handle_remote_request(self):
+        @remote_call
+        def target_lock(mtda, session, duration, reason=None):
+            try:
+                return mtda.target_lock(duration=duration, session=session, reason=reason)
+            except TypeError:
+                return mtda.target_lock(duration=duration, session=session)
+
+        sid = self.get_argument('session')
+        try:
+            duration = int(self.get_argument('duration', 30))
+        except (ValueError, TypeError):
+            duration = 30
+        if duration == 0:
+            duration = 30
+        reason = self.get_argument('reason', None)
+        if reason:
+            reason = reason.strip() or None
+        locked = await self.blocking_call(target_lock, session=sid, duration=duration, reason=reason)
+        if not locked:
+            return 409, {"error": "Target already locked"}
+        return 200, {"locked": True}
+
+# ---------------------------------------------------------------------------
+# /target-unlock
+# ---------------------------------------------------------------------------
+
+
+class TargetUnlockHandler(RemoteCallHandler):
+    spec = {"get": {
+        "summary": "Unlock the target device",
+        "parameters": [{
+            "name": "session",
+            "in": "query",
+            "required": True,
+            "schema": {"type": "string"},
+            "description": "session ID"
+        }], "responses": {
+            "200": {
+                "description": "Target unlocked"
+            },
+            "403": {
+                "description": "Permission denied"
+            },
+            "409": {
+                "description": "Target could not be unlocked"
+            }
+        }}}
+
+    async def _handle_remote_request(self):
+        @remote_call
+        def target_unlock(mtda, session):
+            return mtda.target_unlock(session=session)
+
+        sid = self.get_argument('session')
+        unlocked = await self.blocking_call(target_unlock, session=sid)
+        if not unlocked:
+            @remote_call
+            def target_owner(mtda, session):
+                return mtda.target_owner()
+            owner = await self.blocking_call(target_owner, session=sid)
+            if owner is None:
+                return 200, {"unlocked": True}
+            return 409, {"error": f"Target is locked by {owner}"}
+        return 200, {"unlocked": True}
+
 
 class WebConsole(RemoteConsole):
     """Async variant of RemoteConsole for use inside the Tornado/asyncio
-    event loop.  Uses grpc.aio so the stream can be awaited directly."""
+    event loop.  Uses grpc.aio so the stream can be awaited directly.
+
+    A single subscription receives the output of all consoles (whatever
+    their names) and the events; the output is routed to the browsers by
+    the name of the console it came from."""
 
     async def reader(self):
         target = f"{self.host}:{self.port}"
         while not self.exiting:
             try:
-                if self._agent is not None:
-                    channel_cm = mtda.tls.build_aio_channel(
-                        target, self._agent)
-                else:
-                    channel_cm = grpc.aio.insecure_channel(target)
+                channel_cm = mtda.tls.build_aio_channel(target, self._agent)
                 async with channel_cm as channel:
                     stub = mtda_pb2_grpc.MtdaServiceStub(channel)
-                    stream = stub.Subscribe(mtda_pb2.Empty())
-                    topics = self._topics()
+                    stream = stub.Subscribe(mtda_pb2.SubscribeRequest(),
+                                            metadata=self._metadata())
                     async for msg in stream:
                         if self.exiting:
                             return
@@ -1175,18 +1726,14 @@ class WebConsole(RemoteConsole):
                         topic = msg.topic
                         if isinstance(topic, str):
                             topic = topic.encode("utf-8")
-                        if topic in topics:
-                            self.dispatch(topic, msg.data)
+                        self.dispatch(topic, msg.data)
             except grpc.aio.AioRpcError:
                 if self.exiting:
                     return
                 await asyncio.sleep(1)
 
-
-class WebMonitor(WebConsole):
-    """Like WebConsole but subscribes to the MON (monitor) topic."""
-
-    TOPICS = {CONSTS.CHANNEL.MONITOR, CONSTS.CHANNEL.EVENTS}
+    def write_console(self, name, data):
+        self.screen.write_console(name, data)
 
 
 class WebOutput(ScreenOutput):
@@ -1195,8 +1742,8 @@ class WebOutput(ScreenOutput):
         super().__init__(mtda)
 
     def _send_to_clients(self, message):
-        for client in WebSocketHandler.clients:
-            client.write_message(message)
+        for client in list(WebSocketHandler.clients):
+            client.send(message)
 
     def on_event(self, event):
         info = event.split()
@@ -1215,9 +1762,9 @@ class WebOutput(ScreenOutput):
             if sid in self.application.settings['sockets']:
                 del self.application.settings['sockets'][sid]
 
-    def write(self, data):
+    def write_console(self, name, data):
         data = base64.b64encode(data).decode('utf-8')
-        message = {"console-output": {"output": data}}
+        message = {"console-output": {"name": name, "output": data}}
         loop = tornado.ioloop.IOLoop.current()
         loop.add_callback(self._send_to_clients, message)
 
@@ -1290,7 +1837,7 @@ class SwaggerUIHandler(tornado.web.RequestHandler):
 
 class Service:
     def __init__(self):
-        self.mtda = Client('localhost')
+        self.mtda = get_shared_client()
 
     def parse_args(self):
         parser = argparse.ArgumentParser(description='mtda.www settings')
@@ -1332,10 +1879,6 @@ class Service:
         def mtda_remote(mtda):
             return mtda.remote()
 
-        @remote_call
-        def mtda_start(mtda):
-            mtda.start()
-
         self.parse_args()
         self.executor = concurrent.futures.ThreadPoolExecutor(
                 max_workers=self._workers
@@ -1354,10 +1897,8 @@ class Service:
             (r"/pyodide/(.*)", PyodideHandler, {
                 "path": "/opt/pyodide"
             }),
-            (r"/whl/(.*)", PyodideHandler, {
-                "path": "/opt/whl"
-            }),
             (r"/mtda", WebSocketHandler),
+            (r"/video", VideoWebSocketHandler),
             (r"/console-clear", ConsoleClearHandler),
             (r"/console-dump", ConsoleDumpHandler),
             (r"/console-flush", ConsoleFlushHandler),
@@ -1378,40 +1919,47 @@ class Service:
             (r"/storage-to-target", StorageToTargetHandler),
             (r"/target-off", TargetOffHandler),
             (r"/target-on", TargetOnHandler),
+            (r"/target-lock", TargetLockHandler),
+            (r"/target-unlock", TargetUnlockHandler),
             (r"/target-status", TargetStatusHandler),
             (r"/target-uptime", TargetUptimeHandler),
         ], template_path=os.path.join(BASE_DIR, "templates"),
-           executor=self.executor, mtda=self.mtda, sockets={}, debug=False)
+           executor=self.executor, mtda=self.mtda, sockets={}, debug=False,
+           default_key=self.mtda._config.session_key or 'default',
+           # close connections the browser silently lost (e.g. it slept),
+           # it reconnects when it gets back
+           websocket_ping_interval=20, websocket_ping_timeout=60)
 
         # Pass the executor to the application settings for our handlers
         self.application.executor = self.executor
 
-        try:
-            await self.blocking_call(mtda_start)
-        except Exception as e:
-            logger.error(f"Failed to start MTDA client: {e}")
-            raise
+        output = WebOutput(self.application, self.mtda)
+        self.application.output = output
 
-        # Connect both the console and monitor to our custom output.
-        # Done after mtda_start so the gRPC server is already listening.
-        try:
-            ctrlport = await self.blocking_call(mtda_ctrlport)
-            remote = await self.blocking_call(mtda_remote)
-            output = WebOutput(self.application, self.mtda)
-            console = WebConsole(
-                remote, ctrlport, output, agent=self.mtda.agent)
-            asyncio.create_task(console.reader())
-            monitor = WebMonitor(
-                remote, ctrlport, output, agent=self.mtda.agent)
-            asyncio.create_task(monitor.reader())
-        except Exception as e:
-            logger.error(f"Failed to initialize MTDA console/monitor: {e}")
-            raise
+        async def session_keepalive_loop():
+            while True:
+                await asyncio.sleep(20)
+                for client in list(WebSocketHandler.clients):
+                    sid = getattr(client, 'session_id', None)
+                    if sid:
+                        @remote_call
+                        def ping(mtda, session):
+                            mtda.target_locked(session=session)
+
+                        try:
+                            await client.blocking_call(ping, session=sid)
+                        except Exception as e:
+                            logger.debug(f"Keepalive ping failed for session {sid}: {e}")
+
+        asyncio.create_task(session_keepalive_loop())
 
         self.application.listen(self._port, self._host)
         logger.info("www server listening on "
                     f"http://{self._host}:{self._port}")
-        await asyncio.Event().wait()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            close_shared_client()
 
 
 if __name__ == '__main__':

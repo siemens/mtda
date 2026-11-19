@@ -44,9 +44,155 @@ SPDX-License-Identifier: MIT
         -webkit-transition: all 0.3s;
         color: #222;
       }
-      .menu:hover, .menu:focus {
+      .menu:hover, .menu:focus, .menu.pinned, .menu.storage-open {
         transform: translate3d(-130px, 0, 0);
         animation-timing-function: 1s ease-in;
+      }
+      .storage-flyout {
+        display: none;
+        position: absolute;
+        right: 125px;
+        top: 50%;
+        transform: translateY(-50%);
+        background: #ffffff;
+        border-radius: 8px;
+        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
+        min-width: 270px;
+        max-width: 320px;
+        padding: 12px 14px;
+        z-index: 1000;
+        color: #222;
+        font-family: "Muli", sans-serif;
+        text-align: left;
+        cursor: default;
+      }
+      .storage-flyout.open {
+        display: block;
+      }
+      .storage-flyout-header {
+        font-size: 13px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+        color: #555;
+        padding-bottom: 8px;
+        margin-bottom: 8px;
+        border-bottom: 1px solid #e5e5e5;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+      .storage-flyout-badge {
+        font-size: 11px;
+        padding: 2px 7px;
+        background: #e9ecef;
+        border-radius: 10px;
+        color: #495057;
+        font-weight: 600;
+      }
+      .storage-flyout-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 8px 6px;
+        border-radius: 6px;
+        margin-bottom: 6px;
+        background: #f8f9fa;
+        border: 1px solid #e9ecef;
+        transition: background 0.15s, border-color 0.15s;
+      }
+      .storage-flyout-item:hover {
+        background: #f1f3f5;
+        border-color: #dee2e6;
+      }
+      .storage-flyout-info {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex: 1;
+        min-width: 0;
+      }
+      .storage-flyout-icon {
+        font-size: 24px;
+      }
+      .storage-flyout-name {
+        font-weight: 700;
+        font-size: 13px;
+        color: #212529;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .storage-flyout-tag {
+        font-size: 9px;
+        font-weight: 600;
+        text-transform: uppercase;
+        padding: 1px 4px;
+        border-radius: 3px;
+        background: #007bff;
+        color: #fff;
+      }
+      .storage-flyout-state {
+        font-size: 11px;
+        color: #6c757d;
+        margin-top: 2px;
+      }
+      .storage-flyout-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-left: 8px;
+      }
+      .storage-action-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 30px;
+        height: 30px;
+        border-radius: 4px;
+        border: 1px solid #ced4da;
+        background: #fff;
+        cursor: pointer;
+        color: #495057;
+        padding: 0;
+        transition: all 0.15s;
+      }
+      .storage-action-btn:hover:not(:disabled) {
+        background: #e9ecef;
+        color: #212529;
+        border-color: #adb5bd;
+      }
+      .storage-action-btn:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      .storage-action-btn i {
+        font-size: 18px;
+      }
+      @keyframes rotating {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
+      }
+      .rotating {
+        animation: rotating 1s linear infinite;
+      }
+      .menu #sidebar-pin-icon {
+        opacity: 0.4;
+        transform: rotate(45deg);
+        transition: all 0.3s;
+      }
+      .menu.pinned #sidebar-pin-icon {
+        opacity: 1;
+        transform: none;
+      }
+      .mtda-dblmax .wb-max {
+        display: none;
+      }
+      /* the load chart follows the size of its window (responsive mode) */
+      #sysLoadCanvas {
+        display: block;
+        width: 100%;
+        height: 100%;
       }
       .menu .title {
         top: 50%;
@@ -82,10 +228,32 @@ SPDX-License-Identifier: MIT
       .menu .nav li a:hover {
         color: #aaa;
       }
+      /* scroll the terminals with the mouse wheel, without a scrollbar */
+      .winbox .xterm-viewport {
+        scrollbar-width: none;
+      }
+      .winbox .xterm-viewport::-webkit-scrollbar {
+        display: none;
+      }
+      /* the terminal is sized in whole rows and columns: keep the space
+         left at its bottom and right black too */
+      .mtda-terminal {
+        height: 100%;
+        background-color: #000;
+      }
       .wb-terminal-icon {
         width: 35px;
         height: 100%;
         cursor: pointer;
+        transition: background-color 0.3s;
+      }
+      .wb-terminal-icon.wb-sent {
+        background-color: rgba(255, 255, 255, 0.35);
+      }
+      /* the icons would cover the title of the minimized window, which
+         has to be clicked to restore it */
+      .winbox.min .wb-terminal-icon {
+        display: none;
       }
       .wb-terminal-1 {
         background-image: url('data:image/svg+xml,%3Csvg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"%3E%3Crect x="1" y="1" width="14" height="14" rx="1.5" fill="%232D3436"/%3E%3Crect x="1" y="1" width="14" height="3" fill="%234A4A4A"/%3E%3Ccircle cx="2.5" cy="2.5" r="0.7" fill="%23FF5F57"/%3E%3Ccircle cx="4.5" cy="2.5" r="0.7" fill="%23FEBC2E"/%3E%3Ccircle cx="6.5" cy="2.5" r="0.7" fill="%2328C840"/%3E%3Ctext x="11" y="13" font-size="8" fill="white" text-anchor="middle" font-family="monospace"%3E1%3C/text%3E%3C/svg%3E');
@@ -132,18 +300,91 @@ SPDX-License-Identifier: MIT
         background-position: center;
         background-repeat: no-repeat;
       }
+      .input-lock-toast {
+        position: fixed;
+        top: 20px;
+        left: 50%;
+        transform: translateX(-50%) translateY(-10px);
+        background: #2D3436;
+        color: #ffffff;
+        padding: 10px 18px;
+        border-radius: 8px;
+        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        z-index: 10000;
+        font-size: 13px;
+        font-weight: 500;
+        border-left: 4px solid #FF5F57;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.25s ease, transform 0.25s ease;
+        user-select: none;
+        cursor: pointer;
+      }
+      .input-lock-toast.show {
+        opacity: 1;
+        pointer-events: auto;
+        transform: translateX(-50%) translateY(0);
+      }
+      .input-lock-toast i {
+        color: #FF5F57;
+        font-size: 20px;
+      }
+      @keyframes lock-pulse {
+        0% { transform: scale(1); }
+        50% { transform: scale(1.3); }
+        100% { transform: scale(1); }
+      }
+      .lock-pulse {
+        animation: lock-pulse 0.4s ease-in-out;
+      }
     </style>
   </head>
   <body>
+    <div id="input-lock-toast" class="input-lock-toast">
+      <i class="material-icons">lock</i>
+      <span id="input-lock-message"></span>
+    </div>
     <div class="menu">
       <div class="title" id="mtda_title">MTDA</div>
         <ul class="nav">
-          <li><a href="#" id=power-toggle><i id=power-status-icon class="large material-icons">power</i></a></li>
-          <li><a href="#" id=storage-toggle><i id=storage-status-icon class="large material-icons">no_sim</i></a></li>
-          <li><a href="#" id=storage-write><i id=storage-write-icon class="large material-icons">upload_file</i></a></li>
-          <li><a href="#" id=keyboard-show><i class="large material-icons">keyboard</i></a></li>
-          <li><a href="#" id=python-open><i class="large material-icons">code</i></a></li>
-          <li><a href="#" id=swagger-open><i class="large material-icons">functions</i></a></li>
+          <li><a href="#" id=sidebar-pin title="Pin sidebar"><i id=sidebar-pin-icon class="large material-icons">push_pin</i></a></li>
+          <li><a href="#" id=power-toggle title="Power control"><i id=power-status-icon class="large material-icons">power</i></a></li>
+          <li id="lock-menu-item" style="position: relative;">
+            <a href="#" id=target-lock title="Target lock"><i id=lock-status-icon class="large material-icons">lock_open</i></a>
+            <div id="lock-flyout" class="storage-flyout" style="display: none; padding: 12px; width: 220px; text-align: left; background: #fff; color: #333; border: 1px solid #ccc; box-shadow: 0 4px 8px rgba(0,0,0,0.15); border-radius: 4px; z-index: 1000;">
+              <div style="font-weight: 600; margin-bottom: 6px; font-size: 13px;">Target Lock</div>
+              <div id="lock-flyout-status" style="margin-bottom: 8px; font-size: 12px; color: #666;">Unlocked</div>
+              <div>
+                <label style="font-size: 11px; display: block; margin-bottom: 2px;">Session Key:</label>
+                <input type="text" id="lock-key-input" placeholder="Default key" style="width: 100%; box-sizing: border-box; margin-bottom: 6px; font-size: 12px; padding: 4px; border: 1px solid #ccc; border-radius: 3px;" />
+                <label style="font-size: 11px; display: block; margin-bottom: 2px;">Duration (min, 1-240):</label>
+                <input type="number" id="lock-duration-input" value="30" min="1" max="240" style="width: 100%; box-sizing: border-box; margin-bottom: 6px; font-size: 12px; padding: 4px; border: 1px solid #ccc; border-radius: 3px;" />
+                <label style="font-size: 11px; display: block; margin-bottom: 2px;">Reason (optional):</label>
+                <input type="text" id="lock-reason-input" placeholder="e.g. firmware flash" style="width: 100%; box-sizing: border-box; margin-bottom: 10px; font-size: 12px; padding: 4px; border: 1px solid #ccc; border-radius: 3px;" />
+                <div style="display: flex; gap: 6px;">
+                  <button type="button" id="lock-action-btn" style="flex: 1; padding: 5px; font-size: 12px; cursor: pointer; background: #007AFF; color: #fff; border: none; border-radius: 3px;">Lock</button>
+                  <button type="button" id="unlock-action-btn" style="flex: 1; padding: 5px; font-size: 12px; cursor: pointer; background: #eee; color: #333; border: 1px solid #ccc; border-radius: 3px;">Unlock</button>
+                </div>
+              </div>
+            </div>
+          </li>
+          <li id="storage-menu-item" style="position: relative;">
+            <a href="#" id="storage-toggle" title="Storage: switch host/target"><i id="storage-status-icon" class="large material-icons">no_sim</i></a>
+            <div id="storage-flyout" class="storage-flyout">
+              <div class="storage-flyout-header">
+                <span>Storages</span>
+                <span id="storage-flyout-count" class="storage-flyout-badge">0</span>
+              </div>
+              <div id="storage-flyout-list" class="storage-flyout-list"></div>
+            </div>
+          </li>
+          <li><a href="#" id=keyboard-show title="Show virtual keyboard"><i class="large material-icons">keyboard</i></a></li>
+          <li><a href="#" id=python-open title="Open Python terminal"><i class="large material-icons">code</i></a></li>
+          <li><a href="#" id=swagger-open title="Open API documentation"><i class="large material-icons">functions</i></a></li>
+          <li><a href="#" id=sysload-toggle title="Show system load"><i class="large material-icons">show_chart</i></a></li>
           <li id="mtda_status">Connecting...</li>
           <li id="vnc_status">Loading Video</li>
           <li id="mtda_version">&nbsp;</li>
@@ -169,15 +410,11 @@ SPDX-License-Identifier: MIT
           this.winbox = new WinBox({
             title: "Python Terminal",
             class: ["no-full", "modern"],
-            html: `<div id=${uniqueId} style='height: 100%;'></div>`,
+            html: `<div id=${uniqueId} class=mtda-terminal></div>`,
             width: "600px",
-            height: "400px",
-            onresize: () => {
-              if (this.fitAddon) {
-                this.fitAddon.fit();
-              }
-            }
+            height: "400px"
           });
+          trackWindow(this.winbox);
 
           this.initTerminal(uniqueId);
           this.initPyodide();
@@ -201,7 +438,7 @@ SPDX-License-Identifier: MIT
           this.terminal.loadAddon(this.fitAddon);
 
           this.terminal.open(document.getElementById(id));
-          this.fitAddon.fit();
+          fitTerminal(this.fitAddon, document.getElementById(id));
 
           this.terminal.onKey(({ key, domEvent }) => {
             const printable = !domEvent.altKey && !domEvent.ctrlKey && !domEvent.metaKey;
@@ -234,16 +471,8 @@ SPDX-License-Identifier: MIT
             this.pyodide.setStdout({ raw: (c) => this.putc(c) });
             this.pyodide.setStderr({ raw: (c) => this.putc(c) });
 
-            // Load extra Python packages/wheels
-            const packages = [
-              `${window.MTDA_BASE}whl/pluggy-1.6.0-py3-none-any.whl`,
-              `${window.MTDA_BASE}whl/pygments-2.19.2-py3-none-any.whl`,
-              `${window.MTDA_BASE}whl/iniconfig-2.1.0-py3-none-any.whl`,
-              `${window.MTDA_BASE}whl/pytest-8.4.1-py3-none-any.whl`
-            ];
-            for (const pkgPath of packages) {
-              await this.pyodide.loadPackage(pkgPath, { checkIntegrity: false });
-            }
+            // pytest (with its dependencies) and pygments ship with pyodide
+            await this.pyodide.loadPackage(['pytest', 'pygments']);
 
             await this.setupPython();
             await this.setupPytest();
@@ -430,61 +659,176 @@ SPDX-License-Identifier: MIT
           this.winbox.addControl({
             index: 0,
             class: 'wb-upload',
-            title: 'Upload ZIP to /user',
             click: () => fileInput.click()
           });
+          windowControl(this.winbox, 'wb-upload').title = 'Upload ZIP to /user';
         }
       }
     </script>
     <script type=text/javascript>
-        consoleWindow = new WinBox("Console", {
-            html: "<div id=console></div>",
-            class: ["no-close", "no-full", "no-max", "modern"],
-            width: "640px",
-            height: "480px",
-            hidden: true
-        });
-        videoWindow = new WinBox("Video", {
+        // Keep windows clear of the visible part of the sidebar
+        var trackedWindows = [];
+
+        function sidebarReserved() {
+          const menu = document.querySelector('.menu');
+          if (menu.classList.contains('pinned')) {
+            return menu.offsetWidth;
+          }
+          // unpinned, the sidebar is shifted off-screen by a negative right offset
+          return Math.max(0, menu.offsetWidth + parseFloat(getComputedStyle(menu).right));
+        }
+
+        function fitWindow(wb, reserved) {
+          wb.right = reserved;
+          if (wb.min) {
+            return;
+          }
+          if (wb.max) {
+            wb.maximize(false);
+            wb.maximize();
+            return;
+          }
+          const avail = document.documentElement.clientWidth - reserved;
+          if (wb.width > avail) {
+            wb.resize(Math.max(avail, wb.mtdaMinWidth || 0), wb.height);
+          }
+          if (wb.x + wb.width > avail) {
+            wb.move(Math.max(0, avail - wb.width), wb.y);
+          }
+        }
+
+        function fitWindows() {
+          const reserved = sidebarReserved();
+          trackedWindows = trackedWindows.filter(wb => wb.body);
+          trackedWindows.forEach(wb => fitWindow(wb, reserved));
+        }
+
+        function trackWindow(wb, minWidth) {
+          wb.mtdaMinWidth = minWidth;
+          trackedWindows.push(wb);
+          fitWindow(wb, sidebarReserved());
+          return wb;
+        }
+
+        // WinBox's addControl() ignores the title: look up the control
+        // to set it
+        function windowControl(wb, cls) {
+          return document.getElementById(wb.id).querySelector(`.wb-control .${cls}`);
+        }
+
+        // Fit a terminal to its container whenever the container changes
+        // size: WinBox animates resizes and calls onresize at their start
+        function fitTerminal(fitAddon, container) {
+          new ResizeObserver(() => fitAddon.fit()).observe(container);
+        }
+
+        window.addEventListener('resize', fitWindows);
+
+        function setSidebarPinned(pinned) {
+          const menu = document.querySelector('.menu');
+          const pin = document.getElementById('sidebar-pin');
+          menu.classList.toggle('pinned', pinned);
+          pin.title = pinned ? 'Unpin sidebar' : 'Pin sidebar';
+          localStorage.setItem('mtda.sidebar.pinned', pinned ? '1' : '0');
+          fitWindows();
+        }
+
+        setSidebarPinned(localStorage.getItem('mtda.sidebar.pinned') === '1');
+
+        videoWindow = trackWindow(new WinBox("Video", {
             html: "<div id=video></div>",
-            class: ["no-close", "no-full", "no-max", "modern"],
+            class: ["no-close", "no-full", "mtda-dblmax", "modern"],
             minwidth: "1360px",
             minheight: "768px",
             hidden: true
-        });
+        }), 1360);
 	for (let i = 1; i <= 8; i++) {
           videoWindow.addControl({
             index: i,
             class: `wb-terminal-icon wb-terminal-${i}`,
             click: function(event, winbox) {
+              if (window.isInputBlocked && window.isInputBlocked()) {
+                window.showInputLockedNotice();
+                return;
+              }
+              const icon = this;
               $.getJSON('./keyboard-input', {
                 input: `<f${i}>`,
                 ctrl: true,
                 alt: true,
                 session: localStorage.getItem('session')
-            }, function(key) {
-              // do nothing
-            });}
+              }).done(function() {
+                icon.classList.add('wb-sent');
+                setTimeout(() => icon.classList.remove('wb-sent'), 300);
+              });
+            }
+          });
+          windowControl(videoWindow, `wb-terminal-${i}`).title =
+            `Switch target to tty${i} (Ctrl+Alt+F${i})`;
+        }
+        const videoCanvas = document.getElementById("video");
+        if (videoCanvas) {
+          videoCanvas.addEventListener("pointerdown", function() {
+            if (window.isInputBlocked && window.isInputBlocked()) {
+              window.showInputLockedNotice();
+            }
           });
         }
-        uploadWindow = new WinBox("Upload", {
-            html: "<div id=dropzone>Drag and drop your files here (e.g. image + bmap)</div><button id='upload' disabled></button>",
-            class: ["no-full", "no-max", "modern"],
+        uploadWindow = trackWindow(new WinBox("Upload", {
+            html: "<div id='upload-target-info' style='font-size: 13px; font-weight: bold; margin-bottom: 8px; color: #333;'>Target: <span id='upload-target-name' style='color: #007bff;'></span></div><div id=dropzone>Drag and drop your files here (e.g. image + bmap)</div><button id='upload' disabled></button>",
+            class: ["no-full", "no-max", "modal", "modern"],
             width: "600px",
-            height: "340px",
-            hidden: true
-        });
+            height: "400px",
+            hidden: true,
+            onclose: function() {
+              this.hide();
+              if (window.resetUploadDialog) {
+                window.resetUploadDialog();
+              }
+              return true;
+            }
+        }));
 
-        sysWindow = new WinBox("System", {
-            html: "<canvas id='sysLoadCanvas' width='220' height='100'></canvas>",
-            class: ["no-full", "no-max", "modern"],
+        sysWindow = trackWindow(new WinBox("System", {
+            html: "<canvas id='sysLoadCanvas'></canvas>",
+            class: ["no-full", "mtda-dblmax", "modern"],
             width: "250px",
             height: "150px",
-            hidden: true
-        });
+            minwidth: "250px",
+            minheight: "150px",
+            hidden: true,
+            onclose: function() {
+              this.hide();
+              return true;
+            }
+        }));
         var sysLoadChart;
         var sysLoadSeries = new TimeSeries();
 
-        xferWindow = new WinBox("Transferring", {
+        function toggleSysLoad() {
+          if (!sysWindow.hidden) {
+            sysWindow.hide();
+            return;
+          }
+          if (!sysLoadChart) {
+            sysLoadChart = new SmoothieChart({
+                responsive: true,
+                // keep the samples that do not fit into the chart for
+                // when it gets wider (system_event() drops old ones)
+                maxDataSetLength: Infinity,
+                millisPerPixel: 100,
+                maxValueScale: 1.2,
+                minValueScale: 1.2,
+                grid: { fillStyle: 'rgba(40, 40, 40, 0.2)', strokeStyle: 'rgba(90, 90, 90, 0.2)', verticalSections: 4 },
+            });
+            sysLoadChart.streamTo(document.getElementById("sysLoadCanvas"), 5000);
+            sysLoadChart.addTimeSeries(sysLoadSeries, { strokeStyle: 'rgb(0, 255, 0)', lineWidth: 2 });
+          }
+          sysWindow.show();
+          sysWindow.focus();
+        }
+
+        xferWindow = trackWindow(new WinBox("Transferring", {
             html: "<svg width='100' height='100' viewBox='0 0 100 100'>" +
                   "<circle cx='50' cy='50' r='40' stroke='#eee' stroke-width='8' fill='none'/>" +
                   "<circle id='xferProgress' cx='50' cy='50' r='40' stroke='#00aaff' stroke-width='8' fill='none'" +
@@ -496,7 +840,7 @@ SPDX-License-Identifier: MIT
             width: "360px",
             height: "150px",
             hidden: true
-        });
+        }));
         var xferChart;
         var xferSeries = new TimeSeries();
     </script>
@@ -511,7 +855,12 @@ SPDX-License-Identifier: MIT
       window.addEventListener("keydown", function(event) {
         // check if the video window is active or ignore keydown event
         if (!videoWindow || !videoWindow.focused) {
-          // do nothing
+          return;
+        }
+
+        if (window.isInputBlocked && window.isInputBlocked()) {
+          window.showInputLockedNotice();
+          return;
         }
 
         var key = keysight(event)
@@ -545,8 +894,19 @@ SPDX-License-Identifier: MIT
         });
       });
       $(function() {
+        $('a#sidebar-pin').bind('click', function() {
+          setSidebarPinned(!document.querySelector('.menu').classList.contains('pinned'));
+          return false;
+        });
+        $('a#sysload-toggle').bind('click', function() {
+          toggleSysLoad();
+          return false;
+        });
         $('a#power-toggle').bind('click', function() {
-          document.getElementById("power-status-icon").innerHTML = "downloading"
+          const icon = document.getElementById("power-status-icon");
+          icon.innerHTML = "downloading";
+          icon.style.color = "#FEBC2E";
+          icon.title = "Switching power...";
           $.getJSON('./power-toggle', {session: localStorage.getItem('session')}, function(data) {
             // do nothing
           });
@@ -554,24 +914,41 @@ SPDX-License-Identifier: MIT
         });
       });
       $(function() {
-        $('a#storage-toggle').bind('click', function() {
-          document.getElementById("storage-status-icon").innerHTML = "downloading"
-          $.getJSON('./storage-toggle', {session: localStorage.getItem('session')}, function(data) {
-            // do nothing
-          });
+        $('a#storage-toggle').bind('click', function(e) {
+          e.preventDefault();
+          e.stopPropagation();
+          const flyout = document.getElementById('storage-flyout');
+          const menu = document.querySelector('.menu');
+          if (flyout) {
+            const isOpen = flyout.classList.toggle('open');
+            if (menu) menu.classList.toggle('storage-open', isOpen);
+          }
           return false;
+        });
+
+        $(document).bind('click', function(e) {
+          const flyout = document.getElementById('storage-flyout');
+          const toggle = document.getElementById('storage-toggle');
+          const menu = document.querySelector('.menu');
+          if (flyout && flyout.classList.contains('open')) {
+            if (!flyout.contains(e.target) && !toggle.contains(e.target)) {
+              flyout.classList.remove('open');
+              if (menu) menu.classList.remove('storage-open');
+            }
+          }
         });
       });
       $(function() {
-        $('a#storage-write').bind('click', function() {
-          upload.innerHTML = 'Upload File'
-          uploadWindow.move('center', 'center');
-          uploadWindow.toggleClass('modal');
-          uploadWindow.show();
-          uploadWindow.focus();
-        });
         $('a#keyboard-show').bind('click', function() {
+          if (window.isInputBlocked && window.isInputBlocked()) {
+            window.showInputLockedNotice();
+            return false;
+          }
           Keyboard.open('', function(data) {
+            if (window.isInputBlocked && window.isInputBlocked()) {
+              window.showInputLockedNotice();
+              return;
+            }
             console.log("#### <VKEY> " + data);
             $.getJSON('./keyboard-input', {
               input: data,
@@ -601,7 +978,7 @@ SPDX-License-Identifier: MIT
           });
         });
         $('a#swagger-open').bind('click', function() {
-          new WinBox({
+          trackWindow(new WinBox({
             title: "MTDA API Documentation",
             url: window.MTDA_BASE + "api/swagger",
             width: '800px',
@@ -609,36 +986,277 @@ SPDX-License-Identifier: MIT
             x: "center",
             y: "center",
             class: "modern"
-          });
+          }));
         });
       });
     </script>
     <script src="./assets/xterm.js"></script>
     <script src="./assets/addon-fit.js"></script>
     <script type="module" crossorigin="anonymous">
-      const term = new Terminal({
-        cursorBlink: true,
-        macOptionIsMeta: true,
-        scrollback: true,
-      });
-      const termfit = new FitAddon.FitAddon();
-      term.loadAddon(termfit);
-      term.open(document.getElementById("console"));
-      termfit.fit();
-      term.onData((data) => {
-        socket.send(JSON.stringify({
-          "console-input": { input: data }
+      let targetLocked = false;
+      let targetLockedOwner = null;
+      let targetLockedByUs = false;
+
+      function isInputBlocked() {
+        return targetLocked && !targetLockedByUs;
+      }
+      window.isInputBlocked = isInputBlocked;
+
+      let inputNoticeTimer = null;
+
+      function hideInputLockedNotice() {
+        const toast = document.getElementById("input-lock-toast");
+        if (toast) {
+          toast.classList.remove("show");
+        }
+        if (inputNoticeTimer) {
+          clearTimeout(inputNoticeTimer);
+          inputNoticeTimer = null;
+        }
+      }
+
+      function showInputLockedNotice() {
+        const toast = document.getElementById("input-lock-toast");
+        const msg = document.getElementById("input-lock-message");
+        if (!toast || !msg) return;
+
+        const owner = targetLockedOwner ? " by " + targetLockedOwner : "";
+        msg.textContent = `Target is locked${owner}. Input does not work currently.`;
+
+        toast.classList.add("show");
+
+        if (inputNoticeTimer) {
+          clearTimeout(inputNoticeTimer);
+        }
+        inputNoticeTimer = setTimeout(hideInputLockedNotice, 3000);
+
+        const lockIcon = document.getElementById("lock-status-icon");
+        if (lockIcon) {
+          lockIcon.classList.remove("lock-pulse");
+          void lockIcon.offsetWidth;
+          lockIcon.classList.add("lock-pulse");
+        }
+      }
+      window.showInputLockedNotice = showInputLockedNotice;
+
+      const lockToast = document.getElementById("input-lock-toast");
+      if (lockToast) {
+        lockToast.addEventListener("click", hideInputLockedNotice);
+      }
+
+      // One window and terminal per console of the agent, by name
+      const consoles = {};
+
+      function create_console(name) {
+        if (consoles[name]) {
+          return consoles[name];
+        }
+        const id = `console-${name}`;
+        const count = Object.keys(consoles).length;
+        const wb = trackWindow(new WinBox(`Console: ${name}`, {
+            html: `<div id=${id} class=mtda-terminal></div>`,
+            class: ["no-close", "no-full", "mtda-dblmax", "modern"],
+            width: "640px",
+            height: "480px",
+            hidden: true
         }));
-      });
-      consoleWindow.onresize = function(w, h) {
-        termfit.fit()
+        if (count > 0) {
+          wb.move(wb.x + 30 * count, wb.y + 30 * count);
+        }
+        const term = new Terminal({
+          cursorBlink: true,
+          macOptionIsMeta: true,
+          scrollback: 10000,
+        });
+        const fit = new FitAddon.FitAddon();
+        term.loadAddon(fit);
+        term.open(document.getElementById(id));
+        fitTerminal(fit, document.getElementById(id));
+        term.onData((data) => {
+          if (isInputBlocked()) {
+            showInputLockedNotice();
+            return;
+          }
+          socket.send(JSON.stringify({
+            "console-input": { name: name, input: data }
+          }));
+        });
+        consoles[name] = { window: wb, term: term, fit: fit };
+        return consoles[name];
       }
 
       const status = document.getElementById("mtda_status");
       const version = document.getElementById("mtda_version");
       const video = document.getElementById("video");
-      const power_status = document.getElementById("power-status-icon")
-      const storage_status = document.getElementById("storage-status-icon")
+      const power_status = document.getElementById("power-status-icon");
+      const storage_status = document.getElementById("storage-status-icon");
+      let storages = {};
+      let storageDefault = null;
+      let currentUploadStorage = null;
+      window.storages = storages;
+
+      function resetUploadDialog() {
+        selectedFile = null;
+        selectedBmapFile = null;
+        maySend = false;
+        if (dropzone) {
+          dropzone.textContent = 'Drag and drop your files here (e.g. image + bmap)';
+          dropzone.classList.remove('hover');
+        }
+        if (upload) {
+          upload.disabled = true;
+          upload.innerHTML = currentUploadStorage ? 'Upload File to ' + currentUploadStorage : 'Upload File';
+        }
+      }
+      window.resetUploadDialog = resetUploadDialog;
+
+      function openUploadForStorage(name) {
+        currentUploadStorage = name || storageDefault || (Object.keys(storages)[0] || null);
+        resetUploadDialog();
+        const targetLabel = document.getElementById('upload-target-name');
+        if (targetLabel) {
+          targetLabel.textContent = currentUploadStorage || 'default';
+        }
+        if (upload) {
+          upload.innerHTML = currentUploadStorage ? 'Upload File to ' + currentUploadStorage : 'Upload File';
+        }
+        uploadWindow.move('center', 'center');
+        uploadWindow.show();
+        uploadWindow.focus();
+      }
+      window.openUploadForStorage = openUploadForStorage;
+
+      function storage_list(data) {
+        if (data.storages) {
+          data.storages.forEach(s => {
+            storages[s.name] = {
+              name: s.name,
+              driver: s.driver,
+              default: s.default,
+              status: s.status,
+              locked: s.status === 'LOCKED',
+              reason: ''
+            };
+            if (s.default) {
+              storageDefault = s.name;
+              window.storageDefault = storageDefault;
+            }
+          });
+          renderStorageList();
+        }
+      }
+
+      function renderStorageList() {
+        const container = document.getElementById('storage-flyout-list');
+        const countBadge = document.getElementById('storage-flyout-count');
+        const list = Object.values(storages);
+
+        if (countBadge) {
+          countBadge.textContent = list.length;
+        }
+
+        const def = storages[storageDefault] || (list.length > 0 ? list[0] : null);
+        if (def && storage_status) {
+          if (def.status === 'HOST') {
+            storage_status.innerHTML = "save";
+            storage_status.title = `Storage: ${def.name} on host (click for all storages)`;
+            storage_status.style.color = "#28C840";
+          } else if (def.status === 'TARGET') {
+            storage_status.innerHTML = "eject";
+            storage_status.title = `Storage: ${def.name} on target (click for all storages)`;
+            storage_status.style.color = "#00aaff";
+          } else if (def.locked) {
+            storage_status.innerHTML = "no_sim";
+            storage_status.title = `Storage: ${def.name} locked (${def.reason || 'leased'}) - click for all storages`;
+            storage_status.style.color = "#FF5F57";
+          } else {
+            storage_status.innerHTML = "no_sim";
+            storage_status.title = `Storage: ${def.name} (click for all storages)`;
+            storage_status.style.color = "";
+          }
+        }
+
+        if (!container) return;
+        container.innerHTML = '';
+        if (list.length === 0) {
+          container.innerHTML = '<div style="color: #888; font-size: 12px; padding: 6px 0;">No storage configured</div>';
+          return;
+        }
+
+        list.forEach(st => {
+          const item = document.createElement('div');
+          item.className = 'storage-flyout-item';
+          item.dataset.name = st.name;
+
+          let icon = 'no_sim';
+          let iconColor = '#888';
+          let stateLabel = st.status || 'UNKNOWN';
+          let toggleTitle = 'Toggle storage';
+          let canToggle = !st.locked;
+
+          if (st.status === 'HOST') {
+            icon = 'save';
+            iconColor = '#28C840';
+            toggleTitle = `Switch ${st.name} to target`;
+          } else if (st.status === 'TARGET') {
+            icon = 'eject';
+            iconColor = '#00aaff';
+            toggleTitle = `Switch ${st.name} to host`;
+          } else if (st.locked) {
+            icon = 'no_sim';
+            iconColor = '#FF5F57';
+            stateLabel = st.reason ? `LOCKED (${st.reason})` : 'LOCKED';
+            toggleTitle = 'Storage is locked';
+          }
+
+          const defaultBadge = st.default ? '<span class="storage-flyout-tag">default</span>' : '';
+
+          item.innerHTML = `
+            <div class="storage-flyout-info">
+              <i class="material-icons storage-flyout-icon" style="color: ${iconColor};">${icon}</i>
+              <div style="min-width: 0;">
+                <div class="storage-flyout-name">${st.name}${defaultBadge}</div>
+                <div class="storage-flyout-state">${stateLabel}</div>
+              </div>
+            </div>
+            <div class="storage-flyout-actions">
+              <button type="button" class="storage-action-btn storage-toggle-action" title="${toggleTitle}" ${canToggle ? '' : 'disabled'}>
+                <i class="material-icons">sync</i>
+              </button>
+              <button type="button" class="storage-action-btn storage-upload-action" title="Upload image to ${st.name}">
+                <i class="material-icons">upload_file</i>
+              </button>
+            </div>
+          `;
+
+          const toggleBtn = item.querySelector('.storage-toggle-action');
+          if (toggleBtn && canToggle) {
+            toggleBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              toggleBtn.disabled = true;
+              const iconEl = toggleBtn.querySelector('i');
+              if (iconEl) iconEl.classList.add('rotating');
+              $.getJSON('./storage-toggle', {
+                name: st.name,
+                session: localStorage.getItem('session')
+              }).always(() => {
+                toggleBtn.disabled = false;
+                if (iconEl) iconEl.classList.remove('rotating');
+              });
+            });
+          }
+
+          const uploadBtn = item.querySelector('.storage-upload-action');
+          if (uploadBtn) {
+            uploadBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              openUploadForStorage(st.name);
+            });
+          }
+
+          container.appendChild(item);
+        });
+      }
 
       const dropzone = document.getElementById('dropzone');
       const upload = document.getElementById('upload');
@@ -651,6 +1269,9 @@ SPDX-License-Identifier: MIT
         const formData = new FormData();
         formData.append('filename', selectedBmapFile);
         formData.append('session', localStorage.getItem('session'));
+        if (currentUploadStorage) {
+          formData.append('name', currentUploadStorage);
+        }
 
         await fetch('./storage-set-bmap', {
           method: 'POST',
@@ -659,17 +1280,21 @@ SPDX-License-Identifier: MIT
       }
 
       async function storage_open() {
-          await new Promise(done => $.getJSON('./storage-open', {
-                  file: selectedFile.name,
-                  size: selectedFile.size,
-                  session: localStorage.getItem('session')
-            }, function (data) { done(); }));
+          const params = {
+            file: selectedFile.name,
+            size: selectedFile.size,
+            session: localStorage.getItem('session')
+          };
+          if (currentUploadStorage) {
+            params.name = currentUploadStorage;
+          }
+          await new Promise(done => $.getJSON('./storage-open', params, function (data) { done(); }));
       }
 
       $(function() {
         $('#upload').bind('click', function() {
           if (selectedBmapFile) {
-            storage_set_bmap().then(storage_open());
+            storage_set_bmap().then(() => storage_open());
           } else {
             storage_open();
           }
@@ -677,14 +1302,19 @@ SPDX-License-Identifier: MIT
         });
       });
 
+      function console_list(data) {
+        data.consoles.forEach((name) => create_console(name));
+      }
+
       function console_output(data) {
-        if (data.output != null) {
-          if (consoleWindow.hidden) {
-            consoleWindow.show();
+        if (data.name && data.output != null) {
+          const con = create_console(data.name);
+          if (con.window.hidden) {
+            con.window.show();
           }
           const bytes = Uint8Array.from(
               atob(data.output), (character) => character.charCodeAt(0));
-          term.write(bytes);
+          con.term.write(bytes);
         }
       }
 
@@ -692,33 +1322,15 @@ SPDX-License-Identifier: MIT
         version.textContent = 'Version ' + data.version
       }
 
-      import { vnc_load } from './assets/vnc.js'
+      import { vnc_load, vnc_view_only } from './assets/vnc.js'
+
+      // VNC and MJPEG video are both served over RFB (see vnc.js)
       function video_info(info) {
         if (videoWindow.hidden) {
           videoWindow.show();
         }
-        if (info.format == 'VNC') {
+        if (info.format) {
           vnc_load()
-        }
-        else {
-          const selfpath = window.location.pathname
-          var url = info.url
-          // running behind a reverse proxy (assuming /device subpath)
-          if(selfpath.startsWith('/device')){
-            url = selfpath + url.match('(?:http|https)://.*?/(.*)')[1]
-          }
-          video.innerHTML = '<img width="100%" height="100%" src="' + url + '" />'
-          videoWindow.body.addEventListener('mousedown', function(event) {
-            const rect = event.target.getBoundingClientRect();
-            const x = (event.clientX - rect.left) / rect.width;
-            const y = (event.clientY - rect.top) / rect.height;
-            $.getJSON('./mouse-move', {
-              x: x, y: y, buttons: 1, session: localStorage.getItem('session')
-            }, function(key) {
-              // do nothing
-            });
-          });
-          document.getElementById('vnc_status').innerHTML = '<span style="color: green;"><b>Video</b></span>';
         }
       }
 
@@ -726,29 +1338,101 @@ SPDX-License-Identifier: MIT
       // origin root) so it keeps working when served through a reverse
       // proxy under a path prefix (e.g. mtda-tv's [gateway] support).
       const wsScheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
-      const socket = new WebSocket(`${wsScheme}://${window.location.host}${window.MTDA_BASE}mtda`);
+      const wsUrl = `${wsScheme}://${window.location.host}${window.MTDA_BASE}mtda`;
 
-      socket.addEventListener("open", () => {
+      // Reconnect when the connection is lost (e.g. the services got
+      // restarted): the server then sends the current state again
+      const RECONNECT_MAX = 10000;
+      let socket = null;
+      let connectedOnce = false;
+      let reconnectDelay = 1000;
+      let reconnectTimer = null;
+
+      function connect() {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+        if (connectedOnce) {
+          status.innerHTML = '<span style="color: #FEBC2E;"><b>Reconnecting...</b></span>';
+        }
+        socket = new WebSocket(wsUrl);
+        socket.addEventListener("open", socket_open);
+        socket.addEventListener("close", socket_close);
+        socket.addEventListener("message", socket_message);
+      }
+
+      function socket_open() {
+        reconnectDelay = 1000;
+        if (connectedOnce) {
+          // the server sends the whole output of the consoles again
+          Object.values(consoles).forEach((con) => con.term.reset());
+        }
+        connectedOnce = true;
         status.innerHTML = '<span style="color: green;"><b>Connected</b></span>';
-      });
+      }
 
-      socket.addEventListener("close", () => {
+      function socket_close(event) {
+        if (event.target !== socket) {
+          return;
+        }
+        maySend = false;
         status.innerHTML = '<span style="color: #ff8383;"><b>Disconnected</b></span>';
+        reconnectTimer = setTimeout(connect, reconnectDelay);
+        reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX);
+      }
+
+      // Reconnect right away when the page becomes usable again (instead
+      // of waiting for the pending retry)
+      function reconnect_now() {
+        if (reconnectTimer !== null) {
+          reconnectDelay = 1000;
+          connect();
+        }
+      }
+      window.addEventListener('online', reconnect_now);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          reconnect_now();
+        }
       });
 
-      socket.addEventListener("message", (event) => {
+      connect();
+
+      // Keep session alive while the browser tab is open
+      setInterval(() => {
+        if (socket && socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({"ping": true}));
+        }
+      }, 20000);
+
+      function socket_message(event) {
         try {
           const data = JSON.parse(event.data);
           for (const key in data) {
             const message = data[key];
             switch(key) {
-              case 'POWER': power_event(message); break;
-              case 'SESSION': ignore_message(message); break;
+              case 'BOOT': ignore_message(message); break;
+              case 'POWER': ignore_message(message); break;
+              case 'SESSION': session_event(message); break;
               case 'STORAGE': storage_event(message); break;
               case 'SYSTEM': system_event(message); break;
+              case 'TARGET': target_event(message); break;
+              case 'console-list': console_list(message); break;
               case 'console-output': console_output(message); break;
               case 'mtda-version': mtda_version(message); break;
               case 'session': session_set_id(message); break;
+              case 'storage-list': storage_list(message); break;
+              case 'target-lock': target_lock_event(message); break;
+              case 'target-lock-blocked':
+                showInputLockedNotice();
+                break;
+              case 'storage-default':
+                storageDefault = message.name;
+                window.storageDefault = storageDefault;
+                if (storages[storageDefault]) {
+                  storages[storageDefault].default = true;
+                }
+                renderStorageList();
+                break;
               case 'video-info': video_info(message); break;
               default:
                 console.error('unhandled message ' + key);
@@ -759,50 +1443,258 @@ SPDX-License-Identifier: MIT
           console.error("Failed to parse message:", event.data);
           console.error(error);
         }
-      });
+      }
 
       function ignore_message(data) {
       }
 
+      let defaultSessionKey = 'default';
+      let targetLockedReason = null;
+
+      function update_lock_ui(locked, owner, reason) {
+        targetLocked = !!locked;
+        targetLockedOwner = owner || null;
+        targetLockedReason = reason || null;
+        const sid = localStorage.getItem('session') || '';
+        const ourIdentity = sid.split('#')[0];
+        targetLockedByUs = targetLocked && (ourIdentity === targetLockedOwner);
+        vnc_view_only(targetLocked && !targetLockedByUs);
+        if (!isInputBlocked()) {
+          hideInputLockedNotice();
+        }
+
+        const lockFlyoutStatus = document.getElementById("lock-flyout-status");
+        if (lockFlyoutStatus) {
+          if (!targetLocked) {
+            lockFlyoutStatus.textContent = "Unlocked";
+            lockFlyoutStatus.style.color = "#666";
+          } else {
+            const reasonText = targetLockedReason ? (" (" + targetLockedReason + ")") : "";
+            if (targetLockedByUs) {
+              lockFlyoutStatus.textContent = "Locked by this session" + reasonText;
+              lockFlyoutStatus.style.color = "#007AFF";
+            } else {
+              lockFlyoutStatus.textContent = "Locked by " + targetLockedOwner + reasonText;
+              lockFlyoutStatus.style.color = "#FF5F57";
+            }
+          }
+        }
+
+        const lockIcon = document.getElementById("lock-status-icon");
+        if (!lockIcon) return;
+
+        if (!targetLocked) {
+          lockIcon.innerHTML = "lock_open";
+          lockIcon.style.color = "";
+          lockIcon.title = "Target is unlocked (click for lock options)";
+        } else {
+          const reasonText = targetLockedReason ? (" [" + targetLockedReason + "]") : "";
+          if (targetLockedByUs) {
+            lockIcon.innerHTML = "lock";
+            lockIcon.style.color = "#007AFF";
+            lockIcon.title = "Target is locked by this browser session" + reasonText + " (click for lock options)";
+          } else {
+            lockIcon.innerHTML = "lock";
+            lockIcon.style.color = "#FF5F57";
+            lockIcon.title = "Target is locked by " + targetLockedOwner + reasonText;
+          }
+        }
+      }
+
+      function session_event(data) {
+        const parts = (data.event || "").split(" ");
+        if (parts[0] === "LOCKED") {
+          const owner = parts[1] || "";
+          const reason = parts.slice(2).join(" ") || null;
+          update_lock_ui(true, owner, reason);
+        } else if (parts[0] === "UNLOCKED") {
+          update_lock_ui(false, null, null);
+        }
+      }
+
+      function target_lock_event(data) {
+        update_lock_ui(data.locked, data.owner, data.reason);
+      }
+
       function session_set_id(data) {
-        localStorage.setItem('session', data.id);
+        if (data.default_key) {
+          defaultSessionKey = data.default_key;
+        }
+        const keyInput = document.getElementById("lock-key-input");
+        if (keyInput) {
+          keyInput.placeholder = defaultSessionKey;
+          const savedKey = localStorage.getItem('session_key') || '';
+          keyInput.value = savedKey;
+        }
+        let sid = data.id;
+        const savedKey = localStorage.getItem('session_key');
+        if (savedKey) {
+          const base = sid.split('#')[0];
+          sid = base + '#' + savedKey;
+        }
+        localStorage.setItem('session', sid);
+        update_lock_ui(targetLocked, targetLockedOwner);
       }
 
       function session_get_id(data) {
         return localStorage.getItem('session');
       }
 
-      function power_event(data) {
-        switch(data.event) {
-          case 'ON': power_status.innerHTML = "power_off"; break;
-          case 'OFF': power_status.innerHTML = "power"; break;
-          default: power_status.innerHTML = "help"
+      function toggle_lock_flyout(show) {
+        const flyout = document.getElementById("lock-flyout");
+        if (!flyout) return;
+        if (show === undefined) {
+          show = flyout.style.display === "none";
+        }
+        flyout.style.display = show ? "block" : "none";
+      }
+
+      const targetLockLink = document.getElementById("target-lock");
+      if (targetLockLink) {
+        targetLockLink.addEventListener("click", function(e) {
+          e.preventDefault();
+          e.stopPropagation();
+          toggle_lock_flyout();
+        });
+      }
+
+      document.addEventListener("click", function(e) {
+        const lockItem = document.getElementById("lock-menu-item");
+        if (lockItem && !lockItem.contains(e.target)) {
+          toggle_lock_flyout(false);
+        }
+      });
+
+      const lockKeyInput = document.getElementById("lock-key-input");
+      if (lockKeyInput) {
+        lockKeyInput.addEventListener("change", function() {
+          const newKey = lockKeyInput.value.trim();
+          localStorage.setItem('session_key', newKey);
+          const sid = localStorage.getItem('session') || '';
+          const base = sid.split('#')[0] || ('web@' + window.location.hostname);
+          const finalKey = newKey || defaultSessionKey;
+          const newSid = base + '#' + finalKey;
+          localStorage.setItem('session', newSid);
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({"session-key": finalKey}));
+          }
+        });
+      }
+
+      const lockBtn = document.getElementById("lock-action-btn");
+      if (lockBtn) {
+        lockBtn.addEventListener("click", async function(e) {
+          e.preventDefault();
+          const sid = localStorage.getItem('session');
+          const durInput = document.getElementById("lock-duration-input");
+          const duration = (durInput && durInput.value) ? parseInt(durInput.value, 10) : 30;
+          const reasonInput = document.getElementById("lock-reason-input");
+          const reason = (reasonInput && reasonInput.value) ? reasonInput.value.trim() : "";
+          let url = './target-lock?session=' + encodeURIComponent(sid) + '&duration=' + encodeURIComponent(duration);
+          if (reason) {
+            url += '&reason=' + encodeURIComponent(reason);
+          }
+          try {
+            const resp = await fetch(url);
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok) {
+              alert(data.error || "Lock failed");
+            } else {
+              const ourIdentity = (sid || '').split('#')[0];
+              update_lock_ui(true, ourIdentity, reason || null);
+            }
+          } catch (err) {
+            alert("target-lock request failed: " + err);
+          }
+        });
+      }
+
+      const unlockBtn = document.getElementById("unlock-action-btn");
+      if (unlockBtn) {
+        unlockBtn.addEventListener("click", async function(e) {
+          e.preventDefault();
+          const sid = localStorage.getItem('session');
+          try {
+            const resp = await fetch('./target-unlock?session=' + encodeURIComponent(sid));
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok) {
+              alert(data.error || "Unlock failed");
+            } else {
+              update_lock_ui(false, null, null);
+            }
+          } catch (err) {
+            alert("target-unlock request failed: " + err);
+          }
+        });
+      }
+
+      function target_event(data) {
+        // TARGET <status>: power of the target (POWER <name> <status>
+        // events of the power outlets are not shown)
+        const status = data.event.split(" ")[0];
+        switch(status) {
+          case 'ON':
+            power_status.innerHTML = "power";
+            power_status.style.color = "#28C840";
+            power_status.title = "Target is ON (click to power off)";
+            break;
+          case 'OFF':
+            power_status.innerHTML = "power_off";
+            power_status.style.color = "#FF5F57";
+            power_status.title = "Target is OFF (click to power on)";
+            break;
+          default:
+            power_status.innerHTML = "help";
+            power_status.style.color = "";
+            power_status.title = "Power state: " + status;
         }
       }
 
       function storage_event(data) {
+        // STORAGE <name> <status> [args...]: HOST, TARGET, LOCKED <reason>
+        // and UNLOCKED <location> describe the state of the storage, the
+        // others actions on it (OPENED, WRITING, RELEASED...)
         data = data.event.split(" ");
-        event = data[0];
-        let args = data.splice(1);
-        data = args.join(" ");
+        let name = data[0];
+        let event = data[1];
+        let args = data.slice(2);
+        let rest = args.join(" ");
         if (event == 'UNLOCKED') {
-          event = data;
+          event = rest;
         }
+
+        if (!storages[name]) {
+          storages[name] = {
+            name: name,
+            driver: '',
+            default: (name === storageDefault),
+            status: event,
+            locked: false,
+            reason: ''
+          };
+        }
+
         switch(event) {
           case 'HOST':
-            storage_status.innerHTML = "save";
-            storage_status.title = "switch storage to target";
+            storages[name].status = 'HOST';
+            storages[name].locked = false;
+            storages[name].reason = '';
+            renderStorageList();
             break;
           case 'TARGET':
-            storage_status.innerHTML = "eject";
-            storage_status.title = "switch storage to host";
+            storages[name].status = 'TARGET';
+            storages[name].locked = false;
+            storages[name].reason = '';
+            renderStorageList();
             break;
           case 'LOCKED':
-            storage_status.innerHTML = "no_sim";
-            storage_status.title = data;
+            storages[name].status = 'LOCKED';
+            storages[name].locked = true;
+            storages[name].reason = rest;
+            renderStorageList();
             break;
           case 'OPENED':
-            if (localStorage.getItem('session') == data) {
+            if (localStorage.getItem('session') == rest) {
               if (selectedFile) {
                 maySend = true;
                 upload.innerHTML = 'Uploading...';
@@ -842,24 +1734,24 @@ SPDX-License-Identifier: MIT
           case 'INITIALIZED':
             maySend = false;
             $.getJSON('./storage-close', {
-              session: localStorage.getItem('session')
+              session: localStorage.getItem('session'),
+              name: currentUploadStorage || name
             }).done(function(data) {
               uploadWindow.hide();
             }).fail(function(jqXHR, textStatus, errorThrown) {
               console.error('Upload failed:', textStatus, errorThrown);
             });
-            xferChart.stop();
+            if (xferChart) {
+              xferChart.stop();
+            }
             xferWindow.hide();
             break;
-          case 'QLOW':
-            maySend = true;
-            break;
-          case 'QHIGH':
-            maySend = false;
+          case 'RELEASED':
             break;
           default:
-            storage_status.innerHTML = "unknown_document";
-            storage_status.title = "storage status unknown";
+            storages[name].status = event;
+            renderStorageList();
+            break;
         }
       }
 
@@ -903,19 +1795,8 @@ SPDX-License-Identifier: MIT
       function system_event(data) {
         data = data.event.split(" ");
         let loadavg = data[0];
-
-        if (sysWindow.hidden) {
-          sysWindow.show();
-          sysLoadChart = new SmoothieChart({
-              millisPerPixel: 100,
-              maxValueScale: 1.2,
-              minValueScale: 1.2,
-              grid: { fillStyle: 'rgba(40, 40, 40, 0.2)', strokeStyle: 'rgba(90, 90, 90, 0.2)', verticalSections: 4 },
-          });
-          sysLoadChart.streamTo(document.getElementById("sysLoadCanvas"), 5000);
-          sysLoadChart.addTimeSeries(sysLoadSeries, { strokeStyle: 'rgb(0, 255, 0)', lineWidth: 2 });
-        }
         sysLoadSeries.append(Date.now(), loadavg);
+        sysLoadSeries.dropOldData(Date.now() - 600000, 2);
       }
 
       function delay(ms) {
@@ -923,11 +1804,18 @@ SPDX-License-Identifier: MIT
       }
 
       async function uploadSelectedFile(selectedFile) {
+        // the data goes to the session of this connection: give up if
+        // the connection gets lost
+        const uploadSocket = socket;
+
         async function sendFileInChunks(file) {
           let offset = 0;
           const reader = new FileReader();
 
           while (offset < file.size) {
+            if (uploadSocket !== socket) {
+              return false;
+            }
             if (!maySend) {
               console.warn('may not send data at this time');
               await delay(1000);
@@ -936,14 +1824,22 @@ SPDX-License-Identifier: MIT
 
             const chunk = file.slice(offset, offset + CHUNK_SIZE);
             const data = await chunk.arrayBuffer();
-            socket.send(data);
+            uploadSocket.send(data);
 
             offset += CHUNK_SIZE;
             await delay(5);
           }
-          socket.send(new Uint8Array([]));
+          uploadSocket.send(new Uint8Array([]));
+          return true;
         }
-        await sendFileInChunks(selectedFile);
+        if (!await sendFileInChunks(selectedFile)) {
+          console.error('Upload aborted: connection lost');
+          if (xferChart) {
+            xferChart.stop();
+          }
+          xferWindow.hide();
+          upload.innerHTML = 'Upload aborted (connection lost)';
+        }
       }
     </script>
   </body>

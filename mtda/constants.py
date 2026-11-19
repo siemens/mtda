@@ -120,8 +120,6 @@ class SESSION:
 
 
 class STORAGE:
-    QUEUE_LOW = "QLOW"
-    QUEUE_HIGH = "QHIGH"
     ON_HOST = "HOST"
     ON_TARGET = "TARGET"
     LOCKED = "LOCKED"

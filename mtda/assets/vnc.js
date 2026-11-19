@@ -14,6 +14,15 @@ import RFB from '../novnc/core/rfb.js';
 
 var rfb;
 var desktopName;
+var retryTimer = null;
+var viewOnlyMode = false;
+
+export function vnc_view_only(viewOnly) {
+    viewOnlyMode = !!viewOnly;
+    if (rfb) {
+        rfb.viewOnly = viewOnlyMode || WebUtil.getConfigVar('view_only', false);
+    }
+}
 
 function updateDesktopName(e) {
     desktopName = e.detail.name;
@@ -28,18 +37,19 @@ function connected(e) {
 }
 
 function disconnected(e) {
-    if (e.detail.clean) {
-        status("Disconnected", "red");
-    } else {
-        status("Error", "red");
-    }
+    status("Video: retrying", "orange");
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(vnc_load, 3000);
 }
 
 WebUtil.initLogging(WebUtil.getConfigVar('logging', 'warn'));
-var host = WebUtil.getConfigVar('host', window.location.hostname);
-var port = 5901
+// the video is served by mtda-www (relayed over the connection to the
+// agent): connect to the page's own host and port, relative to its path
+// (it may be served through a reverse proxy under a path prefix)
+var host = WebUtil.getConfigVar('host', window.location.host);
 var password = ''
-var path = WebUtil.getConfigVar('path', 'websockify');
+var path = WebUtil.getConfigVar(
+    'path', (window.MTDA_BASE || '/').replace(/^\//, '') + 'video');
 
 // If a token variable is passed in, set the parameter in a cookie.
 // This is used by nova-novncproxy.
@@ -53,10 +63,23 @@ if (token) {
 
 export function vnc_load() {
 
+    // called again on reconnects: replace the previous connection
+    clearTimeout(retryTimer);
+    retryTimer = null;
+    if (rfb) {
+        rfb.removeEventListener("disconnect", disconnected);
+        try {
+            rfb.disconnect();
+        } catch (e) {
+            // already disconnected
+        }
+        rfb = null;
+    }
+
     status("Connecting", "orange");
 
-    if ((!host) || (!port)) {
-        status('Must specify host and port in URL', 'error');
+    if (!host) {
+        status('Must specify host in URL', 'error');
     }
 
     var url;
@@ -68,17 +91,19 @@ export function vnc_load() {
         url = 'ws';
     }
 
-    url += '://' + host;
-    if(port) {
-        url += ':' + port;
+    url += '://' + host + '/' + path;
+    // input of the video is sent on behalf of the session of the page
+    var session = localStorage.getItem('session');
+    if (session) {
+        url += (url.includes('?') ? '&' : '?') +
+               'session=' + encodeURIComponent(session);
     }
-    url += '/' + path;
 
     rfb = new RFB(document.getElementById('video'), url,
                   { repeaterID: WebUtil.getConfigVar('repeaterID', ''),
                     shared: WebUtil.getConfigVar('shared', true),
                     credentials: { password: password } });
-    rfb.viewOnly = WebUtil.getConfigVar('view_only', false);
+    rfb.viewOnly = viewOnlyMode || WebUtil.getConfigVar('view_only', false);
     rfb.addEventListener("connect",  connected);
     rfb.addEventListener("disconnect", disconnected);
     rfb.addEventListener("desktopname", updateDesktopName);
