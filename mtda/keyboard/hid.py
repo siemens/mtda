@@ -16,11 +16,12 @@ import time
 
 # Local imports
 from mtda.keyboard.controller import KeyboardController
-from mtda.support.usb import Composite
+from mtda.support.usb import UsbFunction
 import mtda.constants as CONSTS
 
 
-class HidKeyboardController(KeyboardController):
+class HidKeyboardController(UsbFunction, KeyboardController,
+                            driver='hid'):
 
     KEY_MOD_LCTRL = 0x01
     KEY_MOD_LSHIFT = 0x02
@@ -30,16 +31,15 @@ class HidKeyboardController(KeyboardController):
     # Timeout (seconds) for writes
     TIMEOUT = 1
 
-    def __init__(self, mtda):
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
         self.dev = None
         self.fd = None
-        self.mtda = mtda
-        Composite.mtda = mtda
 
     def configure(self, conf):
         self.mtda.debug(3, "keyboard.hid.configure()")
 
-        result = Composite.configure('keyboard', conf)
+        result = self.gadget.register('keyboard')
         if 'device' in conf:
             self.dev = conf['device']
         else:
@@ -85,6 +85,9 @@ class HidKeyboardController(KeyboardController):
 
         self.mtda.debug(3, f"keyboard.hid.idle(): {result}")
         return result
+
+    def gadget_removed(self):
+        self.idle()
 
     def press(self, key, repeat=1, ctrl=False, shift=False, alt=False,
               meta=False):
@@ -250,12 +253,29 @@ class HidKeyboardController(KeyboardController):
         self.mtda.debug(3, "keyboard.hid.tab()")
         return self.send(0x2b, repeat, ctrl, shift, alt, meta)
 
+    def pgup(self, repeat=1, ctrl=False, shift=False, alt=False, meta=False):
+        self.mtda.debug(3, "keyboard.hid.pgup()")
+        return self.send(0x4b, repeat, ctrl, shift, alt, meta)
+
+    def pgdn(self, repeat=1, ctrl=False, shift=False, alt=False, meta=False):
+        self.mtda.debug(3, "keyboard.hid.pgdn()")
+        return self.send(0x4e, repeat, ctrl, shift, alt, meta)
+
+    def home(self, repeat=1, ctrl=False, shift=False, alt=False, meta=False):
+        self.mtda.debug(3, "keyboard.hid.home()")
+        return self.send(0x4a, repeat, ctrl, shift, alt, meta)
+
+    def end(self, repeat=1, ctrl=False, shift=False, alt=False, meta=False):
+        self.mtda.debug(3, "keyboard.hid.end()")
+        return self.send(0x4d, repeat, ctrl, shift, alt, meta)
+
+    def delete(self, repeat=1, ctrl=False, shift=False, alt=False,
+               meta=False):
+        self.mtda.debug(3, "keyboard.hid.delete()")
+        return self.send(0x4c, repeat, ctrl, shift, alt, meta)
+
     def write(self, what, ctrl=False, shift=False, alt=False, meta=False):
         self.mtda.debug(3, "keyboard.hid.write()")
 
         for k in what:
             self.press(k, ctrl=ctrl, shift=shift, alt=alt, meta=meta)
-
-
-def instantiate(mtda):
-    return HidKeyboardController(mtda)

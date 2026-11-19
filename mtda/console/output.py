@@ -70,16 +70,12 @@ class ConsoleOutput:
         if self.rx_thread is not None:
             self.rx_thread.join(timeout=timeout)
 
-    def toggle(self):
-        with self.rx_lock:
-            if self.rx_paused is True:
-                self._resume()
-            else:
-                self._pause()
+    def _write(self, data):
+        if self.rx_paused is False:
+            self.print(data)
+        else:
+            self.rx_queue.append(data)
 
     def write(self, data):
         with self.rx_lock:
-            if self.rx_paused is False:
-                self.print(data)
-            else:
-                self.rx_queue.append(data)
+            self._write(data)

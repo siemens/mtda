@@ -121,6 +121,7 @@ nano
 NanoPi
 nanopi
 natively
+NCM
 neo
 netmask
 newkey
@@ -149,6 +150,7 @@ pytest
 qemu
 QEMU
 QEMU's
+QMP
 quickstart
 rc
 RemainAfterExit

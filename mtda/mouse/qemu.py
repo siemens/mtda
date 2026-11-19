@@ -11,6 +11,7 @@
 
 # Local imports
 from mtda.mouse.controller import MouseController
+from mtda.support.qmp import QmpClient
 import mtda.constants as CONSTS
 
 # bit0=left, bit1=right, bit2=middle
@@ -21,27 +22,26 @@ BUTTONS = (
 )
 
 
-class QemuController(MouseController):
+class QemuController(MouseController, driver='qemu'):
 
-    def __init__(self, mtda):
-        self.mtda = mtda
-        self.qemu = mtda.power
+    machine = 'qemu'
+
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
+        self.qmp = None
         self._index = None
 
     def configure(self, conf):
         self.mtda.debug(3, "mouse.qemu.configure()")
+        self.qmp = QmpClient.from_config(conf, self.mtda.debug)
         return True
 
     def probe(self):
         self.mtda.debug(3, "mouse.qemu.probe()")
+        return True
 
-        result = (self.qemu is not None and self.qemu.variant == "qemu")
-        if result is False:
-            self.mtda.debug(1, "mouse.qemu.probe(): "
-                               "a qemu power controller is required")
-
-        self.mtda.debug(3, f"mouse.qemu.probe(): {str(result)}")
-        return result
+    def deactivate(self):
+        self.qmp.close()
 
     def idle(self):
         return True
@@ -52,7 +52,7 @@ class QemuController(MouseController):
         the device set is fixed at boot, but "active" is read fresh
         every time: it reflects which pointer QEMU currently uses.
         """
-        mice = self.qemu.qmp("query-mice")
+        mice = self.qmp.execute("query-mice")
         for mouse in (mice if mice is not None else []):
             if self._index is None:
                 if "tablet" in mouse.get("name", "").lower():
@@ -70,7 +70,7 @@ class QemuController(MouseController):
         index, active = self._tablet_state()
         if index is not None:
             if active is False:
-                self.qemu.qmp(
+                self.qmp.execute(
                         "human-monitor-command",
                         {"command-line": f"mouse_set {index}"})
         else:
@@ -88,11 +88,7 @@ class QemuController(MouseController):
         for bit, button in BUTTONS:
             data = {"down": bool(buttons & bit), "button": button}
             events.append({"type": "btn", "data": data})
-        result = self.qemu.qmp("input-send-event", {"events": events})
+        result = self.qmp.execute("input-send-event", {"events": events})
 
         self.mtda.debug(3, f"mouse.qemu.move(): {result}")
         return result
-
-
-def instantiate(mtda):
-    return QemuController(mtda)

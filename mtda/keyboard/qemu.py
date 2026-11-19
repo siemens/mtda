@@ -14,27 +14,27 @@ import time
 
 # Local imports
 from mtda.keyboard.controller import KeyboardController
+from mtda.support.qmp import QmpClient
 
 
-class QemuController(KeyboardController):
+class QemuController(KeyboardController, driver='qemu'):
 
-    def __init__(self, mtda):
-        self.mtda = mtda
-        self.qemu = mtda.power
+    machine = 'qemu'
+
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
+        self.qmp = None
 
     def configure(self, conf):
         self.mtda.debug(3, "keyboard.qemu.configure()")
+        self.qmp = QmpClient.from_config(conf, self.mtda.debug)
 
     def probe(self):
         self.mtda.debug(3, "keyboard.qemu.probe()")
+        return True
 
-        result = (self.qemu is not None and self.qemu.variant == "qemu")
-        if result is False:
-            self.mtda.debug(1, "keyboard.qemu.probe(): "
-                               "a qemu power controller is required")
-
-        self.mtda.debug(3, f"keyboard.qemu.probe(): {str(result)}")
-        return result
+    def deactivate(self):
+        self.qmp.close()
 
     def idle(self):
         return True
@@ -70,7 +70,7 @@ class QemuController(KeyboardController):
         keys = [{"type": "qcode", "data": k} for k in mods + [key]]
         while repeat > 0:
             repeat = repeat - 1
-            self.qemu.qmp("send-key", {"keys": keys})
+            self.qmp.execute("send-key", {"keys": keys})
             time.sleep(0.1)
         return result
 
@@ -160,12 +160,29 @@ class QemuController(KeyboardController):
         self.mtda.debug(3, "keyboard.qemu.tab()")
         return self.press("tab", repeat, ctrl, shift, alt, meta)
 
+    def pgup(self, repeat=1, ctrl=False, shift=False, alt=False, meta=False):
+        self.mtda.debug(3, "keyboard.qemu.pgup()")
+        return self.press("pgup", repeat, ctrl, shift, alt, meta)
+
+    def pgdn(self, repeat=1, ctrl=False, shift=False, alt=False, meta=False):
+        self.mtda.debug(3, "keyboard.qemu.pgdn()")
+        return self.press("pgdn", repeat, ctrl, shift, alt, meta)
+
+    def home(self, repeat=1, ctrl=False, shift=False, alt=False, meta=False):
+        self.mtda.debug(3, "keyboard.qemu.home()")
+        return self.press("home", repeat, ctrl, shift, alt, meta)
+
+    def end(self, repeat=1, ctrl=False, shift=False, alt=False, meta=False):
+        self.mtda.debug(3, "keyboard.qemu.end()")
+        return self.press("end", repeat, ctrl, shift, alt, meta)
+
+    def delete(self, repeat=1, ctrl=False, shift=False, alt=False,
+               meta=False):
+        self.mtda.debug(3, "keyboard.qemu.delete()")
+        return self.press("delete", repeat, ctrl, shift, alt, meta)
+
     def write(self, str, ctrl=False, shift=False, alt=False, meta=False):
         self.mtda.debug(3, "keyboard.qemu.write()")
 
         for k in str:
             self.press(k, ctrl=ctrl, shift=shift, alt=alt, meta=meta)
-
-
-def instantiate(mtda):
-    return QemuController(mtda)

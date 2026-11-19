@@ -11,19 +11,10 @@
 
 import abc
 
+from mtda.subsystem import Subsystem
 
-class ConsoleInterface(object):
-    __metaclass__ = abc.ABCMeta
 
-    @abc.abstractmethod
-    def configure(self, conf, role='console'):
-        """ Configure this console from the provided configuration"""
-        return False
-
-    @abc.abstractmethod
-    def probe(self):
-        """ Check presence of the console"""
-        return False
+class ConsoleInterface(Subsystem, kind='console'):
 
     @abc.abstractmethod
     def open(self):
