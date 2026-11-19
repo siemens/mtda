@@ -1,0 +1,66 @@
+# ---------------------------------------------------------------------------
+# Access control and session token validation for MTDA
+# ---------------------------------------------------------------------------
+#
+# This software is a part of MTDA.
+# Copyright (C) 2026 Siemens AG
+#
+# ---------------------------------------------------------------------------
+# SPDX-License-Identifier: MIT
+# ---------------------------------------------------------------------------
+
+import time
+from mtda.state import Denied
+
+
+def split_session(session):
+    """Split a raw session identifier (<name>#<key>) into (name, key).
+
+    Raises ValueError("missing session token") if session is None, empty,
+    has no '#' separator, or has an empty token.
+    """
+    if not session or not isinstance(session, str):
+        raise ValueError("missing session token")
+    if '#' not in session:
+        raise ValueError("missing session token")
+    name, key = session.split('#', 1)
+    if not key:
+        raise ValueError("missing session token")
+    return name, key
+
+
+class LockDenied(Denied):
+    """Refusal raised when the target is locked by another key."""
+
+    def __init__(self, owner_name, deadline, reason=None):
+        self.owner_name = owner_name
+        self.deadline = deadline
+        self.lock_reason = reason
+        if isinstance(deadline, (int, float)):
+            time_str = time.strftime('%Y-%m-%d %H:%M:%S',
+                                     time.localtime(deadline))
+        else:
+            time_str = str(deadline)
+        msg = f"target is locked by {owner_name} until {time_str}"
+        if reason:
+            msg += f" (reason: {reason})"
+        super().__init__(msg)
+
+
+def check(state, session, rpc):
+    """Check whether session is permitted to invoke rpc in state.
+
+    Raises LockDenied if the target is locked, the caller's key does
+    not match the owner key, and the rpc is not TargetUnlock.
+    """
+    name, key = split_session(session)
+    if hasattr(state, 'snapshot'):
+        state = state.snapshot()
+    if state.owner is None:
+        return
+    if state.owner == key:
+        return
+    if rpc == 'TargetUnlock':
+        return
+    raise LockDenied(state.owner_name, state.owner_deadline,
+                     reason=getattr(state, 'owner_reason', None))

@@ -16,17 +16,29 @@ import mtda.constants as CONSTS
 
 
 class SessionManager:
-    def __init__(self, mtda, lock_timeout, session_timeout):
+    """Tracks the activity of the sessions: new sessions are announced
+    (ACTIVE), sessions that were not active for the session timeout are
+    removed (INACTIVE, NONE once the last one is gone) and RUNNING is sent
+    periodically while sessions are active. The target lock uses a fixed
+    deadline without idle extension (see AgentState.lock(), unlock()
+    and expire_owner()), the lock itself is part of the agent state.
+
+    Operations only record the activity of their session (ping()): the
+    sessions are checked by the periodic timer of the agent (check()), so
+    the leases of inactive sessions are never ended by an operation that
+    may have reserved resources of the agent state (e.g. a power script
+    using the console). New sessions are announced by the next check."""
+
+    def __init__(self, mtda, session_timeout):
         self.mtda = mtda
         self._last_event = None
         self._lock = threading.Lock()
-        self._lock_owner = None
-        self._lock_expiry = None
-        self._lock_timeout = lock_timeout
         self._session_timeout = session_timeout
         self._monitors = [mtda]
         self._timer = None
         self._sessions = {}
+        # sessions not announced yet
+        self._new = []
 
     def check(self, session=None):
         self.mtda.debug(4, f"session.check({session})")
@@ -36,9 +48,11 @@ class SessionManager:
         result = None
 
         with self._lock:
-            if self._ping(session):
-                # Announce new session
-                events.append(f"{CONSTS.SESSION.ACTIVE} {session}")
+            self._ping(session)
+            # Announce new sessions
+            for s in self._new:
+                events.append(f"{CONSTS.SESSION.ACTIVE} {s}")
+            self._new = []
 
             # Check for inactive sessions
             inactive = []
@@ -56,14 +70,6 @@ class SessionManager:
                 if len(self._sessions) == 0:
                     events.append(f"{CONSTS.SESSION.NONE}")
 
-            # Release device if the session owning the lock is idle
-            if self._lock_owner is not None:
-                if session == self._lock_owner:
-                    self._lock_expiry = now + self._lock_timeout
-                elif now >= self._lock_expiry:
-                    events.append(f"UNLOCKED {self._lock_owner}")
-                    self._lock_owner = None
-
             if len(self._sessions) > 0:
                 # There are active sessions let monitors know but avoid
                 # sending this event too frequently (no more than
@@ -80,6 +86,9 @@ class SessionManager:
             if events:
                 self._last_event = now
 
+        # Release the target if the session owning the lock is idle
+        self._lock_activity(session, now)
+
         # Send event sessions generated above
         for e in events:
             self.notify(e)
@@ -87,44 +96,10 @@ class SessionManager:
         self.mtda.debug(4, f"session.check: {result}")
         return result
 
-    def lock(self, session):
-        self.mtda.debug(4, f"session.lock({session})")
-
-        self.check(session)
-        with self._lock:
-            if self._lock_owner is None:
-                self._lock_owner = session
-                self.notify(f"LOCKED {session}")
-                result = True
-            else:
-                result = False
-
-        self.mtda.debug(4, f"session.lock(): {result}")
-        return result
-
-    def locked(self, session):
-
-        self.check(session)
-        with self._lock:
-            result = self._lock_owner
-
-        return result
-
-    def unlock(self, session):
-        self.mtda.debug(4, f"session.unlock({session})")
-
-        result = False
-        self.check(session)
-        with self._lock:
-            if self._lock_owner == session:
-                self._lock_owner = None
-                result = True
-
-        if result is True:
-            self.notify(f"UNLOCKED {session}")
-
-        self.mtda.debug(4, f"session.unlock: {result}")
-        return result
+    def _lock_activity(self, session, now):
+        """Release the target lock if its deadline has expired."""
+        state = self.mtda.state
+        state.expire_owner()
 
     def notify(self, info):
         self.mtda.debug(4, f"session.notify({info})")
@@ -157,6 +132,7 @@ class SessionManager:
         # Register new session
         if session is not None:
             if session not in self._sessions:
+                self._new.append(session)
                 result = True
             self._sessions[session] = now + self._session_timeout
 
@@ -166,6 +142,7 @@ class SessionManager:
     def ping(self, session=None):
         with self._lock:
             self._ping(session)
+        self._lock_activity(session, time.monotonic())
 
     def set_timeout(self, timeout, session=None):
         self.mtda.debug(4, f"session.set_timeout({timeout}, {session})")
@@ -178,7 +155,7 @@ class SessionManager:
                 left = self._sessions[s] - now
                 if left > timeout:
                     self._sessions[s] = now + timeout
-        self.check(session)
+        self.ping(session)
 
         self.mtda.debug(4, f"session.set_timeout: {result}")
         return result
