@@ -17,10 +17,10 @@ import mtda.constants as CONSTS
 from mtda.storage.helpers.image import Image
 
 
-class SamsungSdMuxStorageController(Image):
+class SamsungSdMuxStorageController(Image, driver='samsung'):
 
-    def __init__(self, mtda):
-        super().__init__(mtda)
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
         self.file = "/dev/sda"
         self.serial = None
 
@@ -60,6 +60,11 @@ class SamsungSdMuxStorageController(Image):
         self.mtda.debug(3, f"storage.samsung.probe(): {str(result)}")
         return result
 
+    def supports_hotplug(self):
+        # the SD card may be switched at any time: whether the target copes
+        # with it depends on its use of the card
+        return True
+
     """ Attach the SD card to the host"""
     def to_host(self):
         self.mtda.debug(3, "storage.samsung.to_host()")
@@ -81,8 +86,6 @@ class SamsungSdMuxStorageController(Image):
         self.lock.acquire()
 
         result = self._close()
-        if result is True:
-            result = self._umount()
         if result is True:
             try:
                 subprocess.check_output([
@@ -117,7 +120,3 @@ class SamsungSdMuxStorageController(Image):
 
         self.mtda.debug(3, f"storage.samsung.status(): {str(result)}")
         return result
-
-
-def instantiate(mtda):
-    return SamsungSdMuxStorageController(mtda)

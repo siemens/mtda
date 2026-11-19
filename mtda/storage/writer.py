@@ -21,10 +21,15 @@ from mtda.exceptions import RetryException
 
 
 class AsyncImageWriter:
+    """Writes images to the storage driver from a background thread and
+    reports its progress as events of the storage service it belongs to
+    (service, of the default storage if None)."""
 
-    def __init__(self, mtda, storage, compression=CONSTS.IMAGE.RAW):
+    def __init__(self, mtda, storage, compression=CONSTS.IMAGE.RAW,
+                 service=None):
         self.mtda = mtda
         self.storage = storage
+        self.service = service
         self.compression = compression
         self._blksz = CONSTS.WRITER.WRITE_SIZE
         self._exiting = False
@@ -124,6 +129,8 @@ class AsyncImageWriter:
 
         result = None
         self._exiting = True
+        if self._stream is not None:
+            self._stream.close()
 
         if self._thread is not None:
             self.mtda.debug(2, "storage.writer.stop(): waiting on thread...")
@@ -163,9 +170,15 @@ class AsyncImageWriter:
 
         self.mtda.debug(2, "storage.writer.notify_write(): "
                            f"progress event: {details}")
-        mtda._storage_event(f'{CONSTS.STORAGE.WRITING} {details}')
+        self._event(f'{CONSTS.STORAGE.WRITING} {details}')
         self._last_notification = now
         self._last_written = self._written
+
+    def _event(self, status, reason=""):
+        if self.service is not None:
+            self.service.event(status, reason)
+        else:
+            self.mtda._storage_event(status, reason)
 
     def worker(self):
         self.mtda.debug(3, "storage.writer.worker()")
@@ -242,11 +255,11 @@ class AsyncImageWriter:
         # the write operation.
         self.notify_write(force=True)
         if self._failed is False:
-            mtda._storage_event(CONSTS.STORAGE.INITIALIZED)
+            self._event(CONSTS.STORAGE.INITIALIZED)
         else:
             mtda.debug(1, "storage.writer.worker(): "
                           "write or decompression error!")
-            mtda._storage_event(CONSTS.STORAGE.CORRUPTED, fail_reason)
+            self._event(CONSTS.STORAGE.CORRUPTED, fail_reason)
 
         mtda.debug(3, "storage.writer.worker(): exit")
 

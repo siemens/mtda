@@ -17,10 +17,10 @@ import mtda.constants as CONSTS
 from mtda.storage.helpers.image import Image
 
 
-class UsbSdMuxStorageController(Image):
+class UsbSdMuxStorageController(Image, driver='usbsdmux'):
 
-    def __init__(self, mtda):
-        super().__init__(mtda)
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
         self.file = "/dev/sda"
         self.control_device = "/dev/sg0"
 
@@ -51,6 +51,11 @@ class UsbSdMuxStorageController(Image):
         self.mtda.debug(3, f"storage.usbsdmux.probe(): {str(result)}")
         return result
 
+    def supports_hotplug(self):
+        # the SD card may be switched at any time: whether the target copes
+        # with it depends on its use of the card
+        return True
+
     """ Attach the SD card to the host"""
     def to_host(self):
         self.mtda.debug(3, "storage.usbsdmux.to_host()")
@@ -72,8 +77,6 @@ class UsbSdMuxStorageController(Image):
         self.lock.acquire()
 
         result = self._close()
-        if result is True:
-            result = self._umount()
         if result is True:
             try:
                 subprocess.check_output([
@@ -108,7 +111,3 @@ class UsbSdMuxStorageController(Image):
 
         self.mtda.debug(3, f"storage.usbsdmux.status(): {str(result)}")
         return result
-
-
-def instantiate(mtda):
-    return UsbSdMuxStorageController(mtda)

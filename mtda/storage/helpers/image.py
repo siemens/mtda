@@ -10,18 +10,55 @@
 # ---------------------------------------------------------------------------
 
 # System imports
-import atexit
+import hashlib
+import io
 import os
-import pathlib
-import psutil
 import subprocess
 import threading
-import io
-import hashlib
 
 # Local imports
 import mtda.constants as CONSTS
 from mtda.storage.controller import StorageController
+from mtda.storage.medium import Medium
+from mtda.storage.nbd import NbdAttachment
+from mtda.utils import Size
+
+
+def setup_storage_file(conf, default_file=None,
+                       default_size=CONSTS.DEFAULTS.IMAGE_FILESIZE,
+                       debug=None):
+    """Resolve file path, parse size, create parent directories, and ensure
+    a sparse raw image exists with the configured size (defaults to 1GiB).
+    If the file already exists, it is preserved and the returned size reflects
+    the actual file size."""
+    file_path = conf.get('file', default_file)
+    if not file_path:
+        return None, None
+
+    file_path = os.path.realpath(file_path)
+    size = default_size
+    if 'size' in conf:
+        size = Size.to_bytes(conf['size'])
+
+    dirname = os.path.dirname(file_path)
+    if dirname:
+        os.makedirs(dirname, mode=0o755, exist_ok=True)
+
+    if not os.path.exists(file_path):
+        if debug:
+            debug(2, f"storage: creating sparse raw image '{file_path}' "
+                     f"({size} bytes)")
+        with open(file_path, "a") as f:
+            os.truncate(f.fileno(), size)
+    else:
+        actual_size = os.path.getsize(file_path)
+        if 'size' in conf and actual_size != size and debug:
+            debug(2, f"storage: image '{file_path}' exists with size "
+                     f"{actual_size} bytes (configured size {size} "
+                     "bytes ignored)")
+        size = actual_size
+
+    return file_path, size
 
 
 class BmapWriteError(OSError):
@@ -31,22 +68,13 @@ class BmapWriteError(OSError):
     pass
 
 
-class MissingCowDeviceError(FileNotFoundError):
-    """
-    A operation on a cow device was requested, but
-    none was configured.
-    """
-    def __init__(self, operation):
-        super().__init__(f'{operation} failed: no CoW device was configured!')
-
-
 class Image(StorageController):
-    _is_storage_mounted = False
 
-    def __init__(self, mtda):
-        self.mtda = mtda
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
+        self.file = None
+        self.size = CONSTS.DEFAULTS.IMAGE_FILESIZE
         self.handle = None
-        self.isloop = False
         self.bmapDict = None
         self.crtBlockRange = 0
         self.writtenBytes = 0
@@ -54,11 +82,16 @@ class Image(StorageController):
         self.overlap = 0
         self.rangeChkSum = None
         self.lock = threading.Lock()
-        atexit.register(self._umount)
+        # NBD device images are written through (not raw images)
+        self._attachment = None
+        # whether the copy-on-write layer is reset once written
+        self._rollback = False
 
-    @property
-    def is_storage_mounted(self):
-        return Image._is_storage_mounted
+    def setup_file(self, conf, default_file=None):
+        self.file, self.size = setup_storage_file(
+            conf, default_file=default_file, default_size=self.size,
+            debug=self.mtda.debug)
+        return self.file, self.size
 
     def _close(self):
         self.mtda.debug(3, "storage.helpers.image._close()")
@@ -68,8 +101,14 @@ class Image(StorageController):
             self.handle.close()
             self.handle = None
             self.bmapDict = None
-            if hasattr(self, 'rollback'):
+            if self._attachment is not None:
+                if self._attachment.detach() is True:
+                    self._attachment = None
+                else:
+                    result = False
+            if self._rollback and hasattr(self, 'rollback'):
                 self.rollback(ignore_missing=True)
+            self._rollback = False
             try:
                 subprocess.check_output(["sync"])
             except subprocess.CalledProcessError:
@@ -87,154 +126,12 @@ class Image(StorageController):
         self.mtda.debug(3, f"storage.helpers.image.close(): {str(result)}")
         return result
 
-    def _mountpoint(self, path=""):
-        result = "/media"
-        if os.geteuid() != 0:
-            result = os.path.join("/run", "user", str(os.getuid()))
-        result = os.path.join(result, "mtda", "storage")
-        if path:
-            result = os.path.join(result, os.path.basename(path))
-        return result
+    def _medium(self):
+        return Medium(self.file)
 
-    def _umount(self):
-        self.mtda.debug(3, "storage.helpers.image._umount()")
-
-        result = True
-        if self._status() == CONSTS.STORAGE.ON_HOST:
-            basedir = self._mountpoint()
-            if os.path.exists(basedir):
-                mounts = [
-                    d for d in os.listdir(basedir)
-                    if os.path.ismount(os.path.join(basedir, d))]
-                mounts.sort()
-                mounts.reverse()
-                for m in mounts:
-                    self.mtda.debug(2, "storage.helpers.image.umount(): "
-                                       "removing mount point for '{0}'"
-                                       .format(m))
-                    m = os.path.join(basedir, m)
-                    cmd = ["/bin/umount", m]
-                    if os.system(" ".join(cmd)) == 0:
-                        os.rmdir(m)
-            if self.isloop:
-                self.mtda.debug(2, "storage.helpers.image.umount(): "
-                                   "removing loopback device '{0}'"
-                                   .format(self.device))
-                cmd = ["losetup", "-d", self.device]
-                if os.system(" ".join(cmd)) == 0:
-                    self.device = None
-                    self.isloop = False
-
-        self.mtda.debug(3, f"storage.helpers.image._umount(): {str(result)}")
-        Image._is_storage_mounted = result is False
-        return result
-
-    def umount(self):
-        self.mtda.debug(3, "storage.helpers.image.umount()")
-
-        with self.lock:
-            result = self._umount()
-        self.mtda.debug(3, f"storage.helpers.image.umount(): {str(result)}")
-        return result
-
-    def _get_partitions(self):
-        self.mtda.debug(3, "storage.helpers.image._get_partitions()")
-
-        self.device = None
-        self.isloop = False
-        p = pathlib.Path(self.file)
-        if p.is_block_device() is True:
-            self.device = self.file
-            cmd = ['/sbin/kpartx', '-av', self.device]
-            subprocess.check_call(cmd)
-            result = True
-        else:
-            cmd = ["losetup", "-f", "--show", "-P", self.file]
-            device = subprocess.check_output(cmd).decode("utf-8").strip()
-            result = device != ""
-            if result:
-                self.device = device
-                self.isloop = True
-
-        self.mtda.debug(3, "storage.helpers.image."
-                           f"_get_partitions(): {str(result)}")
-        return result
-
-    def _mount_part(self, path):
-        self.mtda.debug(3, "storage.helpers.image._mount_part()")
-
-        cmd = None
-        mountpoint = self._mountpoint(path)
-        result = False
-
-        if os.path.exists(path) is False:
-            self.mtda.debug(1, "storage.helpers.image._mount_part(): "
-                               f"{path} does not exist!")
-        elif os.path.ismount(mountpoint) is False:
-            os.makedirs(mountpoint, exist_ok=True)
-            if pathlib.Path(path).is_block_device():
-                cmd = ["/bin/mount", path, mountpoint]
-            if cmd:
-                cmd = " ".join(cmd)
-                self.mtda.debug(2, "storage.helpers.image._mount_part(): "
-                                   "mounting {0} on {1}"
-                                   .format(path, mountpoint))
-                self.mtda.debug(2, "storage.helpers.image."
-                                   f"_mount_part(): {cmd}")
-                result = (os.system(cmd)) == 0
-
-            if result is False:
-                os.rmdir(mountpoint)
-        else:
-            self.mtda.debug(1, "storage.helpers.image._mount_part(): "
-                               "{0} is a mount point".format(mountpoint))
-
-        self.mtda.debug(3, "storage.helpers.image."
-                           f"_mount_part(): {str(result)}")
-        return result
-
-    def _part_dev(self, path, part):
-        if path[-1:].isdigit():
-            return f"{path}p{part}"
-        else:
-            return f"{path}{part}"
-
-    def mount(self, part=None):
-        self.mtda.debug(3, "storage.helpers.image.mount()")
-        with self.lock:
-            result = self._mount_impl(part)
-        if result is True:
-            Image._is_storage_mounted = True
-        self.mtda.debug(3, "storage.helpers.image."
-                           f"mount(): {str(result)}")
-        return result
-
-    def _mount_impl(self, part=None):
-        result = True
-        if self._status() == CONSTS.STORAGE.ON_HOST:
-            result = self._get_partitions()
-            if result:
-                self.mtda.debug(2, "storage.helpers.image.mount(): "
-                                   "'{0}' holds partitions"
-                                   .format(self.device))
-            else:
-                self.mtda.debug(1, "storage.helpers.image.mount(): "
-                                   "failed to get partitions for '{0}'"
-                                   .format(self.file))
-            if result:
-                path = None
-                if part:
-                    path = self._part_dev(self.device, part)
-                else:
-                    path = self.device
-                if path:
-                    result = self._mount_part(path)
-        else:
-            self.mtda.debug(1, "storage.helpers.image.mount(): "
-                               "storage attached to target!")
-            result = False
-
-        return result
+    def _write_medium(self):
+        """Medium images are written to (the medium by default)."""
+        return self._medium()
 
     def open(self):
         self.mtda.debug(3, "storage.helpers.image.open()")
@@ -247,15 +144,26 @@ class Image(StorageController):
         return result
 
     def _open(self):
-        self.handle = open(self.file, "r+b")
+        """Open the medium for an image to be written: raw media are
+        written directly, others (qcow2) through a NBD device of the agent
+        so their format is preserved."""
+        medium = self._write_medium()
+        path = medium.path
+        if medium.format != 'raw':
+            self._attachment = NbdAttachment(medium, readonly=False)
+            path = self._attachment.attach()
+        self.mtda.debug(2, "storage.helpers.image._open(): "
+                           f"writing {medium} through {path}")
+        try:
+            self.handle = open(path, "r+b")
+        except OSError:
+            if self._attachment is not None:
+                self._attachment.detach()
+                self._attachment = None
+            raise
         self.handle.seek(0, 0)
+        self._rollback = True
         return True
-
-    def path(self):
-        self.mtda.debug(3, "storage.helpers.image.path()")
-        result = self.file
-        self.mtda.debug(3, f"storage.helpers.image.open(): {result}")
-        return result
 
     def status(self):
         self.mtda.debug(3, "storage.helpers.image.status()")
@@ -293,33 +201,6 @@ class Image(StorageController):
     def supports_hotplug(self):
         return False
 
-    def _locate(self, dst):
-        self.mtda.debug(3, "storage.helpers.image._locate()")
-
-        result = None
-        mountpoint = self._mountpoint(self.device)
-        partitions = psutil.disk_partitions()
-        for p in partitions:
-            if p.mountpoint.startswith(mountpoint):
-                path = os.path.join(p.mountpoint, dst)
-                if os.path.exists(path):
-                    result = path
-                    break
-
-        self.mtda.debug(3, f"storage.helpers.image._locate(): {str(result)}")
-        return result
-
-    def update(self, dst):
-        self.mtda.debug(3, "storage.helpers.image.update()")
-
-        with self.lock:
-            if self.handle is None:
-                path = self._locate(dst)
-                self.handle = open(path, "wb")
-            else:
-                raise RuntimeError("already opened")
-            self.mtda.debug(3, "storage.helpers.image.update(): exit")
-
     def write(self, data):
         self.mtda.debug(3, "storage.helpers.image.write()")
 
@@ -332,7 +213,7 @@ class Image(StorageController):
                 else:
                     # No bmap
                     result = self.handle.write(data)
-                    self.mtda.notify_write(size=len(data))
+                    self.mtda.notify_write(size=len(data), name=self.name)
 
         self.mtda.debug(3, f"storage.helpers.image.write(): {str(result)}")
         return result
@@ -360,7 +241,8 @@ class Image(StorageController):
                 # either we completed our range, or we are at the end of the image
                 if self.writtenBytes + nbytes in [cur_last_block * blksize, imageBytes]:
                     self._validate_and_reset_range()
-                self.mtda.notify_write(size=nbytes, mapped=self.mappedBytes)
+                self.mtda.notify_write(size=nbytes, mapped=self.mappedBytes,
+                                       name=self.name)
             else:
                 # the range already got incremented, hence we need to iterate
                 # until the begin of the current range
@@ -368,7 +250,8 @@ class Image(StorageController):
                              (cur_range["first"] - writtenBlocks)
                              * blksize - self.overlap)
                 self.handle.seek(nbytes, io.SEEK_CUR)
-                self.mtda.notify_write(seek=nbytes, mapped=self.mappedBytes)
+                self.mtda.notify_write(seek=nbytes, mapped=self.mappedBytes,
+                                       name=self.name)
             self.writtenBytes += nbytes
             self.overlap = self.writtenBytes % blksize
             offset += nbytes

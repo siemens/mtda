@@ -14,25 +14,22 @@ import atexit
 import os
 import stat
 import subprocess
-import pathlib
 import time
 
 # Local imports
 import mtda.constants as CONSTS
-from mtda.storage.helpers.image import Image, MissingCowDeviceError
-from mtda.support.usb import Composite
+from mtda.exceptions import MissingCowDeviceError
+from mtda.state import what
+from mtda.storage.helpers.image import Image
+from mtda.storage.medium import Medium
+from mtda.support.usb import UsbFunction
 from mtda.utils import SystemdDeviceUnit
 
 
-# Local constants
-DM_BASE = "mtda-base"
-DM_COW = "mtda-cow"
+class UsbFunctionController(UsbFunction, Image, driver='usbf'):
 
-
-class UsbFunctionController(Image):
-
-    def __init__(self, mtda):
-        super().__init__(mtda)
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
         self.user_device = None
         self.user_file = None
         self.base_device = None
@@ -40,7 +37,23 @@ class UsbFunctionController(Image):
         self.loop_device = None
         self.file = None
         self.mode = CONSTS.STORAGE.ON_HOST
-        Composite.mtda = mtda
+
+    @property
+    def suffix(self):
+        """Suffix of the host resources of the storage (none for the
+        default storage)."""
+        return CONSTS.storage_suffix(self.name)
+
+    @property
+    def dm_base(self):
+        """Device-mapper device of the base of the copy-on-write storage
+        (unique per storage)."""
+        return f"mtda-base{self.suffix}"
+
+    @property
+    def dm_cow(self):
+        """Device-mapper device receiving the writes to the storage."""
+        return f"mtda-cow{self.suffix}"
 
     def cleanup(self):
         self.mtda.debug(3, "storage.usbf.cleanup()")
@@ -58,12 +71,11 @@ class UsbFunctionController(Image):
         return result
 
     def cleanup_cow(self):
-        if os.path.exists(f"/dev/mapper/{DM_COW}"):
-            subprocess.run(['/sbin/kpartx', '-dv', f"/dev/mapper/{DM_COW}"])
-            subprocess.run(['/sbin/dmsetup', 'remove', DM_COW])
+        if os.path.exists(f"/dev/mapper/{self.dm_cow}"):
+            subprocess.run(['/sbin/dmsetup', 'remove', self.dm_cow])
 
-        if os.path.exists(f"/dev/mapper/{DM_BASE}"):
-            subprocess.run(['/sbin/dmsetup', 'remove', DM_BASE])
+        if os.path.exists(f"/dev/mapper/{self.dm_base}"):
+            subprocess.run(['/sbin/dmsetup', 'remove', self.dm_base])
 
     """ Configure this storage controller from the provided configuration"""
     def configure(self, conf):
@@ -75,13 +87,7 @@ class UsbFunctionController(Image):
         if 'cow' in conf:
             self.cow_device = conf['cow']
         if 'file' in conf:
-            self.user_file = conf['file']
-            d = os.path.dirname(self.user_file)
-            os.makedirs(d, mode=0o755, exist_ok=True)
-            if not os.path.exists(self.user_file):
-                sparse = pathlib.Path(self.user_file)
-                sparse.touch()
-                os.truncate(str(sparse), CONSTS.DEFAULTS.IMAGE_FILESIZE)
+            self.user_file, self.size = self.setup_file(conf)
 
         if self.user_device is None and self.user_file is None:
             raise RuntimeError("shared storage device/file not defined!")
@@ -111,8 +117,7 @@ class UsbFunctionController(Image):
 
         self.mtda.debug(3, "storage.usbf.configure(): "
                            f"will use {self.file}")
-        conf['_device_'] = self.file
-        result = Composite.configure('storage', conf)
+        result = self.gadget.register('storage', self.file, name=self.name)
 
         self.mtda.debug(3, f"storage.usbf.configure(): {result}")
         return result
@@ -125,26 +130,26 @@ class UsbFunctionController(Image):
         cmd = ['/sbin/blockdev', '--getsz', self.base_device]
         self.base_size = subprocess.check_output(cmd, text=True).strip()
 
-        cmd = ['/sbin/dmsetup', 'create', DM_BASE, '--table',
+        cmd = ['/sbin/dmsetup', 'create', self.dm_base, '--table',
                f"0 {self.base_size} snapshot-origin {self.base_device}"]
         subprocess.check_call(cmd)
 
-        cmd = ['/sbin/dmsetup', 'create', DM_COW, '--table',
+        cmd = ['/sbin/dmsetup', 'create', self.dm_cow, '--table',
                f"0 {self.base_size} snapshot "
                f"{self.base_device} {self.cow_device} P 8"]
         subprocess.check_call(cmd)
-        self.file = f"/dev/mapper/{DM_COW}"
+        self.file = f"/dev/mapper/{self.dm_cow}"
 
     def configure_systemd(self, dir):
         if self.user_device is None or \
            os.path.exists(self.user_device) is False:
             return
-        dropin = os.path.join(dir, 'auto-dep-storage.conf')
+        dropin = os.path.join(dir, f'auto-dep-storage{self.suffix}.conf')
         SystemdDeviceUnit.create_device_dependency(dropin, self.user_device)
 
         if self.cow_device is None or os.path.exists(self.cow_device) is False:
             return
-        dropin = os.path.join(dir, 'auto-dep-storage-cow.conf')
+        dropin = os.path.join(dir, f'auto-dep-storage{self.suffix}-cow.conf')
         SystemdDeviceUnit.create_device_dependency(dropin, self.cow_device)
 
     def rollback(self, ignore_missing=False):
@@ -153,15 +158,14 @@ class UsbFunctionController(Image):
                 return True
             raise MissingCowDeviceError('rollback')
 
-        subprocess.run(['/sbin/kpartx', '-dv', f"/dev/mapper/{DM_COW}"])
-        cmd = ['/sbin/dmsetup', 'remove', DM_COW]
+        cmd = ['/sbin/dmsetup', 'remove', self.dm_cow]
         subprocess.check_call(cmd)
 
         cmd = ['/bin/dd', 'if=/dev/zero', f'of={self.cow_device}',
                'bs=1M', 'count=4', 'conv=fsync']
         subprocess.check_call(cmd)
 
-        cmd = ['/sbin/dmsetup', 'create', DM_COW, '--table',
+        cmd = ['/sbin/dmsetup', 'create', self.dm_cow, '--table',
                f"0 {self.base_size} snapshot "
                f"{self.base_device} {self.cow_device} P 8"]
         subprocess.check_call(cmd)
@@ -174,24 +178,23 @@ class UsbFunctionController(Image):
             raise MissingCowDeviceError('commit')
 
         # Trigger merge
-        cmd = ['/sbin/dmsetup', 'suspend', DM_BASE]
+        cmd = ['/sbin/dmsetup', 'suspend', self.dm_base]
         subprocess.check_call(cmd)
 
-        subprocess.run(['/sbin/kpartx', '-dv', f"/dev/mapper/{DM_COW}"])
-        cmd = ['/sbin/dmsetup', 'remove', DM_COW]
+        cmd = ['/sbin/dmsetup', 'remove', self.dm_cow]
         subprocess.check_call(cmd)
 
-        cmd = ['/sbin/dmsetup', 'reload', DM_BASE, '--table',
+        cmd = ['/sbin/dmsetup', 'reload', self.dm_base, '--table',
                f"0 {self.base_size} snapshot-merge "
                f"{self.base_device} {self.cow_device} P 8"]
         subprocess.check_call(cmd)
 
-        cmd = ['/sbin/dmsetup', 'resume', DM_BASE]
+        cmd = ['/sbin/dmsetup', 'resume', self.dm_base]
         subprocess.check_call(cmd)
 
         # Wait for merge to complete
         while True:
-            cmd = ['/sbin/dmsetup', 'status', DM_BASE]
+            cmd = ['/sbin/dmsetup', 'status', self.dm_base]
             status = subprocess.check_output(cmd, text=True).strip()
 
             if 'snapshort-merge' not in status:
@@ -209,17 +212,17 @@ class UsbFunctionController(Image):
             time.sleep(1000)
 
         # Resume CoW device
-        cmd = ['/sbin/dmsetup', 'suspend', DM_BASE]
+        cmd = ['/sbin/dmsetup', 'suspend', self.dm_base]
         subprocess.check_call(cmd)
 
-        cmd = ['/sbin/dmsetup', 'reload', DM_BASE, '--table',
+        cmd = ['/sbin/dmsetup', 'reload', self.dm_base, '--table',
                f"0 {self.base_size} snapshot-origin {self.base_device}"]
         subprocess.check_call(cmd)
 
-        cmd = ['/sbin/dmsetup', 'resume', DM_BASE]
+        cmd = ['/sbin/dmsetup', 'resume', self.dm_base]
         subprocess.check_call(cmd)
 
-        cmd = ['/sbin/dmsetup', 'create', DM_COW, '--table',
+        cmd = ['/sbin/dmsetup', 'create', self.dm_cow, '--table',
                f"0 {self.base_size} snapshot "
                f"{self.base_device} {self.cow_device} P 8"]
         subprocess.check_call(cmd)
@@ -241,8 +244,16 @@ class UsbFunctionController(Image):
         if self.file is not None:
             if os.path.exists(self.file) is True:
                 result = True
+            elif self.supports_hotplug():
+                self.mtda.debug(1, "storage.usbf.probe(): "
+                                   f"{self.file} not found (hotplug "
+                                   "supported, will attach when ready)")
+                self.mtda.warn(f"medium {self.file} of {what(self.name)} not "
+                               "found, it will be attached to the target "
+                               "once present")
+                result = True
             else:
-                self.mtda.debug(1, "storage.usbaf.probe(): "
+                self.mtda.debug(1, "storage.usbf.probe(): "
                                    f"{self.file} not found!")
         else:
             self.mtda.debug(1, "storage.usbf.probe(): "
@@ -251,13 +262,22 @@ class UsbFunctionController(Image):
         self.mtda.debug(3, f"storage.usbf.probe(): {result}")
         return result
 
+    def supports_hotplug(self):
+        # the medium of the removable gadget storage may be ejected at any
+        # time, unless the target prevents it (e.g. while it is mounted)
+        return True
+
     """ Attach the shared storage device to the host"""
     def to_host(self):
         self.mtda.debug(3, "storage.usbf.to_host()")
         self.lock.acquire()
 
-        self.mode = CONSTS.STORAGE.ON_HOST
-        result = True
+        result = self.gadget.set_medium(False, name=self.name)
+        if result is True:
+            self.mode = CONSTS.STORAGE.ON_HOST
+        else:
+            self.mtda.debug(1, "storage.usbf.to_host(): "
+                               "storage in use by the target")
 
         self.mtda.debug(3, f"storage.usbf.to_host(): {result}")
         self.lock.release()
@@ -270,8 +290,7 @@ class UsbFunctionController(Image):
 
         result = self._close()
         if result is True:
-            result = self._umount()
-
+            result = self.gadget.set_medium(True, name=self.name)
         if result is True:
             self.mode = CONSTS.STORAGE.ON_TARGET
 
@@ -279,26 +298,19 @@ class UsbFunctionController(Image):
         self.mtda.debug(3, f"storage.usbf.to_target(): {result}")
         return result
 
-    def _open(self):
-        self.mtda.debug(3, "storage.usbf._open()")
+    def _medium(self):
+        # what the gadget provides to the target: the copy-on-write
+        # device if configured, else the loop device of the file or the
+        # device
+        return Medium(self.file, 'raw')
 
-        result = True
-        path = None
+    def _write_medium(self):
+        # images are written to the origin of the copy-on-write device
+        # (once its changes were dropped), else to the medium
         if self.cow_device:
             self.rollback()
-            path = f"/dev/mapper/{DM_BASE}"
-        elif self.loop_device:
-            path = self.loop_device
-        elif self.user_device:
-            path = self.user_device
-
-        self.mtda.debug(3, "storage.usbf._open(): "
-                           f"opening {path}")
-        self.handle = open(path, "r+b")
-        self.handle.seek(0, 0)
-
-        self.mtda.debug(3, f"storage.usbf._open(): {result}")
-        return result
+            return Medium(f"/dev/mapper/{self.dm_base}", 'raw')
+        return self._medium()
 
     """ Determine where the shared storage device is attached"""
     def _status(self):
@@ -308,7 +320,3 @@ class UsbFunctionController(Image):
 
         self.mtda.debug(3, f"storage.usbf.status(): {result}")
         return result
-
-
-def instantiate(mtda):
-    return UsbFunctionController(mtda)

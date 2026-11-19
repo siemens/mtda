@@ -15,20 +15,27 @@ import subprocess
 
 # Local imports
 import mtda.constants as CONSTS
-from mtda.storage.helpers.image import Image, MissingCowDeviceError
-from mtda.utils import Size
+from mtda.exceptions import MissingCowDeviceError, PowerError
+from mtda.storage.helpers.image import Image
+from mtda.storage.medium import Medium, detect_format
+from mtda.support.qmp import (QmpClient, usb_storage_attach,
+                              usb_storage_attached, usb_storage_detach)
 
 
-class QemuController(Image):
+class QemuController(Image, driver='qemu'):
 
-    def __init__(self, mtda):
-        super().__init__(mtda)
-        self.file = "usb-storage.img"
+    machine = 'qemu'
+
+    def __init__(self, mtda, config=None, role=None):
+        super().__init__(mtda, config, role)
+        self.file = None
         self.cow = None
         self.id = None
-        self.name = "usb-storage"
+        # id of the usb-storage device in qemu ("name" setting)
+        self.device_id = None
         self.mode = CONSTS.STORAGE.ON_TARGET
-        self.qemu = mtda.power
+        self.qmp = None
+        self.bootindex = 100
 
     """ Configure this storage controller from the provided configuration"""
     def configure(self, conf):
@@ -36,24 +43,27 @@ class QemuController(Image):
         self.lock.acquire()
 
         result = True
-        self.size = CONSTS.DEFAULTS.IMAGE_FILESIZE
-        if 'file' in conf:
-            self.file = os.path.realpath(conf['file'])
+        suffix = CONSTS.storage_suffix(self.name)
+        self.file, self.size = self.setup_file(
+            conf, default_file=f'usb-storage{suffix}.img')
         if 'cow' in conf:
             self.cow = os.path.realpath(conf['cow'])
-        if 'size' in conf:
-            self.size = Size.to_bytes(conf['size'], 'MiB')
-        d = os.path.dirname(self.file)
-        os.makedirs(d, mode=0o755, exist_ok=True)
-        if os.path.exists(self.file) is False:
-            subprocess.check_call(['qemu-img', 'create', '-f', 'raw',
-                                   self.file, f'{int(self.size / 1024**2)}M'])
-        if 'name' in conf:
-            self.name = conf['name']
+        self.device_id = conf.get('name', f'usb-storage{suffix}')
+        if 'bootindex' in conf:
+            self.bootindex = int(conf['bootindex'])
+        self.qmp = QmpClient.from_config(conf, self.mtda.debug)
 
         self.mtda.debug(3, f"storage.qemu.configure(): {str(result)}")
         self.lock.release()
         return result
+
+    def _attached(self):
+        """Whether the storage is attached to the running qemu (devices
+        are gone when qemu was restarted, e.g. to switch the firmware),
+        None if qemu could not be queried."""
+        if self.id is None:
+            return False
+        return usb_storage_attached(self.qmp, self.device_id)
 
     def _add(self):
         self.mtda.debug(3, "storage.qemu._add()")
@@ -62,10 +72,11 @@ class QemuController(Image):
         if self.id is None:
             if self.cow and not os.path.exists(self.cow):
                 self.rollback()
-            self.id = self.qemu.usb_add(
-                    self.name,
-                    self.cow if self.cow else self.file)
-            if self.id is None:
+            file = self.cow if self.cow else self.file
+            if usb_storage_attach(self.qmp, self.device_id, file,
+                                  self.bootindex):
+                self.id = self.device_id
+            else:
                 self.mtda.debug(1, "storage.qemu._add(): "
                                    "usb storage could not be added!")
                 result = False
@@ -78,12 +89,21 @@ class QemuController(Image):
 
         result = True
         if self.id is not None:
-            result = self.qemu.usb_rm(self.name)
-            if result is True:
+            attached = self._attached()
+            if attached is None:
+                # do not hand the storage over while the target may still
+                # use it
+                self.mtda.debug(1, "storage.qemu._rm(): qemu could not be "
+                                   "queried!")
+                result = False
+            elif attached is False:
+                self.id = None
+            elif usb_storage_detach(self.qmp, self.device_id) is True:
                 self.id = None
             else:
                 self.mtda.debug(1, "storage.qemu._rm(): "
                                    "usb storage could not be removed!")
+                result = False
 
         self.mtda.debug(3, f"storage.qemu._rm(): {str(result)}")
         return result
@@ -91,16 +111,31 @@ class QemuController(Image):
     """ Get file used by the USB Function driver"""
     def probe(self):
         self.mtda.debug(3, "storage.qemu.probe()")
-        self.lock.acquire()
+        return True
 
-        result = self.qemu.variant == "qemu"
-        if result is False:
-            self.mtda.debug(1, "storage.qemu.probe(): "
-                               "qemu power controller required!")
+    def activate(self):
+        # the storage is initially attached to the target
+        with self.lock:
+            if self.mode == CONSTS.STORAGE.ON_TARGET:
+                self._add()
 
-        self.mtda.debug(3, f"storage.qemu.probe(): {str(result)}")
-        self.lock.release()
-        return result
+    def deactivate(self):
+        self.qmp.close()
+
+    def before_target_start(self):
+        # attach the storage again if qemu was restarted
+        with self.lock:
+            if self.mode == CONSTS.STORAGE.ON_TARGET:
+                attached = self._attached()
+                if attached is None:
+                    raise PowerError('cannot power on: qemu could not be '
+                                     'queried for the shared storage')
+                if attached is False:
+                    self.id = None
+                    if self._add() is not True:
+                        raise PowerError('cannot power on: shared storage '
+                                         'could not be attached to the '
+                                         'target')
 
     def commit(self, ignore_missing=False):
         if self.cow is None:
@@ -118,12 +153,29 @@ class QemuController(Image):
                 return True
             raise MissingCowDeviceError('rollback')
 
-        cmd = ['qemu-img', 'create', '-F', 'raw', '-f', 'qcow2',
-               '-b', self.file, self.cow, f'{self.size}M']
+        cmd = ['qemu-img', 'create', '-F', detect_format(self.file),
+               '-f', 'qcow2', '-b', self.file, self.cow,
+               f'{int(self.size / 1024**2)}M']
         subprocess.check_call(cmd)
         return True
 
+    def _medium(self):
+        # the target sees the copy-on-write image if configured
+        if self.cow is not None:
+            if not os.path.exists(self.cow):
+                self.rollback()
+            return Medium(self.cow)
+        return Medium(self.file)
+
+    def _write_medium(self):
+        # images are written to the base image, the copy-on-write image
+        # is reset once written (see Image._close())
+        return Medium(self.file)
+
     def supports_hotplug(self):
+        return True
+
+    def hotplug_by_default(self):
         return True
 
     """ Attach the shared storage device to the host"""
@@ -146,8 +198,6 @@ class QemuController(Image):
 
         result = self._close()
         if result is True:
-            result = self._umount()
-        if result is True:
             result = self._add()
             if result is True:
                 self.mode = CONSTS.STORAGE.ON_TARGET
@@ -164,7 +214,3 @@ class QemuController(Image):
 
         self.mtda.debug(3, f"storage.qemu.status(): {str(result)}")
         return result
-
-
-def instantiate(mtda):
-    return QemuController(mtda)
