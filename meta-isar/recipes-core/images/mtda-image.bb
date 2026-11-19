@@ -18,7 +18,7 @@ LIC_FILES_CHKSUM = "file://${LAYERDIR_core}/licenses/COPYING.MIT;md5=838c366f69b
 
 PV = "1.0"
 
-ISAR_RELEASE_CMD = "git -C ${LAYERDIR_mtda} describe --tags --dirty --match 'v[0-9].[0-9]*'"
+ISAR_RELEASE_CMD = "git -C ${LAYERDIR_mtda} describe --always --tags --dirty --match 'v[0-9].[0-9]*'"
 
 # We suffix u-boot-script with DISTRO and MACHINE, remove the non-suffixed
 # version of the package
@@ -88,3 +88,10 @@ USER_mtda[flags] = "system create-home clear-text-password"
 USER_mtda[groups] = "mtda sudo"
 USER_mtda[password] ??= "mtda"
 USER_mtda[shell] = "/bin/bash"
+
+# Precompile Python modules to avoid slow in-memory compilation on startup
+ROOTFS_FEATURES:remove = "clean-pycache"
+ROOTFS_POSTPROCESS_COMMAND += "image_compile_pycache"
+image_compile_pycache() {
+    sudo -E chroot '${ROOTFSDIR}' sh -c 'python3 -m compileall -q /usr/lib/python3*'
+}
