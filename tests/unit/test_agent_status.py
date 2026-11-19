@@ -10,20 +10,16 @@
 # ---------------------------------------------------------------------------
 
 import dataclasses
-import importlib.util
-import os
-from importlib.machinery import SourceFileLoader
 from types import SimpleNamespace
 
 import pytest
 
 import mtda.constants as CONSTS
+from cli_fakes import FakeClient, invoke
 from conftest import FakeStorage, attach_storage
 from mtda.client import _GrpcImpl
 from mtda.grpc import mtda_pb2
 from mtda.state import LeaseInfo
-
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 
 
 @pytest.fixture
@@ -111,27 +107,7 @@ def test_client():
         {'kind': 'keyboard', 'name': None, 'driver': 'hid', 'state': None}]
 
 
-# -- mtda-cli -----------------------------------------------------------------
-
-@pytest.fixture(scope='module')
-def mtda_cli():
-    loader = SourceFileLoader('mtda_cli', os.path.join(ROOT, 'mtda-cli'))
-    spec = importlib.util.spec_from_loader('mtda_cli', loader)
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module
-
-
-class FakeClient:
-    def __init__(self, components):
-        self.components = components
-
-    def target_status(self):
-        return CONSTS.POWER.ON
-
-    def agent_status(self):
-        return self.components
-
+# -- mtda-cli agent status ----------------------------------------------------
 
 COMPONENTS = [
     {'kind': 'power', 'name': 'psu', 'driver': 'shellcmd', 'state': 'ON'},
@@ -140,18 +116,17 @@ COMPONENTS = [
 ]
 
 
-def test_cli_target_status(mtda_cli, capsys):
-    app = mtda_cli.Application()
-    app.agent = FakeClient(COMPONENTS)
-    assert app.target_status(SimpleNamespace(verbose=False)) == 0
-    assert capsys.readouterr().out == 'ON\n'
+def test_cli_target_status():
+    client = FakeClient(target_status=CONSTS.POWER.ON)
+    result = invoke(['target', 'status'], client)
+    assert result.exit_code == 0
+    assert result.stdout == 'ON\n'
 
 
-def test_cli_target_status_verbose(mtda_cli, capsys):
-    app = mtda_cli.Application()
-    app.agent = FakeClient(COMPONENTS)
-    assert app.target_status(SimpleNamespace(verbose=True)) == 0
-    lines = capsys.readouterr().out.splitlines()
+def test_cli_agent_status():
+    result = invoke(['agent', 'status'], FakeClient(agent_status=COMPONENTS))
+    assert result.exit_code == 0
+    lines = result.stdout.splitlines()
     assert lines[0].split() == ['COMPONENT', 'DRIVER', 'STATE']
     assert lines[1].split() == ['power.psu', 'shellcmd', 'ON']
     assert lines[2].split() == ['storage.data', 'usbf', '???']
@@ -160,15 +135,19 @@ def test_cli_target_status_verbose(mtda_cli, capsys):
     assert lines[1].index('shellcmd') == lines[2].index('usbf')
 
 
-def test_cli_parses_verbose(mtda_cli, monkeypatch):
-    import sys
-    app = mtda_cli.Application()
-    calls = []
-    monkeypatch.setattr(app, 'target_status',
-                        lambda args: calls.append(args.verbose) or 0)
-    monkeypatch.setattr(sys, 'argv', ['mtda-cli', '-r', '192.0.2.1',
-                                      'target', 'status', '-v'])
-    with pytest.raises(SystemExit) as e:
-        app.main()
-    assert e.value.code == 0
-    assert calls == [True]
+@pytest.mark.parametrize('component,label', [
+    ({'kind': 'console', 'name': CONSTS.DEFAULT_INSTANCE}, 'console'),
+    ({'kind': 'storage', 'name': 'storage'}, 'storage'),
+    ({'kind': 'storage', 'name': 'data'}, 'storage.data'),
+])
+def test_component_label(component, label):
+    from mtda.cli.commands.agent import component_label
+    assert component_label(component) == label
+
+
+@pytest.mark.parametrize('argv', [['target', 'status', '-v'],
+                                  ['target', 'status', '--verbose']])
+def test_cli_no_verbose_status(argv):
+    client = FakeClient()
+    assert invoke(argv, client).exit_code == 2
+    assert client.calls == []

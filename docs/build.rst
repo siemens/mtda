@@ -81,14 +81,14 @@ The shared storage (``usb-sdmux``) may be initialized as follows::
 You may then instruct MTDA to boot from the shared storage drive::
 
     $ mtda-cli storage target
-    $ mtda-cli setenv boot-from-usb 1
+    $ mtda-cli env set boot-from-usb 1
     $ mtda-cli target on
 
 The extra storage is used the same way, selected with ``-n``::
 
-    $ mtda-cli storage -n data host
-    $ mtda-cli storage -n data write my-data.img
-    $ mtda-cli storage -n data target
+    $ mtda-cli storage host -n data
+    $ mtda-cli storage write -n data my-data.img
+    $ mtda-cli storage target -n data
 
 You may use VNC to access the emulated display (port 5900, no password).
 

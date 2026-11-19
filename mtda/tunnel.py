@@ -1,5 +1,5 @@
 # ---------------------------------------------------------------------------
-# Tunnels of the MTDA client (storage mount --local, video)
+# Tunnels of the MTDA client (storage mount, video view)
 # ---------------------------------------------------------------------------
 #
 # This software is a part of MTDA.
@@ -265,7 +265,7 @@ class VideoStreamTunnel(StreamTunnel):
 
 
 class LocalVideoProxy:
-    """Local TCP listener for VNC viewers (mtda-cli video): each
+    """Local TCP listener for VNC viewers (mtda-cli video view): each
     connection is relayed to the video of the agent through a
     VideoStreamTunnel of its own. A proxy serving in the background is
     described by a state file while it is active, so it may be found again

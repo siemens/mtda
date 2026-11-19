@@ -79,12 +79,15 @@ def test_strtobool():
 
 
 def _packaged_modules(package):
-    """Python modules debian/rules moves into the given package."""
+    """Python modules (and packages, i.e. directories) debian/rules moves
+    into the given package."""
     with open(os.path.join(ROOT, 'debian', 'rules')) as f:
         rules = f.read()
-    pattern = (r'mv debian/mtda-service\$\(MTDA_DIST\)/(\S+\.py) '
+    pattern = (r'mv debian/mtda-service\$\(MTDA_DIST\)/(\S+) '
                rf'debian/{package}\$\(MTDA_DIST\)/')
-    return re.findall(pattern, rules)
+    return [name for name in re.findall(pattern, rules)
+            if name.endswith('.py') or
+            os.path.isdir(os.path.join(ROOT, 'mtda', name))]
 
 
 def test_client_only_install_layout(tmp_path):
@@ -94,10 +97,16 @@ def test_client_only_install_layout(tmp_path):
     modules = _packaged_modules('mtda-common') + \
         _packaged_modules('mtda-client')
     assert 'client.py' in modules
+    assert 'cli' in modules
     for name in modules:
+        src = os.path.join(ROOT, 'mtda', name)
         dst = pkg / name
+        if os.path.isdir(src):
+            shutil.copytree(src, dst, ignore=shutil.ignore_patterns(
+                '__pycache__'))
+            continue
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(os.path.join(ROOT, 'mtda', name), dst)
+        shutil.copy(src, dst)
     console_dir = pkg / 'console'
 
     # Verify no server files are present
@@ -113,6 +122,7 @@ def test_client_only_install_layout(tmp_path):
         'from mtda.console.screen import ScreenOutput\n'
         'from mtda.console.input import ConsoleInput\n'
         'from mtda.console.remote import RemoteConsole\n'
+        'from mtda.cli import main\n'
         'assert __version__\n'
         'c = Client("192.0.2.1", session="client-only")\n'
         'assert c.remote() == "192.0.2.1"\n'

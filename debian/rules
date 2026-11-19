@@ -50,6 +50,7 @@ override_dh_auto_install:
 	install -m 0755 -d debian/mtda-client/usr/bin
 	mv debian/mtda-service/usr/bin/mtda-cli debian/mtda-client/usr/bin/
 	install -m 0755 -d debian/mtda-client$(MTDA_DIST)/
+	mv debian/mtda-service$(MTDA_DIST)/cli debian/mtda-client$(MTDA_DIST)/
 	mv debian/mtda-service$(MTDA_DIST)/client.py debian/mtda-client$(MTDA_DIST)/
 	mv debian/mtda-service$(MTDA_DIST)/tunnel.py debian/mtda-client$(MTDA_DIST)/
 	install -m 0755 -d debian/mtda-client$(MTDA_DIST)/console
@@ -57,6 +58,17 @@ override_dh_auto_install:
 	mv debian/mtda-service$(MTDA_DIST)/console/output.py debian/mtda-client$(MTDA_DIST)/console/
 	mv debian/mtda-service$(MTDA_DIST)/console/remote.py debian/mtda-client$(MTDA_DIST)/console/
 	mv debian/mtda-service$(MTDA_DIST)/console/screen.py debian/mtda-client$(MTDA_DIST)/console/
+	:
+	# Shell completion of mtda-cli (static: commands, options and files)
+	install -m 0755 -d debian/mtda-client/usr/share/bash-completion/completions
+	install -m 0755 -d debian/mtda-client/usr/share/zsh/vendor-completions
+	install -m 0755 -d debian/mtda-client/usr/share/fish/vendor_completions.d
+	PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 _MTDA_CLI_COMPLETE=bash_source python3 ./mtda-cli \
+		> debian/mtda-client/usr/share/bash-completion/completions/mtda-cli
+	PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 _MTDA_CLI_COMPLETE=zsh_source python3 ./mtda-cli \
+		> debian/mtda-client/usr/share/zsh/vendor-completions/_mtda-cli
+	PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 _MTDA_CLI_COMPLETE=fish_source python3 ./mtda-cli \
+		> debian/mtda-client/usr/share/fish/vendor_completions.d/mtda-cli.fish
 	:
 	install -m 0755 -d debian/mtda-common$(MTDA_DIST)/
 	install -m 0755 -d debian/mtda-common$(MTDA_DIST)/console

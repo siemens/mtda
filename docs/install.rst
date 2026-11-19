@@ -60,10 +60,10 @@ follows::
     $ cd mtda
     $ pip3 install --user .
 
-You may check your installation with the ``help`` command::
+You may check your installation with the ``--help`` option::
 
     $ export PATH=$HOME/.local/bin:$PATH
-    $ mtda-cli help
+    $ mtda-cli --help
 
 Using apt for installing mtda-docker and mtda-kvm
 -------------------------------------------------

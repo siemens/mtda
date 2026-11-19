@@ -9,14 +9,10 @@
 # SPDX-License-Identifier: MIT
 # ---------------------------------------------------------------------------
 
-import os
-import sys
-
 import pytest
 
 from mtda.client import Client
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 HOST = '192.0.2.1'  # TEST-NET-1, never resolved through Zeroconf
 
 
@@ -245,49 +241,36 @@ def test_default_session_used_by_client(machine, write_config):
 
 
 def test_cli_respects_config_remote(monkeypatch, write_config):
-    import importlib.util
-    from importlib.machinery import SourceFileLoader
-
-    loader = SourceFileLoader('mtda_cli', os.path.join(ROOT, 'mtda-cli'))
-    spec = importlib.util.spec_from_loader('mtda_cli', loader)
-    mtda_cli = importlib.util.module_from_spec(spec)
-    loader.exec_module(mtda_cli)
+    from cli_fakes import invoke
+    import mtda.client
+    from mtda.cli.commands import target
 
     cfg = write_config('[remote]\nhost = 192.0.2.42\n')
-    app = mtda_cli.Application()
-
-    # Intercept Client instantiation to inspect the arguments passed by CLI
+    remotes = []
     created_clients = []
-    orig_client = mtda_cli.Client
 
-    def fake_client(remote=None, **kwargs):
-        c = orig_client(remote, **kwargs)
-        created_clients.append(c)
-        return c
+    class FakeClient(Client):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            created_clients.append(self)
 
-    monkeypatch.setattr(mtda_cli, 'Client', fake_client)
-    monkeypatch.setattr(sys, 'argv',
-                        ['mtda-cli', '-c', cfg, 'target', 'on'])
+    def target_on(ctx):
+        remotes.append(ctx.agent)
+        return 0
 
+    monkeypatch.setattr(mtda.client, 'Client', FakeClient)
     # Exit before RPC call
-    monkeypatch.setattr(app, 'target_cmd', lambda args: 0)
-
+    monkeypatch.setattr(target.target_on, 'callback',
+                        target.pass_context(target_on))
     try:
-        with pytest.raises(SystemExit) as exc:
-            app.main()
-        assert exc.value.code == 0
-        assert app.remote == '192.0.2.42'
+        result = invoke(['-c', cfg, 'target', 'on'])
+        assert result.exit_code == 0, result.output
+        assert remotes == ['192.0.2.42']
 
         # Explicit -r on CLI overrides config file
-        app_explicit = mtda_cli.Application()
-        monkeypatch.setattr(app_explicit, 'target_cmd', lambda args: 0)
-        monkeypatch.setattr(sys, 'argv',
-                            ['mtda-cli', '-c', cfg, '-r', '192.0.2.99',
-                             'target', 'on'])
-        with pytest.raises(SystemExit) as exc:
-            app_explicit.main()
-        assert exc.value.code == 0
-        assert app_explicit.remote == '192.0.2.99'
+        result = invoke(['-c', cfg, '-r', '192.0.2.99', 'target', 'on'])
+        assert result.exit_code == 0
+        assert remotes[-1] == '192.0.2.99'
     finally:
         for c in created_clients:
             c.stop()

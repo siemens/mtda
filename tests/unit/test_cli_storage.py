@@ -9,71 +9,32 @@
 # SPDX-License-Identifier: MIT
 # ---------------------------------------------------------------------------
 
-import importlib.util
 import json
 import os
-from importlib.machinery import SourceFileLoader
-from types import SimpleNamespace
 
+import click
 import pytest
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
-
-
-@pytest.fixture(scope='module')
-def mtda_cli():
-    loader = SourceFileLoader('mtda_cli', os.path.join(ROOT, 'mtda-cli'))
-    spec = importlib.util.spec_from_loader('mtda_cli', loader)
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module
-
-
-class FakeClient:
-    """Records the calls made by the commands."""
-
-    def __init__(self, **results):
-        self.calls = []
-        self.results = results
-
-    def __getattr__(self, name):
-        if name.startswith('_'):
-            raise AttributeError(name)
-
-        def call(*args, **kwargs):
-            self.calls.append((name, args, kwargs))
-            result = self.results.get(name)
-            if callable(result):
-                result = result(*args, **kwargs)
-            elif isinstance(result, Exception):
-                raise result
-            return result
-        return call
+from cli_fakes import FakeClient, invoke
+from mtda.cli.commands import storage_local
 
 
 @pytest.fixture
-def app(mtda_cli):
-    app = mtda_cli.Application()
-    app.agent = FakeClient()
-    app.remote = 'agent'
-    return app
+def client():
+    return FakeClient()
 
 
-def args(**kwargs):
-    kwargs.setdefault('name', None)
-    return SimpleNamespace(**kwargs)
-
-
-def test_storage_info(app, capsys):
-    app.agent.results['storage_layout'] = {
+def test_storage_info(client):
+    client.results['storage_layout'] = {
         'format': 'qcow2', 'size': 8 * 1024**3, 'table': 'gpt',
         'fstype': None, 'label': None, 'partitions': [
             {'number': 1, 'size': 256 * 1024**2, 'fstype': 'vfat',
              'label': 'BOOT'},
             {'number': 2, 'size': 1024**2, 'fstype': None, 'label': None}]}
-    assert app.storage_info(args(name='data')) == 0
-    assert app.agent.calls == [('storage_layout', (), {'name': 'data'})]
-    out = capsys.readouterr().out.splitlines()
+    result = invoke(['storage', 'info', '-n', 'data'], client)
+    assert result.exit_code == 0
+    assert client.calls == [('storage_layout', (), {'name': 'data'})]
+    out = result.stdout.splitlines()
     assert out[0] == 'Format     : qcow2'
     assert out[1] == 'Size       : 8.00 GiB'
     assert out[2] == 'Partitions : gpt'
@@ -81,22 +42,24 @@ def test_storage_info(app, capsys):
     assert out[4].split() == ['p2', '1', 'MiB', '-']
 
 
-def test_storage_info_unpartitioned(app, capsys):
-    app.agent.results['storage_layout'] = {
+def test_storage_info_unpartitioned(client):
+    client.results['storage_layout'] = {
         'format': 'raw', 'size': 1024**2, 'table': None, 'fstype': 'ext4',
         'label': 'data', 'partitions': []}
-    assert app.storage_info(args()) == 0
-    assert 'File system: ext4 (data)' in capsys.readouterr().out
+    result = invoke(['storage', 'info'], client)
+    assert result.exit_code == 0
+    assert 'File system: ext4 (data)' in result.stdout
 
 
-def test_storage_info_error(app, capsys):
-    app.agent.results['storage_layout'] = RuntimeError('not attached')
-    assert app.storage_cmd(args(subcommand='info')) == 1
-    assert 'not attached' in capsys.readouterr().err
+def test_storage_info_error(client):
+    client.results['storage_layout'] = RuntimeError('not attached')
+    result = invoke(['storage', 'info'], client)
+    assert result.exit_code == 1
+    assert 'not attached' in result.stderr
 
 
-def test_storage_list(app, capsys):
-    app.agent.results['storage_list'] = [
+def test_storage_list(client):
+    client.results['storage_list'] = [
         ('primary', 'qemu', True),
         ('data', 'qemu', False),
         ('backup', 'qemu', False),
@@ -128,11 +91,12 @@ def test_storage_list(app, capsys):
             }
         raise RuntimeError('shared storage not attached to host')
 
-    app.agent.results['storage_status'] = fake_status
-    app.agent.results['storage_layout'] = fake_layout
+    client.results['storage_status'] = fake_status
+    client.results['storage_layout'] = fake_layout
 
-    assert app.storage_cmd(args(subcommand='list')) == 0
-    lines = capsys.readouterr().out.splitlines()
+    result = invoke(['storage', 'list'], client)
+    assert result.exit_code == 0
+    lines = result.stdout.splitlines()
     assert lines[0].split() == ['NAME', 'DRIVER', 'ATTACHED', 'SIZE',
                                 'PARTITIONS']
     assert lines[1].split() == ['*', 'primary', 'qemu', 'host', '8.00', 'GiB',
@@ -140,12 +104,48 @@ def test_storage_list(app, capsys):
     assert lines[2].split() == ['data', 'qemu', 'target', '-', '-']
     assert lines[3].split() == ['backup', 'qemu', 'host', '1.00', 'GiB',
                                 'none', '(ext4)']
+    # columns are aligned
+    assert lines[0].index('DRIVER') == lines[1].index('qemu') == \
+        lines[2].index('qemu')
 
 
-def test_storage_list_empty(app, capsys):
-    app.agent.results['storage_list'] = []
-    assert app.storage_cmd(args(subcommand='list')) == 0
-    assert capsys.readouterr().out == ''
+def test_storage_list_empty(client):
+    client.results['storage_list'] = []
+    result = invoke(['storage', 'list'], client)
+    assert result.exit_code == 0
+    assert result.stdout == ''
+
+
+@pytest.mark.parametrize('verb,method,message', [
+    ('host', 'storage_to_host', 'to the host'),
+    ('target', 'storage_to_target', 'to the target'),
+    ('commit', 'storage_commit', 'could not commit'),
+    ('rollback', 'storage_rollback', 'could not rollback'),
+])
+def test_storage_switches(client, verb, method, message):
+    client.results[method] = True
+    result = invoke(['storage', verb, '-n', 'data'], client)
+    assert result.exit_code == 0
+    assert client.calls == [(method, (), {'name': 'data'})]
+    client.results[method] = False
+    result = invoke(['storage', verb], client)
+    assert result.exit_code == 1
+    assert message in result.stderr
+
+
+def test_storage_write(client, tmp_path):
+    image = tmp_path / 'image.wic'
+    image.write_bytes(b'')
+    result = invoke(['storage', 'write', str(image), '-n', 'data'], client)
+    assert result.exit_code == 0
+    assert client.calls[1] == ('storage_write_image', (str(image),),
+                               {'name': 'data'})
+    # the screen showing the progress is detached
+    assert client.calls[-1] == ('console_remote', (None, None), {})
+    client.results['storage_write_image'] = OSError('no space left')
+    result = invoke(['storage', 'write', str(image)], client)
+    assert result.exit_code == 1
+    assert "'storage write' failed! (no space left)" in result.stderr
 
 
 @pytest.mark.parametrize('part,mountpoint,expected', [
@@ -156,59 +156,58 @@ def test_storage_list_empty(app, capsys):
     ('/mnt/x', None, (None, '/mnt/x')),
     ('p1', '/mnt/x', ('p1', '/mnt/x')),
 ])
-def test_mount_targets(app, part, mountpoint, expected):
-    assert app._mount_targets(part, mountpoint) == expected
+def test_mount_targets(part, mountpoint, expected):
+    assert storage_local.mount_targets(part, mountpoint) == expected
 
 
-def test_mount_targets_relative(app, tmp_path):
-    assert app._mount_targets('mnt', None) == (None, str(tmp_path / 'mnt'))
+def test_mount_targets_relative(tmp_path):
+    assert storage_local.mount_targets('mnt', None) == \
+        (None, str(tmp_path / 'mnt'))
 
 
-def test_mount_targets_invalid_partition(app):
-    with pytest.raises(RuntimeError, match="invalid partition 'x'"):
-        app._mount_targets('x', '/mnt')
+def test_mount_targets_invalid_partition():
+    with pytest.raises(click.UsageError, match="invalid partition 'x'"):
+        storage_local.mount_targets('x', '/mnt')
 
 
-def mount_args(**kwargs):
-    defaults = dict(subcommand='mount', remote_mount=False, foreground=False,
-                    ro=False, ready_fd=None, part=None, mountpoint=None)
-    if 'remote' in kwargs and 'remote_mount' not in kwargs:
-        kwargs['remote_mount'] = kwargs.pop('remote')
-    defaults.update(kwargs)
-    return args(**defaults)
+def test_mount_on_agent(client):
+    client.results['storage_mount'] = ['/media/mtda/storage/p1']
+    result = invoke(['storage', 'mount', 'p1', '--on-agent', '--ro', '-n',
+                     'data'], client)
+    assert result.exit_code == 0
+    assert client.calls == [('storage_mount', ('p1',),
+                             {'readonly': True, 'name': 'data'})]
+    assert result.stdout == '/media/mtda/storage/p1\n'
 
 
-def test_mount_remote(app, capsys):
-    app.agent.results['storage_mount'] = ['/media/mtda/storage/p1']
-    assert app.storage_cmd(mount_args(remote=True, part='p1', ro=True,
-                                      name='data')) == 0
-    assert app.agent.calls == [('storage_mount', ('p1',),
-                                {'readonly': True, 'name': 'data'})]
-    assert capsys.readouterr().out == '/media/mtda/storage/p1\n'
-
-
-@pytest.mark.parametrize('kwargs,error', [
-    ({'mountpoint': '/mnt'}, 'mount point'),
-    ({'foreground': True}, '--foreground'),
+@pytest.mark.parametrize('argv,error', [
+    (['/mnt'], 'mount point'),
+    (['--foreground'], '--foreground'),
 ])
-def test_mount_remote_invalid(app, capsys, kwargs, error):
-    assert app.storage_cmd(mount_args(remote=True, **kwargs)) == 1
-    assert error in capsys.readouterr().err
-    assert app.agent.calls == []
+def test_mount_on_agent_invalid(client, argv, error):
+    result = invoke(['storage', 'mount', '--on-agent'] + argv, client)
+    assert result.exit_code == 2
+    assert error in result.stderr
+    assert client.calls == []
 
 
-def test_mount_local_requirements(app, capsys, monkeypatch):
+def test_mount_local_requirements(client, monkeypatch):
     from mtda.tunnel import LocalMount
 
     def check():
         raise RuntimeError('local mounts require root privileges')
 
     monkeypatch.setattr(LocalMount, 'check_requirements', check)
-    assert app.storage_cmd(mount_args()) == 1
-    assert 'root privileges' in capsys.readouterr().err
+    result = invoke(['storage', 'mount'], client)
+    assert result.exit_code == 1
+    assert 'root privileges' in result.stderr
 
 
-def test_mount_local_foreground(app, mtda_cli, capsys, monkeypatch):
+def no_background(*args, **kwargs):
+    pytest.fail('background')
+
+
+def test_mount_local_foreground(client, monkeypatch):
     created = []
 
     class Mount:
@@ -229,62 +228,78 @@ def test_mount_local_foreground(app, mtda_cli, capsys, monkeypatch):
             pass
 
     monkeypatch.setattr('mtda.tunnel.LocalMount', Mount)
-    monkeypatch.setattr(app, '_mount_in_background',
-                        lambda storage: pytest.fail('background'))
-    app.agent.results['storage_name'] = 'storage'
+    monkeypatch.setattr(storage_local.background, 'run_detached',
+                        no_background)
+    client.results['storage_name'] = 'storage'
     signals = []
-    monkeypatch.setattr(mtda_cli.signal, 'signal',
+    monkeypatch.setattr(storage_local.background.signal, 'signal',
                         lambda signum, handler: signals.append(signum))
-    assert app.storage_cmd(mount_args(foreground=True, part='p1')) == 0
+    result = invoke(['storage', 'mount', 'p1', '--foreground'], client)
+    assert result.exit_code == 0
     assert created == [('agent', 'storage', 'p1', None, False)]
-    out = capsys.readouterr().out
+    out = result.stdout
     assert "storage 'storage' of agent attached to /dev/nbd1" in out
     assert 'mounted on /media/mtda/agent/storage/p1' in out
     assert "storage 'storage' unmounted (signal 2)" in out
     assert signals
 
 
-def test_mount_local_background(app, capsys, monkeypatch):
+def test_mount_local_background(client, monkeypatch):
     from mtda.tunnel import LocalMount
     monkeypatch.setattr(LocalMount, 'check_requirements', lambda: None)
-    app.agent.results['storage_name'] = 'data'
+    client.results.update(storage_name='data', session='alice@laptop')
     started = []
-    monkeypatch.setattr(app, '_mount_in_background',
-                        lambda storage: started.append(storage) or 0)
-    assert app.storage_cmd(mount_args(name='data')) == 0
-    assert started == ['data']
+
+    def run_detached(ctx, log, failure, timeout, task, params=None):
+        started.append((log, ctx.client.session(), task, params))
+        return {'device': '/dev/nbd2', 'mountpoints': ['/m/p1']}
+
+    monkeypatch.setattr(storage_local.background, 'run_detached',
+                        run_detached)
+    result = invoke(['storage', 'mount', '-n', 'data'], client)
+    assert result.exit_code == 0
+    assert started == [(LocalMount.log_file('agent', 'data'),
+                        'alice@laptop', 'storage.mount',
+                        {'storage': 'data', 'part': None,
+                         'mountpoint': None, 'ro': False})]
+    assert 'mounted on /m/p1' in result.stdout
 
 
-def test_umount_remote(app, capsys, monkeypatch):
+def test_umount_remote(client, monkeypatch):
     from mtda.tunnel import LocalMount
     monkeypatch.setattr(LocalMount, 'load', lambda agent, storage: None)
-    app.agent.results.update(storage_name='storage', storage_release=True)
-    assert app.storage_cmd(args(subcommand='umount', force=False)) == 0
-    assert app.agent.calls[-1] == ('storage_release', (),
-                                   {'force': False, 'name': 'storage'})
+    client.results.update(storage_name='storage', storage_release=True)
+    result = invoke(['storage', 'umount'], client)
+    assert result.exit_code == 0
+    assert client.calls[-1] == ('storage_release', (),
+                                {'force': False, 'name': 'storage'})
 
 
-def test_umount_not_mounted(app, capsys, monkeypatch):
+def test_umount_not_mounted(client, monkeypatch):
     from mtda.tunnel import LocalMount
     monkeypatch.setattr(LocalMount, 'load', lambda agent, storage: None)
-    app.agent.results.update(storage_name='storage', storage_release=False)
-    assert app.storage_cmd(args(subcommand='umount', force=False)) == 1
-    assert "storage 'storage' is not mounted" in capsys.readouterr().err
+    client.results.update(storage_name='storage', storage_release=False)
+    result = invoke(['storage', 'umount'], client)
+    assert result.exit_code == 1
+    assert "storage 'storage' is not mounted" in result.stderr
 
 
 @pytest.mark.parametrize('force', [False, True])
-def test_umount_local(app, monkeypatch, force):
+def test_umount_local(client, monkeypatch, force):
     from mtda.tunnel import LocalMount
     unmounted = []
     monkeypatch.setattr(LocalMount, 'load', lambda agent, storage: {})
     monkeypatch.setattr(LocalMount, 'unmount',
                         lambda agent, storage, force: unmounted.append(
                             (agent, storage, force)) or True)
-    app.agent.results.update(storage_name='storage', storage_release=False)
-    assert app.storage_cmd(args(subcommand='umount', force=force)) == 0
+    client.results.update(storage_name='storage', storage_release=False)
+    argv = ['storage', 'umount', '-n', 'storage']
+    result = invoke(argv + (['--force'] if force else []), client)
+    assert result.exit_code == 0
     assert unmounted == [('agent', 'storage', force)]
+    assert ('storage_name', ('storage',), {}) in client.calls
     # the agent is only asked to release the storage when forced
-    released = [c for c in app.agent.calls if c[0] == 'storage_release']
+    released = [c for c in client.calls if c[0] == 'storage_release']
     assert released == ([('storage_release', (),
                           {'force': True, 'name': 'storage'})]
                         if force else [])
@@ -295,128 +310,114 @@ def test_umount_local(app, monkeypatch, force):
     ({'error': 'no free NBD device'}, 1),
     (None, 1),
 ])
-def test_mount_in_background(app, mtda_cli, capsys, monkeypatch, tmp_path,
-                             result, status):
+def test_mount_in_background(client, monkeypatch, tmp_path, result, status):
+    import io
+    import sys
     import mtda.tunnel
+    from mtda.cli import background
     monkeypatch.setattr(mtda.tunnel, 'RUN_DIR', str(tmp_path / 'run'))
-    monkeypatch.setattr(mtda_cli.sys, 'argv',
-                        ['mtda-cli', '-r', 'agent', 'storage', 'mount'])
-    app.agent.results['session'] = 'alice@laptop'
+    monkeypatch.setattr(mtda.tunnel.LocalMount, 'check_requirements',
+                        lambda: None)
+    client.results.update(session='alice@laptop', storage_name='storage')
     started = []
 
+    class Stdin(io.BytesIO):
+        def __init__(self, dup_fd):
+            super().__init__()
+            self._dup_fd = dup_fd
+
+        def close(self):
+            try:
+                spec = json.loads(self.getvalue())
+                entry = started[-1]
+                entry['spec'] = spec
+                assert entry['kwargs']['pass_fds'] == (spec['ready_fd'],)
+                if result is not None:
+                    os.write(self._dup_fd, json.dumps(result).encode())
+            finally:
+                os.close(self._dup_fd)
+                super().close()
+
     class Popen:
-        def __init__(self, cmd, env=None, pass_fds=(), **kwargs):
-            started.append((cmd, env, kwargs))
-            fd = int(cmd[cmd.index('--ready-fd') + 1])
-            assert pass_fds == (fd,)
-            if result is not None:
-                os.write(fd, json.dumps(result).encode())
+        def __init__(self, cmd, env=None, stdin=None, **kwargs):
+            assert cmd == [sys.executable, '-m', 'mtda.cli.background']
+            assert stdin == background.subprocess.PIPE
+            dup_fd = os.dup(kwargs['pass_fds'][0])
+            self.stdin = Stdin(dup_fd)
+            started.append({'cmd': cmd, 'env': env, 'kwargs': kwargs,
+                            'spec': None})
 
         def kill(self):
             pass
 
-    monkeypatch.setattr(mtda_cli.subprocess, 'Popen', Popen)
-    assert app._mount_in_background('storage') == status
-    cmd, env, kwargs = started[0]
-    assert cmd[2:7] == ['-r', 'agent', 'storage', 'mount', '--foreground']
-    assert env['MTDA_SESSION'] == 'alice@laptop'
-    assert kwargs['start_new_session'] is True
-    out, err = capsys.readouterr()
+    monkeypatch.setattr(background.subprocess, 'Popen', Popen)
+    res = invoke(['storage', 'mount', '--', 'p1', '/tmp/-dir'], client)
+    assert res.exit_code == status
+    entry = started[0]
+    assert entry['env']['MTDA_SESSION'] == 'alice@laptop'
+    assert entry['kwargs']['start_new_session'] is True
+    assert entry['spec']['task'] == 'storage.mount'
+    assert entry['spec']['remote'] == 'agent'
+    assert entry['spec']['params'] == {
+        'storage': 'storage', 'part': 'p1',
+        'mountpoint': '/tmp/-dir', 'ro': False}
     if status == 0:
-        assert 'attached to /dev/nbd2' in out
-        assert 'mounted on /m/p1' in out
+        assert 'attached to /dev/nbd2' in res.stdout
+        assert 'mounted on /m/p1' in res.stdout
     elif result is None:
-        assert 'the mount failed (see' in err
+        assert 'the mount failed (see' in res.stderr
     else:
-        assert 'no free NBD device' in err
+        assert 'no free NBD device' in res.stderr
 
 
-@pytest.mark.parametrize('message,hint', [
-    ("shared storage in use (mounted by me@host)",
-     "('mtda-cli storage umount')"),
-    ("shared storage 'data' in use (exported to me@host)",
-     "('mtda-cli storage -n data umount')"),
-    ("shared storage in use (mounted by bob)", None),
-    ("shared storage in use (written by me@host)", None),
-    ("shared storage in use (mounted by me@host), run 'storage umount' "
-     "first", None),
+def test_report_ready():
+    from mtda.cli import background
+    r, w = os.pipe()
+    background.report_ready(w, {'device': '/dev/nbd0'})
+    with os.fdopen(r) as f:
+        assert json.load(f) == {'device': '/dev/nbd0'}
+
+
+@pytest.mark.parametrize('argv,expected', [
+    ([], (None, False, False)),
+    (['--user', '--ro', '--foreground'], ('', True, True)),
+    (['--user', 'alice'], ('alice', False, False)),
 ])
-def test_refusal_hints_umount(app, capsys, message, hint):
-    app.agent.results['session'] = 'me@host'
-    app.agent.results['target_on'] = RuntimeError(message)
-    assert app.target_cmd(args(subcommand='on')) == 1
-    err = capsys.readouterr().err.splitlines()
-    assert err[0] == message
-    if hint is None:
-        assert len(err) == 1
+def test_storage_connect_args(client, monkeypatch, argv, expected):
+    created = []
+    users = []
+    detached = []
+
+    class Mount:
+        @staticmethod
+        def check_requirements():
+            pass
+
+        def __init__(self, client, agent, storage, readonly=False,
+                     mount=True, owner=None):
+            created.append((owner, readonly))
+
+    monkeypatch.setattr('mtda.tunnel.LocalMount', Mount)
+    monkeypatch.setattr('mtda.blockdev.resolve_user',
+                        lambda user: users.append(user) or 1001)
+    monkeypatch.setattr(storage_local, 'serve_in_background',
+                        lambda ctx, storage, task, params:
+                        detached.append((storage, task, params)) or 0)
+    monkeypatch.setattr(storage_local, 'serve', lambda *args, **kwargs: 0)
+    client.results['storage_name'] = 'storage'
+    result = invoke(['storage', 'connect'] + argv, client)
+    assert result.exit_code == 0, result.stderr
+    user, ro, foreground = expected
+    assert users == ([] if user is None else [user])
+    if foreground:
+        assert (created, detached) == ([(user, ro)], [])
     else:
-        assert err[1].endswith(hint)
-        assert 'mounted by this session' in err[1]
+        assert (created, detached) == (
+            [], [('storage', 'storage.connect',
+                  {'storage': 'storage', 'ro': ro, 'user': user})])
 
 
-def test_storage_mount_cli_args(mtda_cli, monkeypatch):
-    """Ensure that 'storage mount --remote/--local' does not overwrite global -r/--remote."""
-    created_clients = []
-    client_remotes = []
-    orig_client = mtda_cli.Client
-
-    def fake_client(remote=None, **kwargs):
-        client_remotes.append(remote)
-        c = orig_client(remote, **kwargs)
-        created_clients.append(c)
-        return c
-
-    monkeypatch.setattr(mtda_cli, 'Client', fake_client)
-
-    app = mtda_cli.Application()
-    captured_args = []
-    monkeypatch.setattr(app, 'storage_mount', lambda a: captured_args.append(a) or 0)
-
-    # 1. With top-level -r agent and subcommand --remote
-    monkeypatch.setattr(mtda_cli.sys, 'argv',
-                        ['mtda-cli', '-r', 'agent', 'storage', 'mount', '--remote', 'p1'])
-    try:
-        with pytest.raises(SystemExit) as exc:
-            app.main()
-        assert exc.value.code == 0
-        assert client_remotes[-1] == 'agent'
-        assert captured_args[-1].remote_mount is True
-        assert captured_args[-1].part == 'p1'
-
-        # 2. With top-level -r agent and default (local mount)
-        app2 = mtda_cli.Application()
-        monkeypatch.setattr(app2, 'storage_mount', lambda a: captured_args.append(a) or 0)
-        monkeypatch.setattr(mtda_cli.sys, 'argv',
-                            ['mtda-cli', '-r', 'agent', 'storage', 'mount', 'p1', '/mnt'])
-        with pytest.raises(SystemExit) as exc:
-            app2.main()
-        assert exc.value.code == 0
-        assert client_remotes[-1] == 'agent'
-        assert captured_args[-1].remote_mount is False
-
-        # 3. Without top-level -r, with subcommand --remote
-        app3 = mtda_cli.Application()
-        monkeypatch.setattr(app3, 'storage_mount', lambda a: captured_args.append(a) or 0)
-        monkeypatch.setattr(mtda_cli.sys, 'argv',
-                            ['mtda-cli', 'storage', 'mount', '--remote', 'p1'])
-        with pytest.raises(SystemExit) as exc:
-            app3.main()
-        assert exc.value.code == 0
-        assert client_remotes[-1] is None
-        assert captured_args[-1].remote_mount is True
-    finally:
-        for c in created_clients:
-            c.stop()
-
-
-def connect_args(**kwargs):
-    defaults = dict(subcommand='connect', foreground=False, ro=False,
-                    user=None, ready_fd=None)
-    defaults.update(kwargs)
-    return args(**defaults)
-
-
-def test_connect_foreground(app, mtda_cli, capsys, monkeypatch):
+def test_connect_foreground(client, monkeypatch):
     from mtda.blockdev import Layout, Partition
     created = []
 
@@ -443,16 +444,17 @@ def test_connect_foreground(app, mtda_cli, capsys, monkeypatch):
 
     monkeypatch.setattr('mtda.tunnel.LocalMount', Mount)
     monkeypatch.setattr('mtda.blockdev.resolve_user', lambda user: 1001)
-    monkeypatch.setattr(app, '_mount_in_background',
-                        lambda storage: pytest.fail('background'))
-    app.agent.results['storage_name'] = 'storage'
+    monkeypatch.setattr(storage_local.background, 'run_detached',
+                        no_background)
+    client.results['storage_name'] = 'storage'
     signals = []
-    monkeypatch.setattr(mtda_cli.signal, 'signal',
+    monkeypatch.setattr(storage_local.background.signal, 'signal',
                         lambda signum, handler: signals.append(signum))
-    assert app.storage_cmd(
-        connect_args(foreground=True, ro=True, user='alice')) == 0
+    result = invoke(['storage', 'connect', '--foreground', '--ro', '--user',
+                     'alice'], client)
+    assert result.exit_code == 0
     assert created == [('agent', 'storage', True, False, 'alice')]
-    out = capsys.readouterr().out.splitlines()
+    out = result.stdout.splitlines()
     assert out[0] == "storage 'storage' of agent connected to /dev/nbd1"
     assert out[1].split() == ['/dev/nbd1p1', '256', 'MiB', 'vfat', 'BOOT']
     assert out[2].split() == ['/dev/nbd1p2', '512', 'MiB', 'ext4', 'root']
@@ -461,84 +463,99 @@ def test_connect_foreground(app, mtda_cli, capsys, monkeypatch):
     assert signals
 
 
-def test_connect_user_validation_before_background(app, capsys, monkeypatch):
+def test_connect_user_validation_before_background(client, monkeypatch):
     from mtda.tunnel import LocalMount
     monkeypatch.setattr(LocalMount, 'check_requirements', lambda: None)
     monkeypatch.delenv('SUDO_USER', raising=False)
-    monkeypatch.setattr(app, '_mount_in_background',
-                        lambda storage: pytest.fail('background'))
-    assert app.storage_cmd(connect_args(user='')) == 1
-    assert 'SUDO_USER is not set' in capsys.readouterr().err
+    monkeypatch.setattr(storage_local.background, 'run_detached',
+                        no_background)
+    result = invoke(['storage', 'connect', '--user'], client)
+    assert result.exit_code == 1
+    assert 'SUDO_USER is not set' in result.stderr
 
 
-def test_connect_in_background(app, mtda_cli, capsys, monkeypatch, tmp_path):
+def test_connect_in_background(client, monkeypatch, tmp_path):
+    import io
+    import sys
     import mtda.tunnel
+    from mtda.cli import background
     monkeypatch.setattr(mtda.tunnel, 'RUN_DIR', str(tmp_path / 'run'))
-    monkeypatch.setattr(mtda_cli.sys, 'argv',
-                        ['mtda-cli', '-r', 'agent', 'storage', 'connect',
-                         '--user'])
-    app.agent.results['session'] = 'alice@laptop'
+    monkeypatch.setattr(mtda.tunnel.LocalMount, 'check_requirements',
+                        lambda: None)
+    monkeypatch.setattr('mtda.blockdev.resolve_user', lambda user: 1001)
+    client.results.update(session='alice@laptop', storage_name='storage')
     started = []
     result = {'device': '/dev/nbd2',
               'partitions': [{'path': '/dev/nbd2p1', 'size': 256 * 1024**2,
                               'fstype': 'vfat', 'label': 'BOOT'}]}
 
+    class Stdin(io.BytesIO):
+        def __init__(self, dup_fd):
+            super().__init__()
+            self._dup_fd = dup_fd
+
+        def close(self):
+            try:
+                spec = json.loads(self.getvalue())
+                started[-1]['spec'] = spec
+                os.write(self._dup_fd, json.dumps(result).encode())
+            finally:
+                os.close(self._dup_fd)
+                super().close()
+
     class Popen:
-        def __init__(self, cmd, env=None, pass_fds=(), **kwargs):
-            started.append((cmd, env, kwargs))
-            fd = int(cmd[cmd.index('--ready-fd') + 1])
-            os.write(fd, json.dumps(result).encode())
+        def __init__(self, cmd, env=None, stdin=None, **kwargs):
+            assert cmd == [sys.executable, '-m', 'mtda.cli.background']
+            assert stdin == background.subprocess.PIPE
+            dup_fd = os.dup(kwargs['pass_fds'][0])
+            self.stdin = Stdin(dup_fd)
+            started.append({'cmd': cmd, 'env': env, 'kwargs': kwargs,
+                            'spec': None})
 
         def kill(self):
             pass
 
-    monkeypatch.setattr(mtda_cli.subprocess, 'Popen', Popen)
-    assert app._mount_in_background('storage') == 0
-    cmd, env, kwargs = started[0]
-    assert cmd[2:8] == ['-r', 'agent', 'storage', 'connect', '--user',
-                        '--foreground']
-    out = capsys.readouterr().out
-    assert "storage 'storage' of agent connected to /dev/nbd2" in out
-    assert '/dev/nbd2p1' in out
+    monkeypatch.setattr(background.subprocess, 'Popen', Popen)
+    res = invoke(['storage', 'connect', '--user'], client)
+    assert res.exit_code == 0
+    spec = started[0]['spec']
+    assert spec['task'] == 'storage.connect'
+    assert spec['params'] == {'storage': 'storage', 'ro': False, 'user': ''}
+    assert "storage 'storage' of agent connected to /dev/nbd2" in res.stdout
+    assert '/dev/nbd2p1' in res.stdout
 
 
-def test_disconnect_not_connected(app, capsys, monkeypatch):
+def test_disconnect_not_connected(client, monkeypatch):
     from mtda.tunnel import LocalMount
     monkeypatch.setattr(LocalMount, 'load', lambda agent, storage: None)
-    app.agent.results.update(storage_name='storage', storage_release=False)
-    assert app.storage_cmd(args(subcommand='disconnect', force=False)) == 1
-    assert "storage 'storage' is not connected" in capsys.readouterr().err
+    client.results.update(storage_name='storage', storage_release=False)
+    result = invoke(['storage', 'disconnect'], client)
+    assert result.exit_code == 1
+    assert "storage 'storage' is not connected" in result.stderr
 
 
-def test_storage_connect_cli_args(mtda_cli, monkeypatch):
-    created_clients = []
-    orig_client = mtda_cli.Client
+def test_name_after_verb_only(client):
+    result = invoke(['storage', '-n', 'data', 'info'], client)
+    assert result.exit_code == 2
+    assert client.calls == []
 
-    def fake_client(remote=None, **kwargs):
-        c = orig_client(remote, **kwargs)
-        created_clients.append(c)
-        return c
 
-    monkeypatch.setattr(mtda_cli, 'Client', fake_client)
+def test_mount_remote_option_is_global(monkeypatch):
+    """-r/--remote is the agent address, also after 'storage mount'."""
+    import mtda.client
+    remotes = []
 
-    captured = []
-    try:
-        for argv, expected in [
-            (['mtda-cli', 'storage', 'connect'], (None, False, False)),
-            (['mtda-cli', 'storage', 'connect', '--user', '--ro',
-              '--foreground'], ('', True, True)),
-            (['mtda-cli', 'storage', 'connect', '--user', 'alice'],
-             ('alice', False, False)),
-        ]:
-            app = mtda_cli.Application()
-            monkeypatch.setattr(app, 'storage_connect',
-                                lambda a: captured.append(a) or 0)
-            monkeypatch.setattr(mtda_cli.sys, 'argv', argv)
-            with pytest.raises(SystemExit) as exc:
-                app.main()
-            assert exc.value.code == 0
-            a = captured[-1]
-            assert (a.user, a.ro, a.foreground) == expected
-    finally:
-        for c in created_clients:
-            c.stop()
+    class Client(FakeClient):
+        def __init__(self, remote=None, **kwargs):
+            super().__init__(storage_mount=[])
+            remotes.append(remote)
+
+        def remote(self):
+            return remotes[-1]
+
+    monkeypatch.setattr(mtda.client, 'Client', Client)
+    result = invoke(['-r', 'agent', 'storage', 'mount', '--on-agent', 'p1'])
+    assert result.exit_code == 0, result.stderr
+    assert remotes == ['agent']
+    result = invoke(['storage', 'mount', '--remote', 'x'])
+    assert result.exit_code == 2

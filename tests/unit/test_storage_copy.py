@@ -513,30 +513,23 @@ def test_client_local_copy(client, tmp_path):
         client.storage_copy(str(tmp_path / 'a'), './b:c')
 
 
-def test_cli_copy(tmp_path, capsys):
-    from test_cli_storage import FakeClient, args
-    import importlib.util
-    from importlib.machinery import SourceFileLoader
-    root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..',
-                                        '..'))
-    loader = SourceFileLoader('mtda_cli', os.path.join(root, 'mtda-cli'))
-    spec = importlib.util.spec_from_loader('mtda_cli', loader)
-    mtda_cli = importlib.util.module_from_spec(spec)
-    loader.exec_module(mtda_cli)
-    app = mtda_cli.Application()
-    app.agent = FakeClient(storage_copy=(':p1:/x', 2048))
-    assert app.storage_cmd(args(subcommand='copy', source='x',
-                                destination=':p1:/', owner='root',
-                                group=None, perms=None)) == 0
-    assert app.agent.calls == [('storage_copy', ('x', ':p1:/'),
-                                {'owner': 'root', 'group': None,
-                                 'perms': None, 'name': None})]
-    assert capsys.readouterr().out == 'x -> :p1:/x (2 KiB)\n'
-    app.agent = FakeClient(storage_copy=FileNotFoundError('x: missing'))
-    assert app.storage_cmd(args(subcommand='copy', source='x',
-                                destination=':p1:/', owner=None,
-                                group=None, perms=None)) == 1
-    assert 'x: missing' in capsys.readouterr().err
+def test_cli_copy():
+    from cli_fakes import FakeClient, invoke
+    client = FakeClient(storage_copy=(':p1:/x', 2048))
+    result = invoke(['storage', 'copy', 'x', ':p1:/', '--owner', 'root'],
+                    client)
+    assert result.exit_code == 0
+    assert client.calls == [('storage_copy', ('x', ':p1:/'),
+                             {'owner': 'root', 'group': None,
+                              'perms': None, 'name': None})]
+    assert result.stdout == 'x -> :p1:/x (2 KiB)\n'
+    client = FakeClient(storage_copy=FileNotFoundError('x: missing'))
+    result = invoke(['storage', 'copy', 'x', 'data:p1:/', '-n', 'data',
+                     '--group', 'adm', '--perms', '0600'], client)
+    assert result.exit_code == 1
+    assert client.calls[0][2] == {'owner': None, 'group': 'adm',
+                                  'perms': '0600', 'name': 'data'}
+    assert "'storage copy' failed! (x: missing)" in result.stderr
 
 
 def test_copy_over_grpc(server, write_config, tmp_path):

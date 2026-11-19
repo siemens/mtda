@@ -1,5 +1,5 @@
 # ---------------------------------------------------------------------------
-# Unit tests for the configuration files and the config command
+# Unit tests for the configuration files and the agent config command
 # ---------------------------------------------------------------------------
 #
 # This software is a part of MTDA.
@@ -9,19 +9,15 @@
 # SPDX-License-Identifier: MIT
 # ---------------------------------------------------------------------------
 
-import importlib.util
 import os
-import sys
-from importlib.machinery import SourceFileLoader
 from types import SimpleNamespace
 
 import pytest
 
+from cli_fakes import FakeClient, invoke
 from mtda.client import Client, _GrpcImpl
 from mtda.config import SOURCE, load_config_files
 from mtda.grpc import mtda_pb2
-
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 
 
 def test_explicit_files(write_config, tmp_path):
@@ -150,16 +146,7 @@ def test_over_grpc(running_server, write_config, tmp_path):
         grpc_server.stop(grace=1)
 
 
-# -- mtda-cli -----------------------------------------------------------------
-
-@pytest.fixture(scope='module')
-def mtda_cli():
-    loader = SourceFileLoader('mtda_cli', os.path.join(ROOT, 'mtda-cli'))
-    spec = importlib.util.spec_from_loader('mtda_cli', loader)
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module
-
+# -- mtda-cli agent config ----------------------------------------------------
 
 REMOTE = {'source': 'defaults',
           'files': [('mtda.ini', False), ('/etc/mtda/config', True),
@@ -167,48 +154,15 @@ REMOTE = {'source': 'defaults',
           'content': '[storage]\ndriver = usbf\ndevice = /dev/sda\n\n'}
 
 
-class FakeClient:
-    def __init__(self, config, remote=REMOTE):
-        self.config = SimpleNamespace(loaded=config)
-        self._remote = remote
-
-    def config_get(self):
-        return self._remote
-
-    def remote(self):
-        return 'rpi4-1'
-
-    def ctrlport(self):
-        return 5556
-
-
-def args(remote=False, skip_header=False):
-    return SimpleNamespace(config_remote=remote, skip_header=skip_header)
-
-
 @pytest.fixture
-def app(mtda_cli, write_config, tmp_path):
-    app = mtda_cli.Application()
-    path = write_config('[main]\ndebug = 1\n')
-    app.agent = FakeClient(load_config_files(
-        [path, str(tmp_path / 'missing.ini')]))
-    return app
+def client():
+    return FakeClient(config_get=REMOTE, remote='rpi4-1', ctrlport=5556)
 
 
-def test_local(app, tmp_path, capsys):
-    assert app.config_cmd(args()) == 0
-    lines = capsys.readouterr().out.splitlines()
-    assert lines[0].startswith('# mtda configuration of the client on ')
-    assert lines[1] == '# files from command line, later ones take ' \
-                       'precedence:'
-    assert lines[2] == f"#   read     {tmp_path / 'test.ini'}"
-    assert lines[3] == f"#   not read {tmp_path / 'missing.ini'}"
-    assert lines[4:] == ['#', '[main]', 'debug = 1']
-
-
-def test_remote(app, capsys):
-    assert app.config_cmd(args(remote=True)) == 0
-    lines = capsys.readouterr().out.splitlines()
+def test_agent_config(client):
+    result = invoke(['agent', 'config'], client)
+    assert result.exit_code == 0
+    lines = result.stdout.splitlines()
     assert lines[:5] == [
         '# mtda configuration of the agent rpi4-1:5556',
         '# files from default locations, later ones take precedence:',
@@ -219,49 +173,33 @@ def test_remote(app, capsys):
                          'device = /dev/sda']
 
 
-def test_skip_header(app, capsys):
-    assert app.config_cmd(args(remote=True, skip_header=True)) == 0
-    assert capsys.readouterr().out == \
-        '[storage]\ndriver = usbf\ndevice = /dev/sda\n'
+@pytest.mark.parametrize('option', ['-s', '--skip-header'])
+def test_agent_config_skip_header(client, option):
+    result = invoke(['agent', 'config', option], client)
+    assert result.exit_code == 0
+    assert result.stdout == '[storage]\ndriver = usbf\ndevice = /dev/sda\n'
 
 
-def test_nothing_read(app, capsys):
-    app.agent = FakeClient(load_config_files('/nonexistent/config'))
-    assert app.config_cmd(args()) == 0
-    out = capsys.readouterr().out
-    assert '# no configuration file could be read' in out
-    assert out.endswith('#\n')
+def test_agent_config_nothing_read(client):
+    client.results['config_get'] = {'source': SOURCE.EXPLICIT,
+                                    'files': [('/nonexistent', False)],
+                                    'content': ''}
+    result = invoke(['agent', 'config'], client)
+    assert result.exit_code == 0
+    assert '# files from command line' in result.stdout
+    assert '# no configuration file could be read' in result.stdout
+    assert result.stdout.endswith('#\n')
 
 
-def test_remote_not_loaded(app, capsys):
-    app.agent = FakeClient(None, remote=None)
-    assert app.config_cmd(args(remote=True)) == 1
-    assert 'did not load its configuration' in capsys.readouterr().err
+def test_agent_config_not_loaded(client):
+    client.results['config_get'] = None
+    result = invoke(['agent', 'config'], client)
+    assert result.exit_code == 1
+    assert 'did not load its configuration' in result.stderr
 
 
-@pytest.mark.parametrize('argv,remote,skip', [
-    (['config'], False, False),
-    (['config', '--local'], False, False),
-    (['config', '--remote', '-s'], True, True),
-    (['-r', '192.0.2.1', 'config', '--remote', '--skip-header'], True, True),
-])
-def test_parse(mtda_cli, monkeypatch, argv, remote, skip):
-    app = mtda_cli.Application()
-    calls = []
-    monkeypatch.setattr(app, 'config_cmd', lambda a: calls.append(
-        (a.config_remote, a.skip_header)) or 0)
-    monkeypatch.setattr(sys, 'argv', ['mtda-cli'] + argv)
-    with pytest.raises(SystemExit) as e:
-        app.main()
-    assert e.value.code == 0
-    assert calls == [(remote, skip)]
-
-
-def test_parse_local_and_remote(mtda_cli, monkeypatch, capsys):
-    app = mtda_cli.Application()
-    monkeypatch.setattr(sys, 'argv', ['mtda-cli', 'config', '--local',
-                                      '--remote'])
-    with pytest.raises(SystemExit) as e:
-        app.main()
-    assert e.value.code == 2
-    assert 'not allowed with argument' in capsys.readouterr().err
+@pytest.mark.parametrize('argv', [['config'], ['agent', 'config', '--local'],
+                                  ['agent', 'config', '--remote']])
+def test_no_local_config(client, argv):
+    assert invoke(argv, client).exit_code == 2
+    assert client.calls == []

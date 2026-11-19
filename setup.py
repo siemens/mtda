@@ -123,6 +123,7 @@ and testers to remotely access and control hardware devices.
     include_package_data=True,
 
     install_requires=[
+        "click>=8.1,!=8.2.0",
         "docker",
         "gevent",
         "netifaces>=0.11.0",

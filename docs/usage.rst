@@ -7,7 +7,7 @@ Command line
 The MTDA client may be used from the command line using the ``mtda-cli``
 command. A remote agent may be specified on the command line using the
 ``-r`` option or in the environment with the ``MTDA_REMOTE`` variable.
-The remote may be alternatively specified in the ``[remote]]`` section
+The remote may be alternatively specified in the ``[remote]`` section
 of the local configuration file.
 
 The agent tracks the activity of each client and the owner of the target
@@ -32,8 +32,40 @@ proxy client certificates, see :ref:`hardening`).
    a runner) share a session, and therefore the target lock, unless each of
    them sets its own session key or ``MTDA_SESSION`` (e.g. ``MTDA_SESSION=ci-$CI_JOB_ID``).
 
-Power commands
+Command syntax
 ~~~~~~~~~~~~~~
+
+The MTDA CLI follows a structured noun and verb hierarchy::
+
+    mtda-cli [-r HOST] [-c CONFIG] [-k KEY] [--json] [-V] <noun> <verb> [arguments] [options]
+    mtda-cli                      # no command -> console interactive
+
+Invoking ``mtda-cli`` without any command or options enters interactive mode on
+the default console (equivalent to ``mtda-cli console interactive``).
+
+Every command group (<noun>) requires a verb; invoking a group alone prints its
+help. Options specific to an instance (such as ``-n`` / ``--name`` for consoles,
+storages, and power outlets) always come after the verb.
+
+Global options:
+
+* ``-r``, ``--remote HOST``:
+    Address of the remote agent: ``host``, ``host:port``,
+    ``mtda://host[:port]``, or ``mtdas://host[:port]`` to connect over TLS
+    (see :ref:`hardening`). Overrides the ``MTDA_REMOTE`` environment variable
+    and the configuration file.
+* ``-c``, ``--config CONFIG``:
+    Path to an alternative client configuration file to load instead of default
+    locations.
+* ``-k``, ``--key KEY``:
+    Session key for target lock authorization.
+* ``--json``:
+    Print the result as JSON (see `JSON output`_).
+* ``-V``, ``--version``:
+    Show version information and exit.
+
+Target commands
+~~~~~~~~~~~~~~~
 
 The ``target`` command powers the target device ON or OFF (with the power of
 its machine: a ``qemu`` or ``docker`` machine switches it itself, a physical
@@ -57,6 +89,10 @@ Use the ``reset`` command to power-cycle the device::
 
     $ mtda-cli target reset
 
+The power state may also be toggled with ``toggle``::
+
+    $ mtda-cli target toggle
+
 Uptime may be printed with the ``uptime`` command::
 
     $ mtda-cli target uptime
@@ -65,49 +101,22 @@ Uptime may be printed with the ``uptime`` command::
 This is the elapsed time since the device was powered and does not account for
 soft resets triggered from the Operating System or hardware watchdog.
 
-Power outlets (see the ``[power.<name>]`` sections of the configuration),
-e.g. the power supplies of the device, a debug probe or a USB hub, are
-switched on and off with the device unless configured otherwise (``follow =
-no`` with ``extern = yes``). The ``power`` command switches an outlet on its own, whatever the power
-of the device, e.g. to test the outage of one of its redundant power
-supplies::
+``target status`` prints the power status of the device (``ON``, ``OFF``, or
+``???``). If the target is currently locked, the lock owner, remaining lock
+time, and optional reason are also shown::
 
-    $ mtda-cli power on probe
-    $ mtda-cli power status probe
+    $ mtda-cli target status
     ON
-    $ mtda-cli power toggle probe
-    ON -> OFF
-    $ mtda-cli power off psu2
 
-``power list`` lists the outlets, whether they follow the device and their
-status::
+For QEMU machines, ``target firmware`` queries or switches the boot firmware
+mode between ``efi`` and ``legacy``::
 
-    $ mtda-cli power list
-    NAME   DRIVER    FOLLOW  STATUS
-    psu1   gpio      yes     ON
-    psu2   gpio      yes     OFF
-    probe  usbrelay  no      OFF
-
-The power status of the device is derived from its board outlets (the outlets
-that are not ``extern``) when they are switched on their own or changed outside
-of MTDA (detected within 30 seconds): it is ``UNSURE`` if any of them is
-``UNSURE``, otherwise on as long as any of them is on (e.g. ``psu2`` switched
-off above while ``psu1`` keeps the device on), off once all of them are off.
-
-``target status`` prints the power status of the device. With ``-v`` (or
-``--verbose``), it also prints the drivers of the agent along with their state
-(power status, storage location...)::
-
-    $ mtda-cli target status -v
-    ON
-    COMPONENT   DRIVER    STATE
-    power.psu1  shellcmd  ON
-    console     usbf      -
-    storage    usbf      TARGET
-    network    usbf      -
+    $ mtda-cli target firmware
+    efi
+    $ mtda-cli target firmware legacy
 
 Target lock
-~~~~~~~~~~~
+^^^^^^^^^^^
 
 Exclusive access to the target is acquired with the target lock. When the target
 is locked, all operations from sessions with a different session key are rejected
@@ -123,12 +132,12 @@ automatically aborted when a lock is taken.
     # Lock with a custom duration (1 to 240 minutes) and optional reason
     $ mtda-cli target lock -d 60 -r "debugging kernel crash"
 
+    # Lock with an explicit session key using the global -k option
+    $ mtda-cli -k my-secret-key target lock
+
     # Check whether the target is locked and by whom
     $ mtda-cli target locked
     locked by this session (user@mtda, 1798s remaining, reason: debugging kernel crash)
-
-    # Show lock status via target lock --show
-    $ mtda-cli target lock --show
 
     # Unlock the target
     $ mtda-cli target unlock
@@ -139,16 +148,27 @@ deadline. If the target is already locked by another key, ``target lock`` fails
 with an error detailing the owner and remaining time. Only the owner key may
 explicitly unlock the target before the deadline expires.
 
-Configuration
-~~~~~~~~~~~~~
+Agent commands
+~~~~~~~~~~~~~~
 
-The ``config`` command prints the configuration of the client (``--local``,
-the default) or of the agent (``--remote``): the configuration files are read
-from several locations (see :ref:`config`), the merged configuration is
-printed after a header naming the files that were read (``-s`` or
-``--skip-header`` leaves it out)::
+The ``agent`` command group inspects the state and configuration of the MTDA
+agent.
 
-    $ mtda-cli config --remote
+``agent status`` prints the drivers of the agent along with their state
+(power status, storage location...)::
+
+    $ mtda-cli agent status
+    COMPONENT   DRIVER    STATE
+    power.psu1  shellcmd  ON
+    console     usbf      -
+    storage     usbf      TARGET
+    network     usbf      -
+
+``agent config`` prints the merged configuration of the remote agent, preceded
+by a header naming the configuration files that were read (use ``-s`` or
+``--skip-header`` to omit this header)::
+
+    $ mtda-cli agent config
     # mtda configuration of the agent rpi4-1:5556
     # files from default locations, later ones take precedence:
     #   not read mtda.ini
@@ -160,9 +180,44 @@ printed after a header naming the files that were read (``-s`` or
     debug = 2
     ...
 
-The files are named as the client or the agent looked for them (relative
-paths being relative to their working directory). Values are not redacted:
-any client allowed to talk to the agent may read its configuration.
+The files are named as the agent looked for them (relative paths being relative
+to its working directory). Values are not redacted: any client allowed to talk
+to the agent may read its configuration.
+
+Power commands
+~~~~~~~~~~~~~~
+
+Power outlets (see the ``[power.<name>]`` sections of the configuration),
+e.g. the power supplies of the device, a debug probe or a USB hub, are
+switched on and off with the device unless configured otherwise (``follow =
+no`` with ``extern = yes``). The ``power`` command switches an outlet on its own, whatever the power
+of the device, e.g. to test the outage of one of its redundant power
+supplies.
+
+Verbs controlling an outlet require the ``-n`` (or ``--name``) option following
+the verb::
+
+    $ mtda-cli power on -n probe
+    $ mtda-cli power status -n probe
+    ON
+    $ mtda-cli power toggle -n probe
+    ON -> OFF
+    $ mtda-cli power off -n psu2
+
+``power list`` lists the outlets, whether they follow the device and their
+status::
+
+    $ mtda-cli power list
+    NAME   DRIVER    FOLLOW  STATUS
+    psu1   gpio      yes     ON
+    psu2   gpio      yes     OFF
+    probe  usbrelay  no      OFF
+
+The power status of the device is derived from its board outlets (the outlets
+that are not ``extern``) when they are switched on their own or changed outside
+of MTDA (detected within 30 seconds): it is ``UNSURE`` if any of them is
+``UNSURE``, otherwise on as long as any of them is on (e.g. ``psu2`` switched
+off above while ``psu1`` keeps the device on), off once all of them are off.
 
 Console commands
 ~~~~~~~~~~~~~~~~
@@ -185,28 +240,49 @@ command::
     $ mtda-cli console head
     U-Boot 2015.07 (Jan 08 2017 - 16:25:06 +0100)
 
-or get everything queued in the buffer with ``console flush``::
+or extract the last line with ``console tail`` (which also clears the buffer)::
+
+    $ mtda-cli console tail
+
+or get everything queued in the buffer with ``console flush`` (pass ``-c`` or
+``--clear`` to discard buffer contents after flushing)::
 
     $ mtda-cli console flush
     U-Boot 2015.07 (Jan 08 2017 - 16:25:06 +0100)
     ...
     U-Boot>
 
+Buffer contents may also be dumped without removing them using ``console dump``
+(or cleared afterwards with ``-c``)::
+
+    $ mtda-cli console dump
+
 Data in the ring buffer may also be discarded with ``console clear``::
 
     $ mtda-cli console clear
 
-Wait up to 60 seconds for a given string on the console::
+Wait for a given string on the console, with an optional timeout using ``-t``
+(or ``--timeout``)::
 
-    $ mtda-cli console wait "login:" 60
+    $ mtda-cli console wait "login:" -t 60
+
+Execute a command and wait for the target prompt using ``console run``, or
+configure/print the target shell prompt with ``console prompt``::
+
+    $ mtda-cli console run "uname -a"
+    $ mtda-cli console prompt "# "
+
+Open the raw console stream for scripting with ``console raw``::
+
+    $ mtda-cli console raw
 
 Devices may have several consoles (see the ``[console.<name>]`` sections of
 the configuration), e.g. a second serial port used by the boot loader. The
-commands above use the default console; select another console by its name
-with ``-n`` (or ``--name``)::
+commands above use the default console; select another console by specifying
+``-n`` (or ``--name``) after the verb::
 
-    $ mtda-cli console -n monitor send "run boot_usb\n"
-    $ mtda-cli console -n monitor wait "Hit any key" 30
+    $ mtda-cli console send -n monitor "run boot_usb\n"
+    $ mtda-cli console wait -n monitor "Hit any key" -t 30
 
 List the consoles of the device (the default console is marked with ``*``)::
 
@@ -276,10 +352,10 @@ It may only be connected once: ``nbd-client`` may not reconnect to the local
 socket of the mount. A mount whose process did not stop properly is cleaned
 up when the storage is mounted again.
 
-Partitions may also be mounted on the MTDA host with ``--remote``. They are
+Partitions may also be mounted on the MTDA host with ``--on-agent``. They are
 mounted below ``/media/mtda/storage`` (``p<N>`` for partition ``N``)::
 
-    $ mtda-cli storage mount --remote p1
+    $ mtda-cli storage mount --on-agent p1
     /media/mtda/storage/p1
 
 The ``storage umount`` command unmounts the shared storage (``--force``
@@ -357,7 +433,7 @@ partition if it has them, or ids) and ``--perms`` (octal mode) set them::
 
 The shared storage is attached to the host if needed and its partitions are
 mounted on the MTDA host while the file is copied (unless they are mounted with
-``storage mount --remote`` by the session). Files are read from a read-only
+``storage mount --on-agent`` by the session). Files are read from a read-only
 device, unless its file system needs recovery (e.g. a journal to replay after
 the target was powered off without shutting down): the recovery then changes
 the storage although the file system is mounted read-only.
@@ -374,17 +450,16 @@ configured to receive all changes. When the storage is returned to
 the host, changes may be either committed or reverted using the
 `commit` or `rollback`::
 
-
     $ mtda-cli storage host
     $ mtda-cli storage commit # or rollback
 
 Devices may have several shared storages (see the ``[storage.<name>]``
 sections of the configuration), e.g. the SD card the target boots from and a
 USB drive holding data. The commands above use the default storage; select
-another storage by its name with ``-n`` (or ``--name``)::
+another storage by specifying ``-n`` (or ``--name``) after the verb::
 
-    $ mtda-cli storage -n data host
-    $ mtda-cli storage -n data write data.img
+    $ mtda-cli storage host -n data
+    $ mtda-cli storage write -n data data.img
 
 Each storage is swapped, written and mounted on its own. The configured
 storages are listed with ``storage list`` (the default one is marked with
@@ -394,40 +469,6 @@ storages are listed with ``storage list`` (the default one is marked with
       NAME     DRIVER  ATTACHED  SIZE      PARTITIONS
     * primary  usbf    host      8.00 GiB  2 (p1: 256 MiB, p2: 7.75 GiB)
       data     usbf    target    -         -
-
-Events
-~~~~~~
-
-The agent publishes events to its subscribers (``mtda-cli`` consoles, the web
-UI, ``mtda.pytest``...) as text: ``<kind> <details>``. The events describing
-the state of the agent are derived from its changes and published once they
-were made, in order:
-
-* ``TARGET <status>``: the power of the target changed (``ON``, ``OFF`` or
-  ``???``).
-* ``POWER <name> <status>``: the power of the ``<name>`` outlet changed.
-* ``STORAGE <name> HOST|TARGET``: the storage was attached to the host or to
-  the target.
-* ``STORAGE <name> LOCKED <reason>``: the storage may not be swapped (by the
-  sessions not holding the target lock), e.g. ``target is on`` or ``shared
-  storage in use (mounted by alice)``; sent again when the reason changes.
-* ``STORAGE <name> UNLOCKED <location>``: the storage may be swapped again.
-* ``SESSION LOCKED|UNLOCKED <session>``: the target lock was taken or
-  released (also when its owner was idle for too long).
-
-The other events describe actions:
-
-* ``STORAGE <name> OPENED <session>``: an image is about to be written,
-  ``WRITING <read> <total> <speed> <written>`` reports the progress and
-  ``INITIALIZED`` or ``CORRUPTED [reason]`` the end of the write
-  (``CORRUPTED`` is also sent when the session writing it went inactive).
-* ``STORAGE <name> RELEASED <lease> <reason>``: the mount, export or copy
-  (``<lease>``) was ended by the agent or another session, e.g. ``released
-  by bob (forced)``, ``session alice inactive`` or ``agent stopped``.
-* ``SESSION ACTIVE|INACTIVE <session>``: a session appeared or was idle for
-  the ``session`` timeout, ``SESSION RUNNING`` is sent periodically while
-  sessions are active and ``SESSION NONE`` once the last one is gone.
-* ``SYSTEM <load>``: load average of the agent.
 
 Video commands
 ~~~~~~~~~~~~~~
@@ -442,26 +483,27 @@ ignored while the target is locked by another session).
     # show the video in the VNC viewer ([ui] viewer setting, defaults to
     # /usr/bin/vncviewer): the command returns once the viewer started, the
     # video is served until it exits
-    $ mtda-cli video
+    $ mtda-cli video view
 
     # serve the video on a local port (printed) for other viewers, until
     # stopped (--foreground to serve it from the command)
-    $ mtda-cli video --proxy
+    $ mtda-cli video proxy --start
     127.0.0.1:39087
     $ vncviewer 127.0.0.1::39087
-    $ mtda-cli video --stop
+    $ mtda-cli video proxy --stop
 
     # capture a single frame
-    $ mtda-cli video --snapshot -o frame.jpg
+    $ mtda-cli video snapshot -o frame.jpg
 
-Keyboard
-~~~~~~~~
+Input commands
+~~~~~~~~~~~~~~
 
-The assist board has the capability. to act as keyboard to the DUT,general usage is
-``mtda-cli keyboard write characters....`` Some special characters are supported and
-need to be enclosed between < and >
+The ``input`` command group generates keyboard and mouse events for the target device.
 
-For instance: ``mtda-cli keyboard write "<down><enter>hello world<enter>"``
+Keystrokes are sent with ``input key STRING``. Special characters and keys
+are supported and need to be enclosed between ``<`` and ``>``.
+
+For instance: ``mtda-cli input key "<down><enter>hello world<enter>"``
 
 Modifier combinations are supported by joining modifiers and a key with ``-`` inside
 angle brackets. Supported modifiers are ``ctrl``, ``shift``, ``alt`` and ``meta``.
@@ -470,19 +512,19 @@ Multiple modifiers may be combined.
 For instance::
 
     # Ctrl+C (interrupt)
-    $ mtda-cli keyboard write "<ctrl-c>"
+    $ mtda-cli input key "<ctrl-c>"
 
     # Alt+F4 (close window)
-    $ mtda-cli keyboard write "<alt-f4>"
+    $ mtda-cli input key "<alt-f4>"
 
     # Ctrl+Alt+Delete
-    $ mtda-cli keyboard write "<ctrl-alt-delete>"
+    $ mtda-cli input key "<ctrl-alt-delete>"
 
     # Ctrl+Shift+T (new terminal tab)
-    $ mtda-cli keyboard write "<ctrl-shift-t>"
+    $ mtda-cli input key "<ctrl-shift-t>"
 
     # Ctrl+Z (suspend)
-    $ mtda-cli keyboard write "<ctrl-z>"
+    $ mtda-cli input key "<ctrl-z>"
 
 .. list-table:: Special Keys
    :widths: 20 80
@@ -554,6 +596,164 @@ For instance::
    * - <meta-l>
      - Meta (Super/Windows key) + L
 
+Mouse events are sent with ``input mouse X Y BUTTONS``. ``X`` and ``Y`` specify
+the pointer coordinates as percentages, and ``BUTTONS`` specifies the pressed
+buttons bitmask (e.g. ``0`` for none, ``1`` for left button, ``2`` for right button)::
+
+    # Move cursor to center (50%, 50%) without buttons
+    $ mtda-cli input mouse 50 50 0
+
+    # Left-click at 10%, 20%
+    $ mtda-cli input mouse 10 20 1
+
+Environment commands
+~~~~~~~~~~~~~~~~~~~~
+
+The ``env`` command group reads and writes persistent environment variables on the
+MTDA agent.
+
+``env get`` prints the value of a variable::
+
+    $ mtda-cli env get boot-from-usb
+    1
+
+``env set`` sets the value of a variable (or clears it if VALUE is omitted)::
+
+    $ mtda-cli env set boot-from-usb 1
+
+JSON output
+~~~~~~~~~~~
+
+Commands printing lists or status print their result as JSON with the global
+``--json`` option (given before the command), e.g. for scripts::
+
+    $ mtda-cli --json power list
+    [
+      {
+        "name": "psu1",
+        "driver": "gpio",
+        "follow": true,
+        "status": "ON"
+      }
+    ]
+    $ mtda-cli --json storage list | jq -r '.[] | select(.default) | .name'
+    primary
+
+The JSON output holds the same data as the text output, without formatting:
+sizes are in bytes, durations in seconds and fields without value are
+``null``. Errors and other messages are still printed to stderr (the exit
+status is unchanged). The other commands, e.g. those printing raw data such as
+``console dump`` or ``video snapshot``, reject ``--json`` with a usage error
+(exit status 2), as does ``mtda-cli --json`` without a command.
+
+The following commands support ``--json``, their fields are stable:
+
+.. list-table::
+   :widths: 25 75
+   :header-rows: 1
+
+   * - Command
+     - JSON output
+   * - ``agent status``
+     - List of components: ``component`` (name as in the configuration, e.g.
+       ``power.psu1``), ``kind``, ``name``, ``driver``, ``state``.
+   * - ``console list``
+     - List of consoles: ``name``, ``driver``, ``default`` (boolean).
+   * - ``power list``
+     - List of power outlets: ``name``, ``driver``, ``follow`` (boolean,
+       whether the outlet is switched with the target), ``status``.
+   * - ``storage info``
+     - Layout of the storage: ``format``, ``size``, ``table`` (partition
+       table, e.g. ``gpt``), ``fstype`` and ``label`` (file system of a
+       storage without partition table), ``partitions`` (list of
+       ``number``, ``size``, ``fstype``, ``label``).
+   * - ``storage list``
+     - List of storages: ``name``, ``driver``, ``default`` (boolean),
+       ``attached`` (``host``, ``target`` or ``unknown``), ``layout`` (as
+       printed by ``storage info`` if the storage is attached to the host,
+       ``null`` otherwise).
+   * - ``target locked``
+     - ``locked`` (boolean), ``owner``, ``remaining`` (seconds), ``reason``,
+       ``this_session`` (boolean, whether this session holds the lock).
+   * - ``target status``
+     - ``status`` (``ON``, ``OFF``...), ``locked``, ``owner``,
+       ``remaining``, ``reason`` (as for ``target locked``).
+   * - ``target uptime``
+     - ``uptime`` (seconds).
+
+Shell completion
+~~~~~~~~~~~~~~~~
+
+The ``mtda-cli`` command line client supports tab completion for Bash,
+Zsh, and Fish shells. Shell completion is static: commands, options, choice
+values, and file paths are completed; dynamic names (such as consoles,
+storages, or power outlets) are not queried from the agent.
+
+When installed via Debian packages, the ``mtda-client`` package automatically installs
+shell completion scripts into the standard locations:
+
+* Bash: ``/usr/share/bash-completion/completions/mtda-cli``
+* Zsh: ``/usr/share/zsh/vendor-completions/_mtda-cli``
+* Fish: ``/usr/share/fish/vendor_completions.d/mtda-cli.fish``
+
+For manual setup, the ``completion`` command outputs the shell completion script
+for the specified shell::
+
+    $ mtda-cli completion bash|zsh|fish
+
+To enable shell completion manually:
+
+* **Bash**: add the following to ``~/.bashrc``::
+
+      source <(mtda-cli completion bash)
+
+* **Zsh**: save the completion script into a directory in your ``fpath`` (e.g. ``~/.zfunc``)::
+
+      $ mtda-cli completion zsh > ~/.zfunc/_mtda-cli
+
+  and ensure the directory is added to ``fpath`` in ``~/.zshrc`` before initializing completion::
+
+      fpath=(~/.zfunc $fpath)
+      autoload -Uz compinit && compinit
+
+* **Fish**: save the completion script in your Fish completions directory::
+
+      $ mtda-cli completion fish > ~/.config/fish/completions/mtda-cli.fish
+
+Events
+~~~~~~
+
+The agent publishes events to its subscribers (``mtda-cli`` consoles, the web
+UI, ``mtda.pytest``...) as text: ``<kind> <details>``. The events describing
+the state of the agent are derived from its changes and published once they
+were made, in order:
+
+* ``TARGET <status>``: the power of the target changed (``ON``, ``OFF`` or
+  ``???``).
+* ``POWER <name> <status>``: the power of the ``<name>`` outlet changed.
+* ``STORAGE <name> HOST|TARGET``: the storage was attached to the host or to
+  the target.
+* ``STORAGE <name> LOCKED <reason>``: the storage may not be swapped (by the
+  sessions not holding the target lock), e.g. ``target is on`` or ``shared
+  storage in use (mounted by alice)``; sent again when the reason changes.
+* ``STORAGE <name> UNLOCKED <location>``: the storage may be swapped again.
+* ``SESSION LOCKED|UNLOCKED <session>``: the target lock was taken or
+  released (also when its owner was idle for too long).
+
+The other events describe actions:
+
+* ``STORAGE <name> OPENED <session>``: an image is about to be written,
+  ``WRITING <read> <total> <speed> <written>`` reports the progress and
+  ``INITIALIZED`` or ``CORRUPTED [reason]`` the end of the write
+  (``CORRUPTED`` is also sent when the session writing it went inactive).
+* ``STORAGE <name> RELEASED <lease> <reason>``: the mount, export or copy
+  (``<lease>``) was ended by the agent or another session, e.g. ``released
+  by bob (forced)``, ``session alice inactive`` or ``agent stopped``.
+* ``SESSION ACTIVE|INACTIVE <session>``: a session appeared or was idle for
+  the ``session`` timeout, ``SESSION RUNNING`` is sent periodically while
+  sessions are active and ``SESSION NONE`` once the last one is gone.
+* ``SYSTEM <load>``: load average of the agent.
+
 Interactive
 -----------
 
@@ -564,7 +764,7 @@ Usage
 ~~~~~
 
 Start ``mtda-cli`` without any commands. You may use a custom remote agent
-using the ``-r`` (or `--remote``) option::
+using the ``-r`` (or ``--remote``) option::
 
     # use default remote (localhost or remote specified in the configuration)
     $ mtda-cli
@@ -573,7 +773,7 @@ using the ``-r`` (or `--remote``) option::
     $ mtda-cli -r mtda-for-pi3.local
 
 The interactive console starts on the default console. Use ``mtda-cli
-console -n <name> interactive`` to start on another console.
+console interactive -n <name>`` to start on another console.
 
 Key bindings
 ~~~~~~~~~~~~
@@ -598,16 +798,16 @@ The MTDA Web UI may be used to interact directly with the device under test if t
 [video] and [www] sections are configured in the Configuration settings file.
 
 Connections
-~~~~~~~~~~
+~~~~~~~~~~~
 
  * Connect HDMI Video Capture card to the MTDA agent's USB port.
  * Connect the other end of the capture card to the device under test display port.
  * Follow Video capture settings under the Configuration section of the document.
 
- .. image:: www-connections.jpg
+ .. image:: www-connections.png
 
 Usage
-~~~~
+~~~~~
 
  * Open a browser and enter the following URL to access the MTDA Web UI
      ``http://<MTDA-AGENT-IPC>:<PORT>``

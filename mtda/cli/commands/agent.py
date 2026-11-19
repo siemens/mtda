@@ -1,0 +1,81 @@
+# ---------------------------------------------------------------------------
+# agent commands of the MTDA command line interface
+# ---------------------------------------------------------------------------
+#
+# This software is a part of MTDA.
+# Copyright (C) 2026 Siemens AG
+#
+# ---------------------------------------------------------------------------
+# SPDX-License-Identifier: MIT
+# ---------------------------------------------------------------------------
+
+import click
+
+from mtda.cli.errors import CliError, MtdaGroup
+from mtda.cli.options import pass_context
+from mtda.config import SOURCE
+import mtda.constants as CONSTS
+
+CONFIG_SOURCES = {
+    SOURCE.DEFAULTS: 'default locations',
+    SOURCE.ENVIRONMENT: '$MTDA_CONFIG',
+    SOURCE.EXPLICIT: 'command line',
+}
+
+
+@click.group('agent', cls=MtdaGroup)
+def agent_group():
+    """Inspect the agent."""
+
+
+def component_label(component):
+    """Name of a component as in the configuration: <kind> for the default
+    instance, <kind>.<name> for the others."""
+    kind, name = component['kind'], component['name']
+    if name is None or name in (CONSTS.DEFAULT_INSTANCE, kind):
+        return kind
+    return f'{kind}.{name}'
+
+
+@agent_group.command('status', json_output=True)
+@pass_context
+def agent_status(ctx):
+    """Print the drivers of the agent and their state."""
+    rows = [{'component': component_label(c), 'kind': c['kind'],
+             'name': c['name'], 'driver': c['driver'], 'state': c['state']}
+            for c in ctx.client.agent_status()]
+    ctx.output.table([('component', 'COMPONENT'), ('driver', 'DRIVER'),
+                      ('state', 'STATE')], rows)
+    return 0
+
+
+def config_header(where, config):
+    """Comments naming the configuration files that were read (in
+    increasing order of precedence) and those that were not."""
+    source = CONFIG_SOURCES.get(config['source'], config['source'])
+    lines = [f'# mtda configuration of the {where}',
+             f'# files from {source}, later ones take precedence:']
+    for path, read in config['files']:
+        lines.append(f"#   {'read' if read else 'not read':<9}{path}")
+    if not any(read for _, read in config['files']):
+        lines.append('# no configuration file could be read')
+    return '\n'.join(lines) + '\n#'
+
+
+@agent_group.command('config')
+@click.option('-s', '--skip-header', is_flag=True,
+              help='Do not print the header naming the configuration files')
+@pass_context
+def agent_config(ctx, skip_header):
+    """Print the configuration of the agent."""
+    client = ctx.client
+    config = client.config_get()
+    if config is None:
+        raise CliError('the agent did not load its configuration from files')
+    if not skip_header:
+        where = f'agent {client.remote()}:{client.ctrlport()}'
+        ctx.output.text(config_header(where, config))
+    content = config['content'].rstrip('\n')
+    if content:
+        ctx.output.text(content)
+    return 0

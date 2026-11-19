@@ -77,10 +77,10 @@ Proceed without a QR code by tapping on ``I Don't have a Code or Cannot Scan``
    :width: 50%
    :align: center
 
-The requested code may be retrieved using the ``getenv`` command provided by
+The requested code may be retrieved using the ``env get`` command provided by
 ``mtda-cli``::
 
-    $ mtda-cli -r my-mtda-device.lan getenv homekit-setup-code
+    $ mtda-cli -r my-mtda-device.lan env get homekit-setup-code
     534-60-652
 
 where ``my-mtda-device.lan`` is the name or IP address of the device running

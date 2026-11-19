@@ -16,8 +16,8 @@ allows a regular user to override system defaults. The ``MTDA_CONFIG``
 environment variable (or the ``-c`` option of ``mtda-cli`` and
 ``mtda-service``) names the file to read instead.
 
-``mtda-cli config`` prints the files that were read and the resulting
-configuration of the client, ``mtda-cli config --remote`` those of the agent.
+``mtda-cli agent config`` prints the files that were read and the resulting
+configuration of the agent.
 
 Configuration files are similar to what’s found in Microsoft Windows INI
 files (Python's `configparser` module is used to parse them). The agent refuses
@@ -73,7 +73,7 @@ General settings
       setting may be used to use e.g. ``ctrl-b`` instead).
 
   * ``viewer``: string [optional]
-      VNC viewer started by ``mtda-cli video`` to show the video of the
+      VNC viewer started by ``mtda-cli video view`` to show the video of the
       target (defaults to ``/usr/bin/vncviewer``). The address of the local
       port serving the video is added as ``127.0.0.1::<port>`` (the syntax of
       TigerVNC, TightVNC and RealVNC viewers) unless the command has
@@ -151,7 +151,7 @@ General settings
   * ``workers``: integer [optional]
       Number of threads of the agent serving gRPC requests (defaults to
       ``32``). Long-lived streams (console and event subscriptions, NBD
-      tunnels of ``storage mount --local``) each hold a thread while they
+      tunnels of ``storage mount``) each hold a thread while they
       are open: increase this setting if many clients are connected at the
       same time.
 
@@ -211,7 +211,7 @@ General settings
       ``qemu`` machine).
 
     The video is served to VNC (RFB) clients over the control port of the
-    agent (``VideoTunnel`` gRPC stream): ``mtda-cli video`` and the web UI
+    agent (``VideoTunnel`` gRPC stream): ``mtda-cli video view`` and the web UI
     relay it, the drivers only listen on the loopback interface.
 
 * **[www]** section [optional]
@@ -435,8 +435,8 @@ drives (see `Shared storage settings`_).
 """""""""""""""""""""""""""""""""""""""""""""""""""
 
 These optional top-level sections let the boot firmware of a ``qemu``
-machine be switched at runtime with ``mtda-cli firmware efi|legacy``
-(``mtda-cli firmware`` without argument prints the current mode). The
+machine be switched at runtime with ``mtda-cli target firmware [efi|legacy]``
+(``mtda-cli target firmware`` without argument prints the current mode). The
 command is not supported for other types of machines.
 
 Switching the firmware is a power sequence: if the target is on, it is
@@ -450,7 +450,7 @@ the agent starts again.
 
   * ``default``: ``efi`` or ``legacy`` [optional]
       Starting firmware mode, used only until a mode has been selected at
-      least once via ``mtda-cli firmware`` (afterwards the mode stored in
+      least once via ``mtda-cli target firmware`` (afterwards the mode stored in
       ``<state-dir>/qemu-firmware`` wins). Defaults to ``efi`` if omitted,
       unless only ``[legacy]`` is configured. Setting this to ``efi``
       requires an ``[efi]`` section.
@@ -515,7 +515,7 @@ to name the console to use.
 Data received on each console is logged in its own ring buffer and streamed
 to MTDA clients. All console operations (send, wait, read or clear the ring
 buffer...) are available for every console: clients select a console by its
-name (``mtda-cli console -n <name>``, ``name`` argument of the ``console_*``
+name (``mtda-cli console <verb> -n <name>``, ``name`` argument of the ``console_*``
 functions) or use the default console. ``mtda-cli console list`` lists the
 configured consoles.
 
@@ -723,7 +723,7 @@ of the device.
 Changes of the status of an outlet are published as ``POWER <name>
 <status>`` events (e.g. ``POWER probe ON``). Outlets may always be switched
 on their own, whatever the power of the device, by sessions that are not
-locked out of the device: ``mtda-cli power on|off|toggle|status <name>``
+locked out of the device: ``mtda-cli power on|off|toggle|status -n <name>``
 (``power_on``, ``power_off``, ``power_toggle`` and ``power_status``
 functions of the API). ``mtda-cli power list`` lists the outlets, whether
 they follow the device and their status. Outlets do not run the power
@@ -790,13 +790,13 @@ Example of a PC with redundant power supplies and a debug probe::
     extern = yes
 
 ``mtda-cli target on`` switches ``psu1`` then ``psu2`` on, the debug probe
-is left as it is (``mtda-cli power on probe``). To test the outage of a power
+is left as it is (``mtda-cli power on -n probe``). To test the outage of a power
 supply while the device keeps running::
 
-    $ mtda-cli power off psu2
+    $ mtda-cli power off -n psu2
     $ mtda-cli target status
     ON
-    $ mtda-cli power on psu2
+    $ mtda-cli power on -n psu2
 
 Switching both power supplies off powers the device off (``TARGET OFF``).
 
@@ -927,7 +927,7 @@ the storage to use.
 Each storage has its own driver, settings, state and lock: it is swapped,
 written and mounted independently from the others, and
 different sessions may use different storages at the same time. Clients select
-a storage by its name (``mtda-cli storage -n <name>``, ``name`` argument of
+a storage by its name (``mtda-cli storage <verb> -n <name>``, ``name`` argument of
 the ``storage_*`` functions) or use the default storage. ``mtda-cli storage
 list`` lists the configured storages. Storage events name the storage they
 are about: ``STORAGE <name> <status> [details]``.
@@ -937,7 +937,7 @@ for the default storage (``[storage]``), ``-<name>`` for the others. Its
 partitions are mounted below ``/media/mtda/storage`` (or
 ``/media/mtda/storage-<name>``): partition ``N`` on ``p<N>``, an
 unpartitioned storage on ``disk``. When it is mounted by a client (``storage
-mount --local``), it is served by ``qemu-nbd`` on the UNIX socket
+mount``), it is served by ``qemu-nbd`` on the UNIX socket
 ``/run/mtda/nbd/storage.sock`` (or ``storage-<name>.sock``) and its NBD
 traffic is tunneled through the gRPC connection of the client: no other port
 is used.
@@ -1203,13 +1203,13 @@ otherwise.
 * ``storage-release``: number [optional]
   Timeout in **seconds** (defaults to ``60``).
   Longest time given to the clients using a shared storage (e.g. mounted with
-  ``storage mount --local``) to release it when the agent stops or when the
+  ``storage mount``) to release it when the agent stops or when the
   storage is released without force (``storage umount`` by its session),
   and to the copies in progress to complete: the wait ends as soon as they
   did, a client that does not respond in time is stopped (the data it did not
   write back yet is lost). The agent has 180 seconds to stop (see the
   ``mtda-service`` systemd unit). Partitions mounted on the agent
-  (``storage mount --remote``, ``storage copy``) that are busy are retried
+  (``storage mount --on-agent``, ``storage copy``) that are busy are retried
   for 10 seconds before being unmounted lazily (what is written to them
   afterwards is lost).
 
@@ -1224,7 +1224,7 @@ setting. Driver-specific settings are detailed below.
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
 The ``qemu`` driver may only be used with a ``qemu`` machine. It may be used
-with clients supporting the RFB (VNC) protocol (see ``mtda-cli video``),
+with clients supporting the RFB (VNC) protocol (see ``mtda-cli video view``),
 relayed to the VNC port of the machine (``vnc`` setting of the ``[machine]``
 section). The following settings are supported:
 
@@ -1244,7 +1244,7 @@ The ``ustreamer`` driver captures and streams video using ``ustreamer``:
 
 * ``port``: integer [optional]
     HTTP port to serve the stream on (defaults to ``8080``), only on the
-    loopback interface. The video is shown with ``mtda-cli video`` (or the
+    loopback interface. The video is shown with ``mtda-cli video view`` (or the
     web UI): the agent serves the MJPEG stream to VNC clients (sending their
     keyboard and mouse input to the target).
 
