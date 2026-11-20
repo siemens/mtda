@@ -38,10 +38,13 @@ def test_all_commands_known():
 @pytest.fixture
 def client(monkeypatch, tmp_path):
     import shutil
+    import mtda.discovery
     import mtda.tunnel
     from mtda.cli import background
     from mtda.cli.commands import target
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(mtda.discovery.Watcher, 'discover',
+                        lambda self, timeout: [])
     monkeypatch.setattr(target.time, 'sleep', lambda seconds: None)
     monkeypatch.setattr(shutil, 'which', lambda cmd: cmd)
     monkeypatch.setattr(mtda.tunnel.LocalMount, 'check_requirements',
