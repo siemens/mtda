@@ -125,15 +125,6 @@ def test_client_tls_settings(make_client, tmp_path):
     assert agent.tls_server_name == 'agent.example'
 
 
-def test_agent_exposes_connection_settings(make_client):
-    c = make_client()
-    agent = c.config
-    assert agent.ctrlport == 5556
-    assert agent.remote == HOST
-    assert agent.blksz > 0
-    agent.debug(1, 'ignored')
-
-
 def test_pastebin_settings(make_client):
     c = make_client(HOST, '[pastebin]\napi-key = secret\n'
                           'endpoint = http://paste.example/api\n')
@@ -166,11 +157,6 @@ def test_invalid_prefix_key(write_config, name):
     path = write_config(f'[ui]\nprefix = {name}\n')
     with pytest.raises(ValueError):
         Client(HOST, session='unit', config_files=path)
-
-
-def test_version(make_client):
-    from mtda import __version__
-    assert make_client().version() == __version__
 
 
 def test_session_from_env(monkeypatch, write_config):

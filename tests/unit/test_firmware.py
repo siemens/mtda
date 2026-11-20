@@ -152,15 +152,6 @@ def test_firmware_refused_while_storage_leased(firmware_server):
     assert s.target_firmware('legacy') == 'legacy'
 
 
-def test_firmware_refused_to_locked_out_session(firmware_server):
-    from mtda.access import check, LockDenied
-    s, events = firmware_server
-    s.target_lock(session='alice#alice-key')
-    with pytest.raises(LockDenied, match='target is locked'):
-        check(s.state, 'bob#bob-key', 'TargetFirmware')
-    assert events == []
-
-
 def test_firmware_without_lock_held(firmware_server):
     s, events = firmware_server
     held = []

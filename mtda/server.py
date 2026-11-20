@@ -618,8 +618,7 @@ class Server:
         self.debug(3, "server.target_lock()")
 
         result = False
-        if self._session_manager is not None:
-            self._session_manager.ping(session)
+        if self.session_ping(session):
             result = self.state.lock(session, duration=duration, reason=reason)
 
         self.debug(3, f"server.target_lock: {result}")
@@ -643,7 +642,6 @@ class Server:
 
     def target_owner_info(self, session=None, **kwargs):
         """(owner_name, remaining_seconds, reason) of the target lock."""
-        self.session_ping(session)
         s = self.state.snapshot()
         return s.owner_name, self.state.owner_remaining(), s.owner_reason
 
@@ -651,8 +649,7 @@ class Server:
         self.debug(3, "server.target_unlock()")
 
         result = False
-        if self._session_manager is not None:
-            self._session_manager.ping(session)
+        if self.session_ping(session):
             result = self.state.unlock(session)
 
         self.debug(3, f"server.target_unlock: {result}")
@@ -962,9 +959,10 @@ class Server:
     def session_ping(self, session=None):
         self.debug(4, f"server.session_ping({session})")
 
-        result = None
+        result = False
         if self._session_manager is not None:
-            result = self._session_manager.ping(session)
+            self._session_manager.ping(session)
+            result = True
 
         self.debug(4, f"server.session_ping: {result}")
         return result

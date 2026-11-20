@@ -11,12 +11,10 @@
 
 import concurrent.futures
 import os
-import queue
 import shutil
 import socket
 import subprocess
 import threading
-import time
 
 import grpc
 import pytest
@@ -26,81 +24,11 @@ from mtda.constants import LEASE
 from mtda.grpc import mtda_pb2
 from mtda.storage.medium import Medium
 
-from test_services import lease, make_storage_server, run_with_timeout
+from conftest import (FakeTunnel, RelayContext, Requests, lease,
+                      make_storage_server, run_with_timeout)
 
 OWNER = 'owner'
 OTHER = 'other'
-
-
-class Context:
-    """grpc.ServicerContext of a StorageNbd call."""
-
-    def __init__(self, session=OWNER):
-        self.session = session
-        self.active = True
-        self.callbacks = []
-
-    def invocation_metadata(self):
-        return (('mtda-session', self.session),)
-
-    def is_active(self):
-        return self.active
-
-    def add_callback(self, callback):
-        self.callbacks.append(callback)
-
-    def abort(self, code, details):
-        raise RuntimeError(details)
-
-    def cancel(self):
-        self.active = False
-        for callback in self.callbacks:
-            callback()
-
-
-class FakeTunnel:
-    """Agent end of a tunnel connected to a socket pair: the test plays
-    qemu-nbd on the other end."""
-
-    def __init__(self):
-        self.socket, self.peer = socket.socketpair()
-        self.release = None
-        self.pings = 0
-        self.closed = threading.Event()
-
-    def on_release(self, callback):
-        self.release = callback
-
-    def ping(self):
-        self.pings += 1
-
-    def close(self):
-        self.socket.close()
-        self.closed.set()
-
-
-class Requests:
-    """Request iterator of a StorageNbd call fed by the test."""
-
-    def __init__(self, *messages):
-        self.queue = queue.Queue()
-        for msg in messages:
-            self.queue.put(msg)
-
-    def put(self, msg):
-        self.queue.put(msg)
-
-    def end(self):
-        self.queue.put(None)
-
-    def __iter__(self):
-        return self
-
-    def __next__(self):
-        msg = self.queue.get(timeout=5)
-        if msg is None:
-            raise StopIteration
-        return msg
 
 
 def open_msg(name='', readonly=False):
@@ -108,159 +36,10 @@ def open_msg(name='', readonly=False):
                                                      readonly=readonly))
 
 
-def data_msg(data):
-    return mtda_pb2.NbdMessage(data=data)
-
-
-@pytest.fixture
-def relay(make_server, monkeypatch):
-    """StorageNbd call of OWNER relayed through a FakeTunnel: returns the
-    tunnel, the requests, the context and the responses."""
-    from mtda.grpc.servicer import MtdaServicer
-    s = make_server()
-    tunnel = FakeTunnel()
-    exported = []
-
-    def storage_export(readonly, session=None, name=None):
-        exported.append((readonly, session, name))
-        return tunnel
-
-    monkeypatch.setattr(s, 'storage_export', storage_export)
-    requests = Requests(open_msg('data', True))
-    context = Context()
-    responses = MtdaServicer(s).StorageNbd(requests, context)
-    first = next(responses)
-    assert first.control.type == mtda_pb2.NbdControl.READY
-    assert exported == [(True, OWNER, 'data')]
-    yield tunnel, requests, context, responses
-    context.cancel()
-    requests.end()
-
-
-def test_relay_data(relay):
-    tunnel, requests, context, responses = relay
-    requests.put(data_msg(b'request'))
-    assert tunnel.peer.recv(100) == b'request'
-    tunnel.peer.sendall(b'reply')
-    assert next(responses).data == b'reply'
-
-
-def test_relay_queue_bounded(make_server, monkeypatch):
-    """qemu-nbd is not read faster than the client gets its data."""
-    from mtda.grpc import servicer
-    monkeypatch.setattr(servicer._NbdRelay, 'QUEUE_SIZE', 2)
-    relays = []
-    init = servicer._NbdRelay.__init__
-
-    def capture(self, *args):
-        init(self, *args)
-        relays.append(self)
-
-    monkeypatch.setattr(servicer._NbdRelay, '__init__', capture)
-    s = make_server()
-    tunnel = FakeTunnel()
-    monkeypatch.setattr(s, 'storage_export',
-                        lambda readonly, session=None, name=None: tunnel)
-    requests = Requests(open_msg())
-    context = Context()
-    responses = servicer.MtdaServicer(s).StorageNbd(requests, context)
-    assert next(responses).control.type == mtda_pb2.NbdControl.READY
-    queued = relays[0].queue
-
-    def wait_queued(count):
-        deadline = time.monotonic() + 5
-        while queued.qsize() < count and time.monotonic() < deadline:
-            time.sleep(0.01)
-        return queued.qsize()
-
-    # two messages queued
-    for i in range(2):
-        tunnel.peer.sendall(bytes([i]) * 4)
-        assert wait_queued(i + 1) == i + 1
-    # the third one waits for room in the queue, the fourth one in the
-    # socket
-    tunnel.peer.sendall(b'\x02' * 4)
-    time.sleep(0.2)
-    tunnel.peer.sendall(b'\x03' * 4)
-    time.sleep(0.2)
-    assert queued.qsize() == 2
-    assert [next(responses).data for _ in range(4)] == \
-        [bytes([i]) * 4 for i in range(4)]
-    context.cancel()
-    requests.end()
-
-
-def test_relay_release_request(relay):
-    tunnel, requests, context, responses = relay
-    tunnel.release('agent stopped')
-    msg = next(responses)
-    assert msg.control.type == mtda_pb2.NbdControl.RELEASE_REQUESTED
-    assert msg.control.message == 'agent stopped'
-
-
-def test_relay_release_request_before_end(relay):
-    """An export stopped at once (e.g. forced release): the request to
-    release it is sent before the stream ends."""
-    tunnel, requests, context, responses = relay
-    tunnel.release(f'released by {OTHER} (forced)')
-    # qemu-nbd stopped
-    tunnel.peer.close()
-    messages = list(responses)
-    assert [(m.control.type, m.control.message) for m in messages] == [
-        (mtda_pb2.NbdControl.RELEASE_REQUESTED,
-         f'released by {OTHER} (forced)')]
-    assert tunnel.closed.is_set()
-
-
-def test_relay_release_request_after_export_stopped(relay):
-    tunnel, requests, context, responses = relay
-    tunnel.peer.close()
-    time.sleep(0.2)
-    tunnel.release(f'session {OWNER} inactive')
-    messages = list(responses)
-    assert [m.control.message for m in messages] == [
-        f'session {OWNER} inactive']
-
-
-def test_relay_ends_with_client(relay):
-    tunnel, requests, context, responses = relay
-    # the end of the requests closes the connection to qemu-nbd for
-    # writing, which then exits
-    requests.end()
-    assert tunnel.peer.recv(100) == b''
-    tunnel.peer.close()
-    assert list(responses) == []
-    assert tunnel.closed.is_set()
-
-
-def test_relay_ends_when_cancelled(relay):
-    tunnel, requests, context, responses = relay
-    context.cancel()
-    assert list(responses) == []
-    assert tunnel.closed.is_set()
-
-
-def test_relay_pings_session(relay, monkeypatch):
-    from mtda.grpc import servicer
-    tunnel, requests, context, responses = relay
-    monkeypatch.setattr(servicer._NbdRelay, 'PING_INTERVAL', -1)
-    tunnel.peer.sendall(b'x')
-    next(responses)
-    assert tunnel.pings > 0
-
-
-def test_relay_requires_open(make_server):
-    from mtda.grpc.servicer import MtdaServicer
-    responses = MtdaServicer(make_server()).StorageNbd(
-        Requests(data_msg(b'x')), Context())
-    with pytest.raises(RuntimeError, match='opened first'):
-        next(responses)
-
-
 def test_relay_export_error(make_server):
     from mtda.grpc.servicer import MtdaServicer
     responses = MtdaServicer(make_server()).StorageNbd(
-        Requests(open_msg()), Context())
+        Requests(open_msg()), RelayContext())
     msg = next(responses)
     assert msg.control.type == mtda_pb2.NbdControl.ERROR
     assert 'no storage configured' in msg.control.message
@@ -395,6 +174,7 @@ def agent(make_server, tmp_path, monkeypatch):
     s.stop()
 
 
+@pytest.mark.slow
 def test_tunnel_end_to_end(agent, write_config, tmp_path):
     from mtda.client import Client
     client = Client(f'127.0.0.1:{agent.port}', session=OWNER,
@@ -425,6 +205,7 @@ def test_tunnel_end_to_end(agent, write_config, tmp_path):
     assert agent.image.read_bytes() == b'\0' * 1024 * 1024
 
 
+@pytest.mark.slow
 def test_tunnel_refused(agent, write_config, tmp_path):
     from mtda.client import Client
     lease(agent.storage_service, session=OTHER)
@@ -437,6 +218,7 @@ def test_tunnel_refused(agent, write_config, tmp_path):
         client.stop()
 
 
+@pytest.mark.slow
 def test_tunnel_release_requested(agent, write_config, tmp_path):
     from mtda.client import Client
     client = Client(f'127.0.0.1:{agent.port}', session=OWNER,
@@ -464,10 +246,12 @@ def test_tunnel_release_requested(agent, write_config, tmp_path):
         assert tunnel.closed.wait(10)
         assert agent.storage_service.lease is None
     finally:
+        conn.close()
         tunnel.close()
         client.stop()
 
 
+@pytest.mark.slow
 def test_agent_stop_releases_tunnel(agent, write_config, tmp_path):
     """Before the agent stops, the clients are asked to release their
     exports while their data may still be written."""
@@ -494,10 +278,12 @@ def test_agent_stop_releases_tunnel(agent, write_config, tmp_path):
         with pytest.raises(RuntimeError, match='the agent is stopping'):
             client.storage_tunnel(str(tmp_path / 'other.sock'))
     finally:
+        conn.close()
         tunnel.close()
         client.stop()
 
 
+@pytest.mark.slow
 def test_tunnel_forced_release(agent, write_config, tmp_path):
     """A storage released by force by another session: its client is told
     why before the tunnel closes."""

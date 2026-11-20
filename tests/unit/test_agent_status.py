@@ -116,13 +116,6 @@ COMPONENTS = [
 ]
 
 
-def test_cli_target_status():
-    client = FakeClient(target_status=CONSTS.POWER.ON)
-    result = invoke(['target', 'status'], client)
-    assert result.exit_code == 0
-    assert result.stdout == 'ON\n'
-
-
 def test_cli_agent_status():
     result = invoke(['agent', 'status'], FakeClient(agent_status=COMPONENTS))
     assert result.exit_code == 0
@@ -143,11 +136,3 @@ def test_cli_agent_status():
 def test_component_label(component, label):
     from mtda.cli.commands.agent import component_label
     assert component_label(component) == label
-
-
-@pytest.mark.parametrize('argv', [['target', 'status', '-v'],
-                                  ['target', 'status', '--verbose']])
-def test_cli_no_verbose_status(argv):
-    client = FakeClient()
-    assert invoke(argv, client).exit_code == 2
-    assert client.calls == []

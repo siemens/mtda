@@ -11,8 +11,7 @@
 
 import pytest
 
-from mtda.keyboard.keys import NAMED_KEYS, press_key, send_keys, tokens, \
-    vt_to_tokens
+from mtda.keyboard.keys import press_key, send_keys, tokens, vt_to_tokens
 
 
 class Keyboard:
@@ -30,9 +29,9 @@ class Keyboard:
 
 def test_send_keys_characters_and_special_keys():
     kbd = Keyboard()
-    send_keys(kbd, 'a<esc><pgdn><home>b')
-    assert kbd.calls == [('write', 'a'), ('esc',), ('pgdn',), ('home',),
-                         ('write', 'b')]
+    send_keys(kbd, 'a<esc><pgup><pgdn><home><end><delete>b')
+    assert kbd.calls == [('write', 'a'), ('esc',), ('pgup',), ('pgdn',),
+                         ('home',), ('end',), ('delete',), ('write', 'b')]
 
 
 def test_send_keys_combos():
@@ -57,11 +56,6 @@ def test_press_key():
     press_key(kbd, 'x')
     assert kbd.calls == [('end', 2, False, False, False, False),
                          ('press', 'x', 1, False, False, False, False)]
-
-
-def test_new_keys_are_named():
-    for key in ('pgup', 'pgdn', 'home', 'end', 'delete'):
-        assert NAMED_KEYS[key] == key
 
 
 def test_tokens():

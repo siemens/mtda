@@ -10,34 +10,9 @@
 # ---------------------------------------------------------------------------
 
 import mtda.constants as CONSTS
-from conftest import FakeStorage, attach_storage
-from mtda.support.usb import CompositeGadget, UsbFunction
+from conftest import FakeStorage, Function, _fake_gadget, attach_storage
 from mtda.subsystem import Subsystem
-
-
-class Function(UsbFunction, Subsystem):
-    """Driver implemented as a function of the gadget."""
-
-    def __init__(self, mtda, log):
-        super().__init__(mtda)
-        self.log = log
-
-    def configure(self, conf):
-        self.gadget.register('network')
-
-    def probe(self):
-        return True
-
-    def gadget_installed(self):
-        self.log.append('installed')
-
-    def gadget_removed(self):
-        self.log.append('removed')
-
-
-def _fake_gadget(gadget, log, installs=True):
-    gadget.install = lambda: log.append('install') or installs
-    gadget.remove = lambda: log.append('remove')
+from mtda.support.usb import CompositeGadget
 
 
 def test_gadget_per_agent(make_server):
@@ -106,15 +81,18 @@ def test_gadget_follows_power(running_server):
     assert log == ['install', 'installed', 'removed', 'remove']
 
 
-def test_failed_install_cancels_power_on(running_server):
+def test_failed_install_cancels_power_on(running_server, capsys):
     s = running_server
     log = []
     s.network = Function(s, log)
     _fake_gadget(s.usb_gadget, log, installs=False)
     assert s.target_on() is False
     assert s.target_status() == CONSTS.POWER.OFF
+    assert 'no USB device controller' in capsys.readouterr().err
     # the target is stopped completely (the functions are told)
     assert log == ['install', 'removed', 'remove']
+    _fake_gadget(s.usb_gadget, log)
+    assert s.target_on() is True
 
 
 def test_power_on_failure_removes_gadget(running_server, monkeypatch):
@@ -382,18 +360,6 @@ def test_usbf_resources_named_after_storage(make_server):
         ('mtda-base-data', 'mtda-cow-data')
 
 
-def test_medium_attachment_error_handled(make_server, tmp_path, monkeypatch):
-    import mtda.support.usb as usb
-    gadget, lun_file = _installed_gadget(make_server, tmp_path)
-
-    def write_error(filename, content):
-        raise OSError(525, 'Unknown error 525')
-
-    monkeypatch.setattr(usb, 'write', write_error)
-    assert gadget.set_medium(True) is False
-    assert gadget._storages['primary']['medium'] is False
-
-
 def test_medium_skips_unready_storage(make_server, tmp_path, monkeypatch):
     import mtda.support.usb as usb
     gadget, lun_file = _installed_gadget(make_server, tmp_path)
@@ -589,15 +555,6 @@ def test_start_keeps_gadget_without_function_drivers(make_server):
     assert resets == []
 
 
-def test_usbf_probe_allows_missing_file_when_hotplug(make_server):
-    from mtda.storage.usbf import UsbFunctionController
-    s = make_server()
-    storage = UsbFunctionController(s)
-    storage.file = '/nonexistent/device/path'
-    assert storage.supports_hotplug() is True
-    assert storage.probe() is True
-
-
 def test_usbf_probe_rejects_missing_file_without_hotplug(make_server,
                                                          tmp_path,
                                                          monkeypatch):
@@ -623,6 +580,7 @@ def test_usbf_probe_reports_missing_medium(make_server, capsys):
     storage = UsbFunctionController(s)
     storage.name = 'primary'
     storage.file = '/nonexistent/sda'
+    assert storage.supports_hotplug() is True
     assert storage.probe() is True
     assert 'warning: medium /nonexistent/sda' in capsys.readouterr().err
 
@@ -637,6 +595,7 @@ def test_medium_attachment_errors(make_server, tmp_path, monkeypatch,
 
     monkeypatch.setattr(usb, 'write', write_error)
     assert gadget.set_medium(True) is False
+    assert gadget._storages['primary']['medium'] is False
     assert 'Unknown error 525' in capsys.readouterr().err
     # failing to eject is not an error of the storage
     assert gadget.set_medium(False) is False
@@ -747,13 +706,3 @@ def test_power_on_without_medium(running_server, tmp_path, monkeypatch):
     medium.write_bytes(b'\0' * 512)
     assert s.target_on() is True
     assert s.storage_status()[0] == CONSTS.STORAGE.ON_TARGET
-
-
-def test_gadget_install_failure(running_server, monkeypatch, capsys):
-    s = running_server
-    s.network = Function(s, [])
-    _fake_gadget(s.usb_gadget, [], installs=False)
-    assert s.target_on() is False
-    assert 'no USB device controller' in capsys.readouterr().err
-    _fake_gadget(s.usb_gadget, [])
-    assert s.target_on() is True

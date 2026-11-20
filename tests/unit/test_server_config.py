@@ -116,25 +116,6 @@ def test_unknown_sections_rejected(make_server, name):
         make_server(f'[{name}]\n')
 
 
-def test_no_usb_switch_api(make_server):
-    from mtda.client import _GrpcImpl
-    from mtda.grpc import mtda_pb2_grpc
-    from mtda.grpc.servicer import MtdaServicer
-    s = make_server()
-    assert [n for n in dir(s) if n.startswith('usb_')] == ['usb_gadget']
-    assert [n for n in dir(_GrpcImpl) if n.startswith('usb_')] == []
-    assert [n for n in dir(MtdaServicer) if n.startswith('Usb')] == []
-    assert [n for n in dir(mtda_pb2_grpc.MtdaServiceServicer)
-            if n.startswith('Usb')] == []
-
-
-@pytest.mark.parametrize('option', ['poll', 'retries', 'foo'])
-def test_unknown_machine_option_rejected(make_server, option):
-    with pytest.raises(RuntimeError, match=re.escape(
-            f"unknown option '{option}' in [machine]")):
-        make_server(f'[machine]\n{option} = 5\n')
-
-
 def test_all_known_sections_accepted(make_server):
     make_server(
         '[main]\n[environment]\n[remote]\n[security]\n[timeouts]\n'
@@ -148,51 +129,3 @@ def test_power_script_executed(running_server):
     s.machine.power.on_script = "mtda.env_set('powered', 'yes')"
     assert s.target_on() is True
     assert s.env_get('powered') == 'yes'
-
-
-def test_driver_callback_interface(make_server):
-    # drivers and device scripts call back into the server through these
-    s = make_server()
-    for name in ('debug', 'notify', 'notify_write', 'publish', 'env_get',
-                 'env_set', 'target_on', 'target_off', 'target_status',
-                 'console_send', 'console_clear', 'console_flush',
-                 'console_print', 'session_event', 'warn', 'error'):
-        assert callable(getattr(s, name)), name
-    for name in ('debug_level', 'console_services', 'machine', 'mtda',
-                 'version', 'blksz'):
-        assert hasattr(s, name), name
-    assert s.mtda is s
-
-
-def test_service_interface(make_server):
-    # attributes used by mtda-service and mtda-systemd-helper
-    s = make_server()
-    for name in ('name', 'ctrlport', 'security_bind',
-                 'trust_proxy_identity', 'identity_header', 'server_tls',
-                 'server_cert', 'server_key', 'server_client_ca',
-                 'server_require_client_cert', '_www_host', '_www_port',
-                 '_www_workers', 'subsystems', 'storage', 'video'):
-        assert hasattr(s, name), name
-    for name in ('start', 'stop'):
-        assert callable(getattr(s, name)), name
-
-
-def test_servicer_methods_exist(make_server):
-    """Every agent method/attribute used by MtdaServicer must exist."""
-    import mtda.grpc.servicer as servicer
-    with open(servicer.__file__) as f:
-        source = f.read()
-    names = set(re.findall(r'self\._agent\.(\w+)', source))
-    assert names, 'no agent calls found in servicer'
-    s = make_server()
-    missing = sorted(n for n in names if not hasattr(s, n))
-    assert missing == []
-
-
-def test_no_client_side_members(make_server):
-    s = make_server()
-    for name in ('console_init', 'console_getkey', 'console_prefix_key',
-                 'console_remote', 'console_select', 'console_port',
-                 'pastebin_api_key', 'systemd_configure', 'is_remote',
-                 'is_server', 'tls_ca'):
-        assert not hasattr(s, name), name

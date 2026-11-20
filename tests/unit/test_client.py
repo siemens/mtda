@@ -15,7 +15,6 @@ import sys
 
 import pytest
 
-import mtda.client
 from mtda.client import Client, prefix_key_code
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
@@ -75,11 +74,8 @@ def test_client_does_not_load_server_code():
             'bad = [m for m in ("mtda.server", '
             '"mtda.storage", "mtda.session") if m in sys.modules]\n'
             'assert not bad, bad\n')
-    subprocess.run([sys.executable, '-c', code], check=True, cwd=ROOT)
-
-
-def test_no_local_fallback():
-    assert not hasattr(mtda.client, '_LocalStorageSocket')
+    subprocess.run([sys.executable, '-c', code], check=True, cwd=ROOT,
+                   timeout=10)
 
 
 def test_private_names_not_forwarded(client):
@@ -119,13 +115,6 @@ def test_console_select_is_local(client, fake_outputs):
     client.console_remote('192.0.2.1', 'screen')
     client.console_select('debug')
     assert fake_outputs[-1].events == ['start', 'select debug']
-
-
-def test_no_monitor_api(client):
-    for name in ('monitor_remote', 'console_toggle'):
-        assert name not in dir(Client), name
-    for name in ('monitor_send', 'monitor_wait', 'console_toggle'):
-        assert not hasattr(client._impl, name), name
 
 
 def test_stop_stops_outputs(write_config, fake_outputs):

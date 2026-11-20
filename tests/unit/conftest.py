@@ -13,7 +13,10 @@
 # replaced with small fakes defined here.
 
 import os
+import queue
+import socket
 import sys
+import threading
 
 import pytest
 
@@ -25,6 +28,7 @@ if ROOT not in sys.path:
 import mtda.constants as CONSTS  # noqa: E402
 from mtda.machine.backend import Backend  # noqa: E402
 from mtda.subsystem import Subsystem  # noqa: E402
+from mtda.support.usb import UsbFunction  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -261,6 +265,8 @@ def fake_nbd(monkeypatch, tmp_path):
 class FakeLogger:
     def __init__(self):
         self.written = []
+        self.printed = []
+        self.ran = []
         self.listeners = []
 
     def add_listener(self, listener):
@@ -302,12 +308,14 @@ class FakeLogger:
         return '=>'
 
     def run(self, cmd):
+        self.ran.append(cmd)
         return f'ran {cmd}'
 
     def wait(self, what, timeout):
         return what
 
     def print(self, data):
+        self.printed.append(data)
         return data
 
     def pause(self):
@@ -447,3 +455,140 @@ def running_server(make_server):
     attach_console(server)
     yield server
     server.stop()
+
+
+class FakeContext:
+    """grpc.ServicerContext of a call without metadata."""
+
+    def invocation_metadata(self):
+        return ()
+
+    def is_active(self):
+        return True
+
+    def abort(self, code, details):
+        raise RuntimeError(details)
+
+
+class RelayContext:
+    """grpc.ServicerContext of a bidirectional tunnel RPC."""
+
+    def __init__(self, session='owner'):
+        self.session = session
+        self.active = True
+        self.callbacks = []
+
+    def invocation_metadata(self):
+        return (('mtda-session', self.session),)
+
+    def is_active(self):
+        return self.active
+
+    def add_callback(self, callback):
+        self.callbacks.append(callback)
+
+    def abort(self, code, details):
+        raise RuntimeError(details)
+
+    def cancel(self):
+        self.active = False
+        for callback in self.callbacks:
+            callback()
+
+
+class FakeTunnel:
+    """Agent end of a tunnel connected to a socket pair."""
+
+    def __init__(self):
+        self.socket, self.peer = socket.socketpair()
+        self.release = None
+        self.pings = 0
+        self.closed = threading.Event()
+
+    def on_release(self, callback):
+        self.release = callback
+
+    def ping(self):
+        self.pings += 1
+
+    def close(self):
+        self.socket.close()
+        self.closed.set()
+
+
+class Requests:
+    """Request iterator of a tunnel RPC fed by the test."""
+
+    def __init__(self, *messages):
+        self.queue = queue.Queue()
+        for msg in messages:
+            self.queue.put(msg)
+
+    def put(self, msg):
+        self.queue.put(msg)
+
+    def end(self):
+        self.queue.put(None)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        msg = self.queue.get(timeout=5)
+        if msg is None:
+            raise StopIteration
+        return msg
+
+
+class Function(UsbFunction, Subsystem):
+    """Driver implemented as a function of the USB composite gadget."""
+
+    def __init__(self, mtda, log):
+        super().__init__(mtda)
+        self.log = log
+
+    def configure(self, conf):
+        self.gadget.register('network')
+
+    def probe(self):
+        return True
+
+    def gadget_installed(self):
+        self.log.append('installed')
+
+    def gadget_removed(self):
+        self.log.append('removed')
+
+
+def _fake_gadget(gadget, log, installs=True):
+    gadget.install = lambda: log.append('install') or installs
+    gadget.remove = lambda: log.append('remove')
+
+
+def run_with_timeout(func, timeout=5):
+    """Run func in a thread, fail instead of hanging on a deadlock."""
+    result = []
+    thread = threading.Thread(target=lambda: result.append(func()),
+                              daemon=True)
+    thread.start()
+    thread.join(timeout)
+    assert not thread.is_alive(), 'deadlock'
+    return result[0]
+
+
+def lease(service, kind=CONSTS.LEASE.WRITE, session=None):
+    """Lease service to session (as if it was opened, mounted...)."""
+    from mtda.services.storage import LeaseResources
+    resources = LeaseResources(kind, session)
+    service._lease = resources
+    service.server.state.set_storage(service.name, lease=resources.info)
+    return resources
+
+
+def make_storage_server(make_server, power=True, names=('primary',)):
+    s = make_server()
+    if power:
+        fake_backend(s)
+    for name in names:
+        attach_storage(s, FakeStorage(s), name)
+    return s

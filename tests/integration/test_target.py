@@ -31,7 +31,7 @@ def test_target_off(powered_on):
 
 def test_www_target_off(powered_on):
     def off():
-        params = {"session": "pytest"}
+        params = {"session": Consts.SESSION}
         response = requests.get(f"{Consts.BASE_URL}/target-off",
                                 params=params)
         return response.status_code
@@ -53,7 +53,7 @@ def test_target_on(powered_off):
 
 def test_www_target_on(powered_off):
     def on():
-        params = {"session": "pytest"}
+        params = {"session": Consts.SESSION}
         response = requests.get(f"{Consts.BASE_URL}/target-on",
                                 params=params)
         return response.status_code
@@ -80,7 +80,7 @@ def test_target_toggle(powered_off):
 
 def test_www_target_toggle(powered_off):
     def toggle():
-        params = {"session": "pytest"}
+        params = {"session": Consts.SESSION}
         response = requests.get(f"{Consts.BASE_URL}/power-toggle",
                                 params=params)
         status = response.status_code
@@ -117,7 +117,7 @@ def test_target_uptime(powered_off):
 
 def test_www_target_uptime(powered_off):
     def uptime():
-        params = {"session": "pytest"}
+        params = {"session": Consts.SESSION}
         response = requests.get(f"{Consts.BASE_URL}/target-uptime",
                                 params=params)
         status = response.status_code

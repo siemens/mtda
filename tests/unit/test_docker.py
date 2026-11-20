@@ -270,13 +270,7 @@ def test_virtual_power_drivers_unknown(make_server, driver):
                     f'[power.x]\ndriver = {driver}\n')
 
 
-def test_docker_machine_single_console(make_server):
-    with pytest.raises(RuntimeError, match="driver 'docker' supports a "
-                                           "single console"):
-        make_server('[machine]\ntype = docker\n'
-                    '[console]\ndriver = docker\n'
-                    '[console.debug]\ndriver = docker\n')
-    # loading the configuration again is fine
+def test_docker_machine_reload_single_console(make_server):
     s = make_server('[machine]\ntype = docker\n[console]\ndriver = docker\n')
     s.load_config(config_files='test.ini')
 

@@ -22,37 +22,79 @@ class FakeStub:
     """Records every RPC made through it."""
 
     RESPONSES = {
-        'TargetOn': mtda_pb2.BoolResponse(value=True),
-        'TargetStatus': mtda_pb2.TargetStatusResponse(status='ON'),
-        'StorageStatus': mtda_pb2.StorageStatusResponse(
-            status='HOST', writing=True, written=12),
+        'AgentVersion': mtda_pb2.AgentVersionResponse(version='1.0'),
+        'ConsoleClear': mtda_pb2.StringResponse(has_value=True, value='ok'),
+        'ConsoleDump': mtda_pb2.StringResponse(has_value=True, value='ok'),
+        'ConsoleFlush': mtda_pb2.StringResponse(has_value=True, value='ok'),
+        'ConsoleHead': mtda_pb2.StringResponse(has_value=True, value='ok'),
         'ConsoleLines': mtda_pb2.ConsoleLinesResponse(lines=3),
         'ConsoleList': mtda_pb2.ConsoleListResponse(consoles=[
             mtda_pb2.ConsoleInfo(name='console', driver='serial',
                                  default=True),
             mtda_pb2.ConsoleInfo(name='debug', driver='qemu')]),
-        'StorageList': mtda_pb2.StorageListResponse(storages=[
-            mtda_pb2.StorageInfo(name='storage', driver='qemu',
-                                 default=True),
-            mtda_pb2.StorageInfo(name='data', driver='usbf')]),
+        'ConsolePrint': mtda_pb2.StringResponse(has_value=True, value='ok'),
+        'ConsolePrompt': mtda_pb2.StringResponse(has_value=True, value='ok'),
+        'ConsoleRun': mtda_pb2.StringResponse(has_value=True, value='ok'),
+        'ConsoleSend': mtda_pb2.StringResponse(has_value=True, value='ok'),
+        'ConsoleTail': mtda_pb2.StringResponse(has_value=True, value='ok'),
+        'EnvGet': mtda_pb2.StringResponse(has_value=True, value='ok'),
+        'EnvSet': mtda_pb2.StringResponse(has_value=True, value='ok'),
+        'KeyboardPress': mtda_pb2.StringResponse(has_value=True, value='ok'),
+        'KeyboardWrite': mtda_pb2.StringResponse(has_value=True, value='ok'),
+        'MouseMove': mtda_pb2.StringResponse(has_value=True, value='ok'),
+        'StorageBmapDict': mtda_pb2.BoolResponse(value=True),
+        'StorageClose': mtda_pb2.BoolResponse(value=True),
+        'StorageCommit': mtda_pb2.BoolResponse(value=True),
+        'StorageCompression': mtda_pb2.StringResponse(
+            has_value=True, value='ok'),
         'StorageCopy': mtda_pb2.StorageCopyResponse(path='/b', size=3),
         'StorageCopyTo': mtda_pb2.StorageCopyResponse(path='/b/x', size=3),
-        'StorageMount': mtda_pb2.StorageMountResponse(
-            mountpoints=['/media/mtda/storage/p1']),
+        'StorageFlush': mtda_pb2.BoolResponse(value=True),
         'StorageLayout': mtda_pb2.StorageLayoutResponse(
             format='qcow2', size=100, table='gpt', partitions=[
                 mtda_pb2.StoragePartition(number=1, size=10, fstype='vfat',
                                           label='BOOT'),
                 mtda_pb2.StoragePartition(number=2, size=90)]),
-        'TargetOwner': mtda_pb2.TargetOwnerResponse(
-            has_owner=True, owner=SESSION, remaining=300),
+        'StorageList': mtda_pb2.StorageListResponse(storages=[
+            mtda_pb2.StorageInfo(name='storage', driver='qemu',
+                                 default=True),
+            mtda_pb2.StorageInfo(name='data', driver='usbf')]),
+        'StorageMount': mtda_pb2.StorageMountResponse(
+            mountpoints=['/media/mtda/storage/p1']),
+        'StorageOpen': mtda_pb2.StorageOpenResponse(),
+        'StorageRelease': mtda_pb2.BoolResponse(value=True),
+        'StorageRollback': mtda_pb2.BoolResponse(value=True),
+        'StorageStatus': mtda_pb2.StorageStatusResponse(
+            status='HOST', writing=True, written=12),
+        'StorageSwap': mtda_pb2.StorageToggleResponse(status='HOST'),
+        'StorageToHost': mtda_pb2.BoolResponse(value=True),
+        'StorageToTarget': mtda_pb2.BoolResponse(value=True),
+        'StorageToggle': mtda_pb2.StorageToggleResponse(status='HOST'),
         'PowerList': mtda_pb2.PowerListResponse(switches=[
             mtda_pb2.PowerInfo(name='psu', driver='gpio', follow=True,
                                status='ON'),
             mtda_pb2.PowerInfo(name='debugger', driver='usbrelay',
                                status='OFF')]),
+        'PowerOff': mtda_pb2.BoolResponse(value=True),
         'PowerOn': mtda_pb2.BoolResponse(value=True),
         'PowerStatus': mtda_pb2.TargetStatusResponse(status='OFF'),
+        'PowerToggle': mtda_pb2.TargetStatusResponse(status='ON'),
+        'TargetFirmware': mtda_pb2.StringResponse(has_value=True, value='ok'),
+        'TargetLock': mtda_pb2.BoolResponse(value=True),
+        'TargetLocked': mtda_pb2.BoolResponse(value=True),
+        'TargetOff': mtda_pb2.BoolResponse(value=True),
+        'TargetOn': mtda_pb2.BoolResponse(value=True),
+        'TargetOwner': mtda_pb2.TargetOwnerResponse(
+            has_owner=True, owner=SESSION, remaining=300),
+        'TargetStatus': mtda_pb2.TargetStatusResponse(status='ON'),
+        'TargetToggle': mtda_pb2.TargetStatusResponse(status='ON'),
+        'TargetUnlock': mtda_pb2.BoolResponse(value=True),
+        'TargetUptime': mtda_pb2.TargetUptimeResponse(uptime=1.0),
+        'ToggleTimestamps': mtda_pb2.BoolResponse(value=True),
+        'VideoFormat': mtda_pb2.VideoFormatResponse(
+            has_value=True, value='MJPG'),
+        'VideoUrl': mtda_pb2.StringResponse(
+            has_value=True, value='http://localhost'),
     }
 
     def __init__(self):
@@ -75,27 +117,12 @@ class FakeStub:
                     mtda_pb2.StorageCopyChunk(size=3, has_size=True),
                     mtda_pb2.StorageCopyChunk(data=b'ab'),
                     mtda_pb2.StorageCopyChunk(data=b'c')])
-            if name in self.RESPONSES:
-                return self.RESPONSES[name]
-            return AnyResponse()
+            return self.RESPONSES[name]
         return rpc
 
     @property
     def last(self):
         return self.calls[-1]
-
-
-class AnyResponse:
-    """Response carrying every field read by _GrpcImpl."""
-    has_value = True
-    value = 'ok'
-    status = 'ok'
-    version = '1.0'
-    uptime = 1.0
-    ports = 1
-    lines = 1
-    writing = False
-    written = 0
 
 
 @pytest.fixture
@@ -174,13 +201,22 @@ CALLS = [
 ]
 
 
+@pytest.mark.parametrize('session_mode,expected_session', [
+    ('default', SESSION),
+    ('explicit', 'web-1'),
+])
 @pytest.mark.parametrize('method,args,rpc', CALLS,
                          ids=[c[0] for c in CALLS])
-def test_default_session_metadata(impl, stub, method, args, rpc):
-    getattr(impl, method)(*args)
+def test_session_metadata(impl, stub, method, args, rpc,
+                          session_mode, expected_session):
+    # mtda-www serves several browser sessions through one client and
+    # passes each call's session explicitly
+    kwargs = {'session': expected_session} if session_mode == 'explicit' \
+        else {}
+    getattr(impl, method)(*args, **kwargs)
     name, _, metadata, _ = stub.last
     assert name == rpc
-    assert metadata.get('mtda-session') == SESSION
+    assert metadata.get('mtda-session') == expected_session
 
 
 def test_timeout_applied(impl, stub):
@@ -362,17 +398,6 @@ def test_client_injects_its_session(client, stub):
     assert stub.last[2]['mtda-session'] == SESSION
     client.console_send('x')
     assert stub.last[2]['mtda-session'] == SESSION
-
-
-@pytest.mark.parametrize('method,args,rpc', CALLS,
-                         ids=[c[0] for c in CALLS])
-def test_explicit_session_metadata(impl, stub, method, args, rpc):
-    # mtda-www serves several browser sessions through one client and
-    # passes each call's session explicitly
-    getattr(impl, method)(*args, session='web-1')
-    name, _, metadata, _ = stub.last
-    assert name == rpc
-    assert metadata.get('mtda-session') == 'web-1'
 
 
 def test_client_explicit_session_wins(client, stub):

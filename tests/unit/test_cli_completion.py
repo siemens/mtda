@@ -72,7 +72,8 @@ def test_lazy_imports():
         '             "mtda.blockdev"):\n'
         '    assert name not in sys.modules, f"{name} was imported"\n'
     )
-    subprocess.run([sys.executable, '-c', code], check=True, cwd=ROOT)
+    subprocess.run([sys.executable, '-c', code], check=True, cwd=ROOT,
+                   timeout=10)
 
 
 def test_complete_script():
@@ -80,6 +81,6 @@ def test_complete_script():
     env[COMPLETE_VAR] = 'bash_complete'
     result = subprocess.run([sys.executable, os.path.join(ROOT, 'mtda-cli')],
                             env=env, cwd=ROOT, capture_output=True,
-                            text=True)
+                            text=True, timeout=10)
     assert result.returncode == 0
     assert 'plain,mount' in result.stdout.splitlines()

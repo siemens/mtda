@@ -14,6 +14,7 @@ import time
 import grpc
 import pytest
 
+import mtda.constants as CONSTS
 from mtda.grpc import mtda_pb2, mtda_pb2_grpc
 from mtda.grpc.gate import CallRegistry, GateInterceptor
 from mtda.grpc.servicer import MtdaServicer
@@ -64,8 +65,8 @@ def test_gate_rejects_empty_token(grpc_gate):
 def test_gate_accepts_valid_token_when_unlocked(grpc_gate):
     s, stub, _ = grpc_gate
     meta = [('mtda-session', 'alice#key-alice')]
-    resp = stub.TargetStatus(mtda_pb2.Empty(), metadata=meta)
-    assert resp.status is not None
+    resp = stub.TargetStatus(mtda_pb2.Empty(), metadata=meta, timeout=5)
+    assert resp.status == CONSTS.POWER.OFF
 
 
 def test_gate_lock_enforcement_and_permission_denied(grpc_gate):
@@ -158,23 +159,26 @@ def test_gate_cancels_stream_on_lock_taken(grpc_gate):
     bob_meta = [('mtda-session', 'bob#key-bob')]
 
     # Alice subscribes to events
-    stream = stub.Subscribe(mtda_pb2.Empty(), metadata=alice_meta)
-    # Give stream a moment to register
-    time.sleep(0.05)
+    stream = stub.Subscribe(mtda_pb2.Empty(), metadata=alice_meta, timeout=5)
+    try:
+        # Give stream a moment to register
+        time.sleep(0.05)
 
-    # Bob locks the target
-    assert stub.TargetLock(mtda_pb2.TargetLockRequest(duration=5),
-                           metadata=bob_meta).value is True
+        # Bob locks the target
+        assert stub.TargetLock(mtda_pb2.TargetLockRequest(duration=5),
+                               metadata=bob_meta, timeout=5).value is True
 
-    # Alice's stream must be cancelled
-    with pytest.raises(grpc.RpcError) as exc:
-        for _ in stream:
-            pass
-    assert exc.value.code() == grpc.StatusCode.CANCELLED
+        # Alice's stream must be cancelled
+        with pytest.raises(grpc.RpcError) as exc:
+            for _ in stream:
+                pass
+        assert exc.value.code() == grpc.StatusCode.CANCELLED
+    finally:
+        stream.cancel()
 
     # Alice's subsequent call is denied
     with pytest.raises(grpc.RpcError) as exc:
-        stub.TargetOn(mtda_pb2.Empty(), metadata=alice_meta)
+        stub.TargetOn(mtda_pb2.Empty(), metadata=alice_meta, timeout=5)
     assert exc.value.code() == grpc.StatusCode.PERMISSION_DENIED
     assert "target is locked by bob until" in exc.value.details()
 
@@ -184,23 +188,28 @@ def test_gate_stream_survives_unlock(grpc_gate):
     alice_meta = [('mtda-session', 'alice#key-alice')]
 
     # Alice subscribes to events
-    stream = stub.Subscribe(mtda_pb2.Empty(), metadata=alice_meta)
-    time.sleep(0.05)
+    stream = stub.Subscribe(mtda_pb2.Empty(), metadata=alice_meta, timeout=5)
+    try:
+        time.sleep(0.05)
 
-    # Alice locks the target
-    assert stub.TargetLock(mtda_pb2.TargetLockRequest(duration=5),
-                           metadata=alice_meta).value is True
+        # Alice locks the target
+        assert stub.TargetLock(mtda_pb2.TargetLockRequest(duration=5),
+                               metadata=alice_meta, timeout=5).value is True
 
-    # Alice unlocks the target
-    assert stub.TargetUnlock(mtda_pb2.Empty(), metadata=alice_meta).value is True
+        # Alice unlocks the target
+        assert stub.TargetUnlock(mtda_pb2.Empty(),
+                                 metadata=alice_meta, timeout=5).value is True
 
-    # Alice's stream must NOT be cancelled and should receive the UNLOCKED event
-    unlocked_seen = False
-    for msg in stream:
-        if b'SESSION UNLOCKED alice' in msg.data:
-            unlocked_seen = True
-            break
-    assert unlocked_seen is True
+        # Alice's stream must NOT be cancelled and should receive the UNLOCKED
+        # event
+        unlocked_seen = False
+        for msg in stream:
+            if b'SESSION UNLOCKED alice' in msg.data:
+                unlocked_seen = True
+                break
+        assert unlocked_seen is True
+    finally:
+        stream.cancel()
 
 
 def test_call_registry_cancel_and_clean():

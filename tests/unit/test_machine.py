@@ -528,12 +528,12 @@ def test_qemu_stop_removes_pidfiles(tmp_path, monkeypatch):
 
 def test_qemu_activate_calls_cleanup(tmp_path):
     backend = _backend(f'[machine]\ntype = qemu\nruntime-dir = {tmp_path}/run\n')
-    cleaned = []
-    backend.cleanup_leftovers = lambda: cleaned.append(True)
-    backend.start = lambda: True
+    events = []
+    backend.cleanup_leftovers = lambda: events.append('cleanup')
+    backend.start = lambda: events.append('start') or True
 
     assert backend.activate() is True
-    assert cleaned == [True]
+    assert events == ['cleanup', 'start']
 
 
 def test_machine_options_validation(make_server, tmp_path):

@@ -165,9 +165,13 @@ def test_local_mount_lost_connection(host):
 
 
 def test_already_mounted(host):
-    LocalMount(host.client, 'agent', 'storage').start()
-    with pytest.raises(RuntimeError, match='already mounted'):
-        LocalMount(host.client, 'agent', 'storage').start()
+    mount = LocalMount(host.client, 'agent', 'storage')
+    mount.start()
+    try:
+        with pytest.raises(RuntimeError, match='already mounted'):
+            LocalMount(host.client, 'agent', 'storage').start()
+    finally:
+        mount.stop()
 
 
 def test_mount_left_behind_cleaned_up(host, monkeypatch, capsys):

@@ -30,7 +30,8 @@ def test_lazy_psutil():
         'import mtda.utils\n'
         'assert "psutil" not in sys.modules, "psutil was imported eagerly"\n'
     )
-    subprocess.run([sys.executable, '-c', code], check=True, cwd=ROOT)
+    subprocess.run([sys.executable, '-c', code], check=True, cwd=ROOT,
+                   timeout=10)
 
 
 def test_safe_xml():
@@ -90,6 +91,7 @@ def _packaged_modules(package):
             os.path.isdir(os.path.join(ROOT, 'mtda', name))]
 
 
+@pytest.mark.slow
 def test_client_only_install_layout(tmp_path):
     """Simulate a client-only install (mtda-common + mtda-client packages
     installed, without mtda-service) and verify all client imports work."""
@@ -114,23 +116,31 @@ def test_client_only_install_layout(tmp_path):
     assert not (pkg / 'session.py').exists()
     assert not (console_dir / 'logger.py').exists()
 
-    # Run in a clean subprocess with PYTHONPATH=tmp_path
+    # Run in an isolated interpreter (-I) with only the staged directory
+    # prepended to sys.path, and verify all mtda.* modules load from it
     code = (
-        'import sys\n'
+        'import os, sys\n'
+        'staged = os.path.realpath(sys.argv[1])\n'
+        'sys.path.insert(0, staged)\n'
         'from mtda import __version__\n'
         'from mtda.client import Client\n'
         'from mtda.console.screen import ScreenOutput\n'
         'from mtda.console.input import ConsoleInput\n'
         'from mtda.console.remote import RemoteConsole\n'
         'from mtda.cli import main\n'
+        'for name, mod in list(sys.modules.items()):\n'
+        '    if name == "mtda" or name.startswith("mtda."):\n'
+        '        path = getattr(mod, "__file__", None)\n'
+        '        if path:\n'
+        '            assert os.path.realpath(path).startswith(\n'
+        '                staged + os.sep), (name, path)\n'
         'assert __version__\n'
         'c = Client("192.0.2.1", session="client-only")\n'
         'assert c.remote() == "192.0.2.1"\n'
         'c.stop()\n'
         'print("client-only import verified")\n'
     )
-    env = os.environ.copy()
-    env['PYTHONPATH'] = str(tmp_path)
-    res = subprocess.run([sys.executable, '-c', code], env=env,
-                         capture_output=True, text=True, check=True)
+    res = subprocess.run([sys.executable, '-I', '-c', code, str(tmp_path)],
+                         capture_output=True, text=True, check=True,
+                         timeout=10)
     assert 'client-only import verified' in res.stdout

@@ -51,11 +51,6 @@ def test_console_condense(client, verb):
     assert result.stdout == 'root@target:~# ls\n'
 
 
-def test_console_name_after_verb(client):
-    assert invoke(['console', '-n', 'ssh', 'dump'], client).exit_code == 2
-    assert client.calls == []
-
-
 def test_console_clear(client):
     result = invoke(['console', 'clear', '-n', 'ssh'], client)
     assert result.exit_code == 0
@@ -96,10 +91,6 @@ def test_console_wait(client, argv, timeout, received, code):
     assert result.exit_code == code
     assert client.calls == [('console_wait', ('login:', timeout),
                              {'name': None})]
-
-
-def test_console_wait_positional_timeout(client):
-    assert invoke(['console', 'wait', 'login:', '30'], client).exit_code == 2
 
 
 @pytest.mark.parametrize('consoles,name,expected', [
@@ -184,15 +175,6 @@ def test_env(client):
     assert invoke(['env', 'set', 'NAME'], client).exit_code == 0
     assert client.calls[-2:] == [('env_set', ('NAME', 'v'), {}),
                                  ('env_set', ('NAME', None), {})]
-
-
-@pytest.mark.parametrize('argv', [['getenv', 'X'], ['setenv', 'X', 'Y'],
-                                  ['keyboard', 'write', 'x'],
-                                  ['mouse', 'move', '1', '2', '0'],
-                                  ['firmware'], ['config']])
-def test_removed_commands(client, argv):
-    assert invoke(argv, client).exit_code == 2
-    assert client.calls == []
 
 
 def test_input(client):

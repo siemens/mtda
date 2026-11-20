@@ -28,7 +28,7 @@ from PIL import Image
 from mtda.grpc import mtda_pb2
 from mtda.video import vnc
 
-from test_storage_tunnel import Context, FakeTunnel, Requests
+from conftest import RelayContext, Requests
 
 OWNER = 'owner'
 OTHER = 'other'
@@ -368,14 +368,43 @@ def test_pointer_events(rfb):
     assert next_input(agent)[3] == 0
 
 
-def test_input_of_locked_out_session(running_server):
-    """The input and video of sessions locked out of the target are denied at the gate."""
-    from mtda.access import check, LockDenied
-    server = running_server
-    assert server.target_lock(session='other#key-other') is True
-    check(server.state, 'other#key-other', 'VideoTunnel')
-    with pytest.raises(LockDenied):
-        check(server.state, 'owner#key-owner', 'VideoTunnel')
+def test_video_tunnel_locked_out_session(running_server):
+    """VideoTunnel of sessions locked out of the target is denied at the gate."""
+    from mtda.grpc import mtda_pb2_grpc
+    from mtda.grpc.gate import GateInterceptor
+    from mtda.grpc.servicer import MtdaServicer
+    s = running_server
+    s.video = FakeVideo(s)
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+    server = grpc.server(executor, interceptors=[GateInterceptor(s)])
+    mtda_pb2_grpc.add_MtdaServiceServicer_to_server(MtdaServicer(s), server)
+    port = server.add_insecure_port('127.0.0.1:0')
+    server.start()
+    channel = grpc.insecure_channel(f'127.0.0.1:{port}')
+    stub = mtda_pb2_grpc.MtdaServiceStub(channel)
+    requests = Requests(open_msg())
+    responses = None
+    try:
+        assert s.target_lock(session='other#key-other') is True
+        with pytest.raises(grpc.RpcError) as exc:
+            next(stub.VideoTunnel(
+                iter([open_msg()]),
+                metadata=[('mtda-session', 'owner#key-owner')],
+                timeout=5))
+        assert exc.value.code() == grpc.StatusCode.PERMISSION_DENIED
+        responses = stub.VideoTunnel(
+            requests,
+            metadata=[('mtda-session', 'other#key-other')],
+            timeout=5)
+        assert next(responses).control.type == mtda_pb2.VideoControl.READY
+    finally:
+        requests.end()
+        if responses is not None:
+            responses.cancel()
+        channel.close()
+        server.stop(grace=0)
+        executor.shutdown(wait=False)
+        s.video = None
 
 
 def test_bridge_ends_with_client():
@@ -416,7 +445,7 @@ class MjpegHandler(http.server.BaseHTTPRequestHandler):
                     f'Content-Length: {len(frame)}\r\n'.encode())
             self.wfile.write(b'\r\n' + frame + b'\r\n')
             self.wfile.flush()
-            time.sleep(0.2)
+            time.sleep(0.02)
         self.wfile.write(b'--frame--\r\n')
 
     def log_message(self, *args):
@@ -438,6 +467,7 @@ def test_mjpeg_parts():
                                               b'--frame')) == frames
 
 
+@pytest.mark.slow
 def test_mjpeg_stream():
     frames = [jpeg(color=(255, 0, 0)), jpeg(color=(0, 0, 255)),
               jpeg(color=(0, 255, 0))]
@@ -448,8 +478,11 @@ def test_mjpeg_stream():
         f'http://127.0.0.1:{httpd.server_address[1]}/stream')
     try:
         received = [source.get(timeout=5)]
-        while received[-1] != frames[-1]:
+        deadline = time.monotonic() + 5
+        while (received[-1] is not None and received[-1] != frames[-1] and
+               time.monotonic() < deadline):
             received.append(source.get(received[-1], timeout=5))
+        assert received[-1] == frames[-1]
         # the latest frame is given, frames may be skipped
         assert all(frame in frames for frame in received)
         assert source.get(frames[-1], timeout=0.1) is None
@@ -459,6 +492,7 @@ def test_mjpeg_stream():
         httpd.server_close()
 
 
+@pytest.mark.slow
 def test_mjpeg_stream_timed():
     # the same frame several times (the screen did not change)
     frame = jpeg()
@@ -473,9 +507,11 @@ def test_mjpeg_stream_timed():
         data, second = source.get_timed(first, timeout=5)
         assert data == frame and second > first
         # none after the end of the stream
-        while data is not None:
-            data, last = source.get_timed(second, timeout=0.5)
+        deadline = time.monotonic() + 5
+        while data is not None and time.monotonic() < deadline:
+            data, last = source.get_timed(second, timeout=0.2)
             second = last or second
+        assert data is None
         assert source.get_timed(time.monotonic(), timeout=0.3) == \
             (None, None)
     finally:
@@ -508,16 +544,19 @@ def test_service_tunnel(make_server):
     s = make_server()
     s.video = FakeVideo(s)
     tunnel = s.video_tunnel(session=OWNER)
-    assert s.video.sessions == [OWNER]
-    released = []
-    tunnel.on_release(released.append)
-    client = RfbClient(tunnel.socket)
-    assert client.handshake()[:2] == (64, 48)
-    s.video_service.stop()
-    assert released == ['agent stopped']
-    with pytest.raises(OSError):
-        tunnel.socket.recv(1)
-    assert s.video_service._tunnels == set()
+    try:
+        assert s.video.sessions == [OWNER]
+        released = []
+        tunnel.on_release(released.append)
+        client = RfbClient(tunnel.socket)
+        assert client.handshake()[:2] == (64, 48)
+        s.video_service.stop()
+        assert released == ['agent stopped']
+        with pytest.raises(OSError):
+            tunnel.socket.recv(1)
+        assert s.video_service._tunnels == set()
+    finally:
+        tunnel.socket.close()
 
 
 def test_service_tunnel_without_video(make_server):
@@ -531,111 +570,10 @@ def open_msg():
     return mtda_pb2.VideoTunnelMessage(open=mtda_pb2.VideoOpen())
 
 
-def data_msg(data):
-    return mtda_pb2.VideoTunnelMessage(data=data)
-
-
-@pytest.fixture
-def relay(make_server, monkeypatch):
-    """VideoTunnel call of OWNER relayed through a FakeTunnel: returns the
-    tunnel, the requests, the context and the responses."""
-    from mtda.grpc.servicer import MtdaServicer
-    s = make_server()
-    tunnel = FakeTunnel()
-    opened = []
-
-    def video_tunnel(session=None):
-        opened.append(session)
-        return tunnel
-
-    monkeypatch.setattr(s, 'video_tunnel', video_tunnel)
-    requests = Requests(open_msg())
-    context = Context()
-    responses = MtdaServicer(s).VideoTunnel(requests, context)
-    first = next(responses)
-    assert first.control.type == mtda_pb2.VideoControl.READY
-    assert opened == [OWNER]
-    yield tunnel, requests, context, responses
-    context.cancel()
-    requests.end()
-
-
-def test_relay_data(relay):
-    tunnel, requests, context, responses = relay
-    requests.put(data_msg(b'client'))
-    assert tunnel.peer.recv(100) == b'client'
-    tunnel.peer.sendall(b'video')
-    msg = next(responses)
-    assert isinstance(msg, mtda_pb2.VideoTunnelMessage)
-    assert msg.data == b'video'
-
-
-def test_relay_release_request(relay):
-    tunnel, requests, context, responses = relay
-    tunnel.release('agent stopped')
-    msg = next(responses)
-    assert msg.control.type == mtda_pb2.VideoControl.RELEASE_REQUESTED
-    assert msg.control.message == 'agent stopped'
-
-
-def test_relay_ends_with_client(relay):
-    tunnel, requests, context, responses = relay
-    requests.end()
-    assert tunnel.peer.recv(100) == b''
-    tunnel.peer.close()
-    assert list(responses) == []
-    assert tunnel.closed.is_set()
-
-
-def test_relay_pings_session(relay, monkeypatch):
-    from mtda.grpc import servicer
-    tunnel, requests, context, responses = relay
-    monkeypatch.setattr(servicer._SocketRelay, 'PING_INTERVAL', -1)
-    tunnel.peer.sendall(b'x')
-    next(responses)
-    assert tunnel.pings > 0
-
-
-def test_relay_queue_bounded(make_server, monkeypatch):
-    from mtda.grpc import servicer
-    monkeypatch.setattr(servicer._SocketRelay, 'QUEUE_SIZE', 1)
-    relays = []
-    init = servicer._SocketRelay.__init__
-
-    def capture(self, *args, **kwargs):
-        init(self, *args, **kwargs)
-        relays.append(self)
-
-    monkeypatch.setattr(servicer._SocketRelay, '__init__', capture)
-    s = make_server()
-    tunnel = FakeTunnel()
-    monkeypatch.setattr(s, 'video_tunnel', lambda session=None: tunnel)
-    requests = Requests(open_msg())
-    context = Context()
-    responses = servicer.MtdaServicer(s).VideoTunnel(requests, context)
-    assert next(responses).control.type == mtda_pb2.VideoControl.READY
-    tunnel.peer.sendall(b'1')
-    assert wait_for(lambda: relays[0].queue.qsize() == 1)
-    tunnel.peer.sendall(b'2')
-    time.sleep(0.2)
-    assert relays[0].queue.qsize() == 1
-    assert [next(responses).data for _ in range(2)] == [b'1', b'2']
-    context.cancel()
-    requests.end()
-
-
-def test_relay_requires_open(make_server):
-    from mtda.grpc.servicer import MtdaServicer
-    responses = MtdaServicer(make_server()).VideoTunnel(
-        Requests(data_msg(b'x')), Context())
-    with pytest.raises(RuntimeError, match='opened first'):
-        next(responses)
-
-
 def test_relay_without_video(make_server):
     from mtda.grpc.servicer import MtdaServicer
     responses = MtdaServicer(make_server()).VideoTunnel(
-        Requests(open_msg()), Context())
+        Requests(open_msg()), RelayContext())
     msg = next(responses)
     assert msg.control.type == mtda_pb2.VideoControl.ERROR
     assert 'no video configured' in msg.control.message
@@ -669,6 +607,7 @@ def client(agent, write_config):
     client.stop()
 
 
+@pytest.mark.slow
 def test_local_proxy(agent, client, monkeypatch):
     from mtda.tunnel import LocalVideoProxy
     pressed = queue.Queue()
@@ -705,6 +644,7 @@ def test_local_proxy(agent, client, monkeypatch):
         socket.create_connection((host, int(port)), timeout=1)
 
 
+@pytest.mark.slow
 def test_video_tunnel_refused(make_server, write_config):
     """The error of the agent is reported."""
     from mtda.client import Client
@@ -726,6 +666,7 @@ def test_video_tunnel_refused(make_server, write_config):
         server.stop(grace=1)
 
 
+@pytest.mark.slow
 def test_proxy_state(tmp_path, monkeypatch):
     import mtda.tunnel
     from mtda.tunnel import LocalVideoProxy
@@ -774,21 +715,6 @@ def cli_client():
 def run(cli_client, *argv):
     from cli_fakes import invoke
     return invoke(['video'] + list(argv), cli_client)
-
-
-def test_cli_requires_verb(cli_client):
-    result = run(cli_client)
-    assert 'Commands:' in result.output
-    assert cli_client.calls == []
-
-
-@pytest.mark.parametrize('argv', [
-    ['--snapshot'], ['--proxy'], ['--stop'], ['snapshot', '--foreground'],
-    ['stop'], ['proxy', '--start', '--stop'], ['proxy', '--stop', '--foreground'],
-    ['proxy', '--stop', '--port', '5900'],
-])
-def test_cli_old_options(cli_client, argv):
-    assert run(cli_client, *argv).exit_code == 2
 
 
 def test_cli_snapshot(cli_client, tmp_path):

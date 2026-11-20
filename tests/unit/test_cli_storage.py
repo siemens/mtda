@@ -207,6 +207,61 @@ def no_background(*args, **kwargs):
     pytest.fail('background')
 
 
+def _fake_foreground_mount(monkeypatch, client, mount_cls):
+    monkeypatch.setattr('mtda.tunnel.LocalMount', mount_cls)
+    monkeypatch.setattr(storage_local.background, 'run_detached',
+                        no_background)
+    client.results['storage_name'] = 'storage'
+    signals = []
+    monkeypatch.setattr(storage_local.background.signal, 'signal',
+                        lambda signum, handler: signals.append(signum))
+    return signals
+
+
+def _fake_background_popen(monkeypatch, tmp_path, client, result):
+    import io
+    import sys
+    import mtda.tunnel
+    from mtda.cli import background
+    monkeypatch.setattr(mtda.tunnel, 'RUN_DIR', str(tmp_path / 'run'))
+    monkeypatch.setattr(mtda.tunnel.LocalMount, 'check_requirements',
+                        lambda: None)
+    client.results.update(session='alice@laptop', storage_name='storage')
+    started = []
+
+    class Stdin(io.BytesIO):
+        def __init__(self, dup_fd):
+            super().__init__()
+            self._dup_fd = dup_fd
+
+        def close(self):
+            try:
+                spec = json.loads(self.getvalue())
+                entry = started[-1]
+                entry['spec'] = spec
+                assert entry['kwargs']['pass_fds'] == (spec['ready_fd'],)
+                if result is not None:
+                    os.write(self._dup_fd, json.dumps(result).encode())
+            finally:
+                os.close(self._dup_fd)
+                super().close()
+
+    class Popen:
+        def __init__(self, cmd, env=None, stdin=None, **kwargs):
+            assert cmd == [sys.executable, '-m', 'mtda.cli.background']
+            assert stdin == background.subprocess.PIPE
+            dup_fd = os.dup(kwargs['pass_fds'][0])
+            self.stdin = Stdin(dup_fd)
+            started.append({'cmd': cmd, 'env': env, 'kwargs': kwargs,
+                            'spec': None})
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(background.subprocess, 'Popen', Popen)
+    return started
+
+
 def test_mount_local_foreground(client, monkeypatch):
     created = []
 
@@ -227,13 +282,7 @@ def test_mount_local_foreground(client, monkeypatch):
         def wait(self):
             pass
 
-    monkeypatch.setattr('mtda.tunnel.LocalMount', Mount)
-    monkeypatch.setattr(storage_local.background, 'run_detached',
-                        no_background)
-    client.results['storage_name'] = 'storage'
-    signals = []
-    monkeypatch.setattr(storage_local.background.signal, 'signal',
-                        lambda signum, handler: signals.append(signum))
+    signals = _fake_foreground_mount(monkeypatch, client, Mount)
     result = invoke(['storage', 'mount', 'p1', '--foreground'], client)
     assert result.exit_code == 0
     assert created == [('agent', 'storage', 'p1', None, False)]
@@ -275,13 +324,17 @@ def test_umount_remote(client, monkeypatch):
                                 {'force': False, 'name': 'storage'})
 
 
-def test_umount_not_mounted(client, monkeypatch):
+@pytest.mark.parametrize('verb,noun', [
+    ('umount', 'mounted'),
+    ('disconnect', 'connected'),
+])
+def test_release_not_attached(client, monkeypatch, verb, noun):
     from mtda.tunnel import LocalMount
     monkeypatch.setattr(LocalMount, 'load', lambda agent, storage: None)
     client.results.update(storage_name='storage', storage_release=False)
-    result = invoke(['storage', 'umount'], client)
+    result = invoke(['storage', verb], client)
     assert result.exit_code == 1
-    assert "storage 'storage' is not mounted" in result.stderr
+    assert f"storage 'storage' is not {noun}" in result.stderr
 
 
 @pytest.mark.parametrize('force', [False, True])
@@ -311,46 +364,7 @@ def test_umount_local(client, monkeypatch, force):
     (None, 1),
 ])
 def test_mount_in_background(client, monkeypatch, tmp_path, result, status):
-    import io
-    import sys
-    import mtda.tunnel
-    from mtda.cli import background
-    monkeypatch.setattr(mtda.tunnel, 'RUN_DIR', str(tmp_path / 'run'))
-    monkeypatch.setattr(mtda.tunnel.LocalMount, 'check_requirements',
-                        lambda: None)
-    client.results.update(session='alice@laptop', storage_name='storage')
-    started = []
-
-    class Stdin(io.BytesIO):
-        def __init__(self, dup_fd):
-            super().__init__()
-            self._dup_fd = dup_fd
-
-        def close(self):
-            try:
-                spec = json.loads(self.getvalue())
-                entry = started[-1]
-                entry['spec'] = spec
-                assert entry['kwargs']['pass_fds'] == (spec['ready_fd'],)
-                if result is not None:
-                    os.write(self._dup_fd, json.dumps(result).encode())
-            finally:
-                os.close(self._dup_fd)
-                super().close()
-
-    class Popen:
-        def __init__(self, cmd, env=None, stdin=None, **kwargs):
-            assert cmd == [sys.executable, '-m', 'mtda.cli.background']
-            assert stdin == background.subprocess.PIPE
-            dup_fd = os.dup(kwargs['pass_fds'][0])
-            self.stdin = Stdin(dup_fd)
-            started.append({'cmd': cmd, 'env': env, 'kwargs': kwargs,
-                            'spec': None})
-
-        def kill(self):
-            pass
-
-    monkeypatch.setattr(background.subprocess, 'Popen', Popen)
+    started = _fake_background_popen(monkeypatch, tmp_path, client, result)
     res = invoke(['storage', 'mount', '--', 'p1', '/tmp/-dir'], client)
     assert res.exit_code == status
     entry = started[0]
@@ -382,13 +396,14 @@ def test_report_ready():
     ([], (None, False, False)),
     (['--user', '--ro', '--foreground'], ('', True, True)),
     (['--user', 'alice'], ('alice', False, False)),
+    (['--user', 'alice', '--ro'], ('alice', True, False)),
 ])
-def test_storage_connect_args(client, monkeypatch, argv, expected):
+def test_storage_connect_args(client, monkeypatch, tmp_path, argv, expected):
+    from mtda.tunnel import LocalMount
     created = []
     users = []
-    detached = []
 
-    class Mount:
+    class Mount(LocalMount):
         @staticmethod
         def check_requirements():
             pass
@@ -397,24 +412,32 @@ def test_storage_connect_args(client, monkeypatch, argv, expected):
                      mount=True, owner=None):
             created.append((owner, readonly))
 
+    user, ro, foreground = expected
+    if not foreground:
+        started = _fake_background_popen(
+            monkeypatch, tmp_path, client,
+            {'device': '/dev/nbd2', 'partitions': []})
     monkeypatch.setattr('mtda.tunnel.LocalMount', Mount)
     monkeypatch.setattr('mtda.blockdev.resolve_user',
                         lambda user: users.append(user) or 1001)
-    monkeypatch.setattr(storage_local, 'serve_in_background',
-                        lambda ctx, storage, task, params:
-                        detached.append((storage, task, params)) or 0)
     monkeypatch.setattr(storage_local, 'serve', lambda *args, **kwargs: 0)
     client.results['storage_name'] = 'storage'
     result = invoke(['storage', 'connect'] + argv, client)
     assert result.exit_code == 0, result.stderr
-    user, ro, foreground = expected
     assert users == ([] if user is None else [user])
     if foreground:
-        assert (created, detached) == ([(user, ro)], [])
+        assert created == [(user, ro)]
     else:
-        assert (created, detached) == (
-            [], [('storage', 'storage.connect',
-                  {'storage': 'storage', 'ro': ro, 'user': user})])
+        assert created == []
+        spec = started[0]['spec']
+        assert spec['task'] == 'storage.connect'
+        assert spec['params'] == {'storage': 'storage', 'ro': ro,
+                                  'user': user}
+        from mtda.cli.context import Context
+        ctx = Context(remote='agent')
+        ctx.client = client
+        assert storage_local.run_connect(ctx, **spec['params']) == 0
+        assert created == [(user, ro)]
 
 
 def test_connect_foreground(client, monkeypatch):
@@ -442,14 +465,8 @@ def test_connect_foreground(client, monkeypatch):
         def wait(self):
             pass
 
-    monkeypatch.setattr('mtda.tunnel.LocalMount', Mount)
+    signals = _fake_foreground_mount(monkeypatch, client, Mount)
     monkeypatch.setattr('mtda.blockdev.resolve_user', lambda user: 1001)
-    monkeypatch.setattr(storage_local.background, 'run_detached',
-                        no_background)
-    client.results['storage_name'] = 'storage'
-    signals = []
-    monkeypatch.setattr(storage_local.background.signal, 'signal',
-                        lambda signum, handler: signals.append(signum))
     result = invoke(['storage', 'connect', '--foreground', '--ro', '--user',
                      'alice'], client)
     assert result.exit_code == 0
@@ -475,73 +492,58 @@ def test_connect_user_validation_before_background(client, monkeypatch):
 
 
 def test_connect_in_background(client, monkeypatch, tmp_path):
-    import io
-    import sys
-    import mtda.tunnel
-    from mtda.cli import background
-    monkeypatch.setattr(mtda.tunnel, 'RUN_DIR', str(tmp_path / 'run'))
-    monkeypatch.setattr(mtda.tunnel.LocalMount, 'check_requirements',
-                        lambda: None)
     monkeypatch.setattr('mtda.blockdev.resolve_user', lambda user: 1001)
-    client.results.update(session='alice@laptop', storage_name='storage')
-    started = []
     result = {'device': '/dev/nbd2',
               'partitions': [{'path': '/dev/nbd2p1', 'size': 256 * 1024**2,
                               'fstype': 'vfat', 'label': 'BOOT'}]}
-
-    class Stdin(io.BytesIO):
-        def __init__(self, dup_fd):
-            super().__init__()
-            self._dup_fd = dup_fd
-
-        def close(self):
-            try:
-                spec = json.loads(self.getvalue())
-                started[-1]['spec'] = spec
-                os.write(self._dup_fd, json.dumps(result).encode())
-            finally:
-                os.close(self._dup_fd)
-                super().close()
-
-    class Popen:
-        def __init__(self, cmd, env=None, stdin=None, **kwargs):
-            assert cmd == [sys.executable, '-m', 'mtda.cli.background']
-            assert stdin == background.subprocess.PIPE
-            dup_fd = os.dup(kwargs['pass_fds'][0])
-            self.stdin = Stdin(dup_fd)
-            started.append({'cmd': cmd, 'env': env, 'kwargs': kwargs,
-                            'spec': None})
-
-        def kill(self):
-            pass
-
-    monkeypatch.setattr(background.subprocess, 'Popen', Popen)
+    started = _fake_background_popen(monkeypatch, tmp_path, client, result)
     res = invoke(['storage', 'connect', '--user'], client)
     assert res.exit_code == 0
-    spec = started[0]['spec']
-    assert spec['task'] == 'storage.connect'
-    assert spec['params'] == {'storage': 'storage', 'ro': False, 'user': ''}
+    entry = started[0]
+    assert entry['spec']['task'] == 'storage.connect'
+    assert entry['spec']['params'] == {
+        'storage': 'storage', 'ro': False, 'user': ''}
     assert "storage 'storage' of agent connected to /dev/nbd2" in res.stdout
     assert '/dev/nbd2p1' in res.stdout
 
 
-def test_disconnect_not_connected(client, monkeypatch):
-    from mtda.tunnel import LocalMount
-    monkeypatch.setattr(LocalMount, 'load', lambda agent, storage: None)
-    client.results.update(storage_name='storage', storage_release=False)
-    result = invoke(['storage', 'disconnect'], client)
-    assert result.exit_code == 1
-    assert "storage 'storage' is not connected" in result.stderr
+def test_background_worker_dispatch_and_error(monkeypatch):
+    import io
+    from mtda.cli import background
+    calls = []
 
+    def fake_mount(ctx, ready_fd=None, **params):
+        calls.append((ctx.remote, ctx.config, ctx.key, params))
+        background.report_ready(ready_fd, {'device': '/dev/nbd3',
+                                           'mountpoints': []})
+        return 0
 
-def test_name_after_verb_only(client):
-    result = invoke(['storage', '-n', 'data', 'info'], client)
-    assert result.exit_code == 2
-    assert client.calls == []
+    monkeypatch.setattr(storage_local, 'run_mount', fake_mount)
+    r, w = os.pipe()
+    stdin = io.StringIO(json.dumps({
+        'task': 'storage.mount',
+        'params': {'storage': 'data', 'ro': True},
+        'remote': 'host:5556',
+        'config': '/etc/mtda.ini',
+        'key': 'secret',
+        'ready_fd': w,
+    }))
+    assert background._run_worker(stdin=stdin) == 0
+    with os.fdopen(r) as f:
+        assert json.load(f) == {'device': '/dev/nbd3', 'mountpoints': []}
+    assert calls == [('host:5556', '/etc/mtda.ini', 'secret',
+                      {'storage': 'data', 'ro': True})]
+
+    # unknown task reports its error on ready_fd
+    r, w = os.pipe()
+    stdin = io.StringIO(json.dumps({'task': 'no.such.task', 'ready_fd': w}))
+    assert background._run_worker(stdin=stdin) == 1
+    with os.fdopen(r) as f:
+        assert 'error' in json.load(f)
 
 
 def test_mount_remote_option_is_global(monkeypatch):
-    """-r/--remote is the agent address, also after 'storage mount'."""
+    """-r/--remote is the agent address."""
     import mtda.client
     remotes = []
 
@@ -557,5 +559,3 @@ def test_mount_remote_option_is_global(monkeypatch):
     result = invoke(['-r', 'agent', 'storage', 'mount', '--on-agent', 'p1'])
     assert result.exit_code == 0, result.stderr
     assert remotes == ['agent']
-    result = invoke(['storage', 'mount', '--remote', 'x'])
-    assert result.exit_code == 2
