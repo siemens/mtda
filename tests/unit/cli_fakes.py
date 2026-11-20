@@ -28,6 +28,7 @@ def commands(group=cli, path=()):
 # arguments of the commands run with a FakeClient
 ARGUMENTS = {
     ('agent', 'config'): [],
+    ('agent', 'discover'): ['-t', '0'],
     ('agent', 'status'): [],
     ('completion',): ['bash'],
     ('console', 'clear'): [],

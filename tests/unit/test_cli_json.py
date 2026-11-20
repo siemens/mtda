@@ -17,7 +17,8 @@ from cli_fakes import ARGUMENTS, FakeClient, commands, invoke
 from mtda.cli import cli
 
 # commands printing their result as JSON with --json
-JSON_COMMANDS = {('agent', 'status'), ('console', 'list'), ('power', 'list'),
+JSON_COMMANDS = {('agent', 'discover'), ('agent', 'status'),
+                 ('console', 'list'), ('power', 'list'),
                  ('storage', 'info'), ('storage', 'list'),
                  ('target', 'locked'), ('target', 'status'),
                  ('target', 'uptime')}

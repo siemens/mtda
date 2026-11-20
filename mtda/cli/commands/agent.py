@@ -49,6 +49,22 @@ def agent_status(ctx):
     return 0
 
 
+@agent_group.command('discover', json_output=True)
+@click.option('-t', '--timeout', type=click.FloatRange(min=0), default=2.0,
+              show_default=True, metavar='SECONDS',
+              help='How long to wait for agents to announce themselves')
+@pass_context
+def agent_discover(ctx, timeout):
+    """List the agents found on the local network (ZeroConf)."""
+    from mtda.discovery import Watcher
+    agents = Watcher(CONSTS.MDNS.TYPE).discover(timeout)
+    if not agents and not ctx.output.json:
+        ctx.output.message('no agent found')
+    ctx.output.table([('name', 'NAME'), ('address', 'ADDRESS'),
+                      ('port', 'PORT')], agents)
+    return 0
+
+
 def config_header(where, config):
     """Comments naming the configuration files that were read (in
     increasing order of precedence) and those that were not."""

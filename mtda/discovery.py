@@ -10,6 +10,7 @@
 # ---------------------------------------------------------------------------
 
 import socket
+import time
 import zeroconf
 
 
@@ -56,6 +57,32 @@ class Watcher(object):
             result = socket.inet_ntoa(info.addresses[0])
 
         return result
+
+    def discover(self, timeout=2.0):
+        """Agents announcing themselves within timeout seconds, sorted by
+        name: dicts with their name, address (None if unknown) and port."""
+        agents = {}
+
+        def on_event(event, name, info=None):
+            name = name.replace(f'.{self.domain}', '')
+            if event == "REMOVE":
+                agents.pop(name, None)
+            elif info is not None:
+                address = None
+                if info.addresses:
+                    address = socket.inet_ntoa(info.addresses[0])
+                agents[name] = {'name': name, 'address': address,
+                                'port': info.port}
+
+        self.onServiceEvent = on_event
+        self.browser = zeroconf.ServiceBrowser(
+                self.zeroconf, self.domain, ServiceHandlers(self))
+        try:
+            time.sleep(timeout)
+        finally:
+            self.shutdown()
+            self.zeroconf.close()
+        return sorted(agents.values(), key=lambda agent: agent['name'])
 
     def shutdown(self):
         if self.browser:

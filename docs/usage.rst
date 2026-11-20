@@ -154,6 +154,17 @@ Agent commands
 The ``agent`` command group inspects the state and configuration of the MTDA
 agent.
 
+``agent discover`` lists the agents announcing themselves on the local network
+(ZeroConf), waiting ``-t``/``--timeout`` seconds for them (2 by default). It
+does not connect to an agent::
+
+    $ mtda-cli agent discover
+    NAME       ADDRESS        PORT
+    pi4-bench  192.168.1.105  5556
+    qemu-test  192.168.1.140  5556
+
+The listed names may be passed to ``-r``/``--remote``.
+
 ``agent status`` prints the drivers of the agent along with their state
 (power status, storage location...)::
 
@@ -654,6 +665,9 @@ The following commands support ``--json``, their fields are stable:
 
    * - Command
      - JSON output
+   * - ``agent discover``
+     - List of agents found on the network: ``name``, ``address`` (IPv4
+       address, ``null`` if unknown), ``port`` (control port).
    * - ``agent status``
      - List of components: ``component`` (name as in the configuration, e.g.
        ``power.psu1``), ``kind``, ``name``, ``driver``, ``state``.
