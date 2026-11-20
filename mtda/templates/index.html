@@ -966,17 +966,6 @@ SPDX-License-Identifier: MIT
         $('a#python-open').bind('click', function() {
 		new PythonTerminal();
         });
-        $('a#old-python-open').bind('click', function() {
-          new WinBox({
-            title: "Python",
-            url: window.MTDA_BASE + "pyodide/console.html",
-            width: '640px',
-            height: '480px',
-            x: "center",
-            y: "center",
-            class: "modern"
-          });
-        });
         $('a#swagger-open').bind('click', function() {
           trackWindow(new WinBox({
             title: "MTDA API Documentation",
