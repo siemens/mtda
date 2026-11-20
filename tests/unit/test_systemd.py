@@ -11,6 +11,8 @@
 
 import os
 
+import pytest
+
 from mtda.systemd import configure_systemd, configure_systemd_www
 
 
@@ -144,6 +146,7 @@ def test_service_stop_releases_storage_first():
     assert calls == ['release_storage', 'grpc.stop', 'agent.stop']
 
 
+@pytest.mark.slow
 def test_service_reports_config_errors(tmp_path):
     import subprocess
     import sys

@@ -16,3 +16,6 @@ build-backend = "setuptools.build_meta"
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]
 norecursedirs = ["isar", "cip-core", "kas", ".venv", "meta-isar*"]
+markers = [
+    "slow: local integration tests starting real servers, QEMU tools, or packaging subprocesses",
+]

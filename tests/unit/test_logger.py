@@ -93,17 +93,18 @@ def test_closing_the_console_is_not_a_read_error(capsys):
     console = BlockingConsole()
     logger = ConsoleLogger(Agent(), console)
     logger.start()
-    assert logger.resume() is True
-    assert console.reading.wait(timeout=2)
+    try:
+        assert logger.resume() is True
+        assert console.reading.wait(timeout=2)
 
-    # e.g. the target is powered off: the read fails as the console is
-    # closed on purpose
-    logger.pause()
-    console.reading.clear()
-    assert logger.resume() is True
-    assert console.reading.wait(timeout=2)
-
-    logger.stop()
-    logger.rx_thread.join(timeout=2)
+        # e.g. the target is powered off: the read fails as the console is
+        # closed on purpose
+        logger.pause()
+        console.reading.clear()
+        assert logger.resume() is True
+        assert console.reading.wait(timeout=2)
+    finally:
+        logger.stop()
+        logger.rx_thread.join(timeout=2)
     assert logger.rx_thread.is_alive() is False
     assert 'resetting console' not in capsys.readouterr().err

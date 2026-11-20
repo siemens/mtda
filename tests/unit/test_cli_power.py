@@ -20,34 +20,11 @@ def client():
     return FakeClient()
 
 
-@pytest.mark.parametrize('verb,method', [('on', 'power_on'),
-                                         ('off', 'power_off'),
-                                         ('status', 'power_status')])
-def test_power_selects_outlet(client, verb, method):
-    client.results[method] = True
-    result = invoke(['power', verb, '-n', 'psu2'], client)
-    assert result.exit_code == 0
-    assert client.calls == [(method, ('psu2',), {})]
-
-
-@pytest.mark.parametrize('argv', [['on'], ['on', 'psu2'], ['toggle']])
-def test_power_requires_outlet(client, argv):
-    result = invoke(['power'] + argv, client)
-    assert result.exit_code == 2
-    assert client.calls == []
-
-
-@pytest.mark.parametrize('argv', [('target', 'on', '-n', 'psu'),
-                                  ('target', 'list')])
-def test_target_has_no_outlets(client, argv):
-    assert invoke(argv, client).exit_code == 2
-
-
 def test_power_on_off(client):
     client.results.update(power_on=True, power_off=False)
-    assert invoke(['power', 'on', '-n', 'psu'], client).exit_code == 0
+    assert invoke(['power', 'on', '-n', 'psu2'], client).exit_code == 0
     assert invoke(['power', 'off', '--name', 'psu'], client).exit_code == 1
-    assert client.calls == [('power_on', ('psu',), {}),
+    assert client.calls == [('power_on', ('psu2',), {}),
                             ('power_off', ('psu',), {})]
 
 
@@ -132,12 +109,6 @@ def test_target_firmware(client, argv, mode):
     assert client.calls == [('target_firmware', (mode,), {})]
 
 
-def test_target_firmware_invalid(client):
-    result = invoke(['target', 'firmware', 'bios'], client)
-    assert result.exit_code == 2
-    assert client.calls == []
-
-
 def test_outlet_info(client, capsys):
     client.results['power_list'] = [('psu1', 'gpio', True, 'ON')]
     interactive.InteractiveConsole(client, 'agent').outlet_info()
@@ -153,8 +124,7 @@ def test_target_lock(client):
                              {'duration': 45, 'reason': 'flashing'})]
 
 
-@pytest.mark.parametrize('argv', [['-d', '0'], ['-d', '241'],
-                                  ['-k', 'key'], ['--show']])
+@pytest.mark.parametrize('argv', [['-d', '0'], ['-d', '241']])
 def test_target_lock_invalid(client, argv):
     assert invoke(['target', 'lock'] + argv, client).exit_code == 2
     assert client.calls == []

@@ -19,8 +19,8 @@ from mtda.blockdev import Layout
 from mtda.constants import LEASE
 from mtda.storage import files
 
-from conftest import FakeAttachment
-from test_services import make_storage_server, run_with_timeout
+from conftest import (FakeAttachment, FakeContext, make_storage_server,
+                      run_with_timeout)
 
 OWNER = 'owner'
 OTHER = 'other'
@@ -137,14 +137,16 @@ def test_overwrite_keeps_mode(root):
     assert stat.S_IMODE(os.stat(dst).st_mode) == 0o600
 
 
-def test_write_attributes(root):
+def test_write_attributes(root, monkeypatch):
     dst = str(root / 'boot' / 'tool')
-    uid, gid = os.getuid(), os.getgid()
+    uid, gid = os.getuid() + 1, os.getgid() + 1
+    chowned = []
+    monkeypatch.setattr(files.os, 'fchown',
+                        lambda fd, u, g: chowned.append((u, g)))
     files.write(str(root), dst, [b'x'], owner=str(uid), group=str(gid),
                 perms='0750')
-    st = os.stat(dst)
-    assert (st.st_uid, st.st_gid) == (uid, gid)
-    assert stat.S_IMODE(st.st_mode) == 0o750
+    assert chowned == [(uid, gid)]
+    assert stat.S_IMODE(os.stat(dst).st_mode) == 0o750
 
 
 def test_incomplete_write_removes_new_file(root):
@@ -372,7 +374,6 @@ def test_copy_refused_when_target_on(server):
 # -- servicer -----------------------------------------------------------------
 
 def test_servicer_copy_to(server, tmp_path):
-    from test_consoles import FakeContext
     from mtda.grpc import mtda_pb2
     from mtda.grpc.servicer import MtdaServicer
     chunks = [mtda_pb2.StorageCopyChunk(
@@ -389,7 +390,6 @@ def test_servicer_copy_to(server, tmp_path):
 
 
 def test_servicer_copy_from(server, tmp_path):
-    from test_consoles import FakeContext
     from mtda.grpc import mtda_pb2
     from mtda.grpc.servicer import MtdaServicer
     fs(tmp_path, 'primary', 'p2').mkdir(parents=True)
@@ -402,7 +402,6 @@ def test_servicer_copy_from(server, tmp_path):
 
 
 def test_servicer_copy(server, tmp_path):
-    from test_consoles import FakeContext
     from mtda.grpc import mtda_pb2
     from mtda.grpc.servicer import MtdaServicer
     fs(tmp_path, 'data', 'p2').mkdir(parents=True)
@@ -506,6 +505,7 @@ def test_client_remote_copy(client):
     assert client._impl.calls == [('copy', 'data', 'p1', '/a', 'data', 'p2',
                                    '/b')]
     assert copy == StoragePath('data', 'p2', '/b')
+    assert size == 4
 
 
 def test_client_local_copy(client, tmp_path):
@@ -532,6 +532,7 @@ def test_cli_copy():
     assert "'storage copy' failed! (x: missing)" in result.stderr
 
 
+@pytest.mark.slow
 def test_copy_over_grpc(server, write_config, tmp_path):
     import concurrent.futures
     import grpc

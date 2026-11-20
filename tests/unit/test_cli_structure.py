@@ -12,17 +12,8 @@
 import click
 import pytest
 
-from cli_fakes import FakeClient, invoke
+from cli_fakes import ARGUMENTS, FakeClient, commands, invoke
 from mtda.cli import cli
-
-
-def commands(group=cli, path=()):
-    """(path, command) of the commands (not the groups) of mtda-cli."""
-    for name, command in sorted(group.commands.items()):
-        if isinstance(command, click.Group):
-            yield from commands(command, path + (name,))
-        else:
-            yield path + (name,), command
 
 
 def options(command):
@@ -35,58 +26,6 @@ def opts(command):
 
 LAYOUT = {'format': 'raw', 'size': 1024, 'table': None, 'fstype': None,
           'label': None, 'partitions': []}
-
-# arguments of the commands run with a FakeClient
-ARGUMENTS = {
-    ('agent', 'config'): [],
-    ('agent', 'status'): [],
-    ('completion',): ['bash'],
-    ('console', 'clear'): [],
-    ('console', 'dump'): [],
-    ('console', 'flush'): [],
-    ('console', 'head'): [],
-    ('console', 'lines'): [],
-    ('console', 'list'): [],
-    ('console', 'prompt'): [],
-    ('console', 'run'): ['ls'],
-    ('console', 'send'): ['x'],
-    ('console', 'tail'): [],
-    ('console', 'wait'): ['login:'],
-    ('env', 'get'): ['X'],
-    ('env', 'set'): ['X', 'Y'],
-    ('input', 'key'): ['x'],
-    ('input', 'mouse'): ['1', '2', '0'],
-    ('power', 'list'): [],
-    ('power', 'off'): ['-n', 'psu'],
-    ('power', 'on'): ['-n', 'psu'],
-    ('power', 'status'): ['-n', 'psu'],
-    ('power', 'toggle'): ['-n', 'psu'],
-    ('storage', 'commit'): [],
-    ('storage', 'connect'): [],
-    ('storage', 'copy'): ['a', ':b'],
-    ('storage', 'disconnect'): [],
-    ('storage', 'host'): [],
-    ('storage', 'info'): [],
-    ('storage', 'list'): [],
-    ('storage', 'mount'): [],
-    ('storage', 'rollback'): [],
-    ('storage', 'target'): [],
-    ('storage', 'umount'): [],
-    ('storage', 'write'): ['image.wic'],
-    ('target', 'firmware'): [],
-    ('target', 'lock'): [],
-    ('target', 'locked'): [],
-    ('target', 'off'): [],
-    ('target', 'on'): [],
-    ('target', 'reset'): [],
-    ('target', 'status'): [],
-    ('target', 'toggle'): [],
-    ('target', 'unlock'): [],
-    ('target', 'uptime'): [],
-    ('video', 'proxy'): ['--start'],
-    ('video', 'snapshot'): ['-o', 'frame.jpg'],
-    ('video', 'view'): [],
-}
 
 # commands running until they are interrupted (see test_cli_console.py)
 INTERACTIVE = {('console', 'interactive'), ('console', 'raw')}
@@ -170,8 +109,9 @@ def test_global_options(option):
 
 
 def test_no_v_option():
-    assert all('-v' not in opts(command) for _, command in commands())
-    assert '-v' not in opts(cli)
+    for opt in ('-v', '--verbose'):
+        assert all(opt not in opts(command) for _, command in commands())
+        assert opt not in opts(cli)
 
 
 def test_background_options():
@@ -188,4 +128,40 @@ def test_groups_require_verb(client):
         if isinstance(group, click.Group):
             result = invoke([name], client)
             assert 'Commands:' in result.output
+    assert client.calls == []
+
+
+@pytest.mark.parametrize('argv', [
+    ['getenv', 'X'],
+    ['setenv', 'X', 'Y'],
+    ['keyboard', 'write', 'x'],
+    ['mouse', 'move', '1', '2', '0'],
+    ['firmware'],
+    ['config'],
+    ['agent', 'config', '--local'],
+    ['agent', 'config', '--remote'],
+    ['console', '-n', 'ssh', 'dump'],
+    ['console', 'wait', 'login:', '30'],
+    ['storage', '-n', 'data', 'info'],
+    ['storage', 'mount', '--remote', 'x'],
+    ['power', 'on'],
+    ['power', 'on', 'psu2'],
+    ['power', 'toggle'],
+    ['target', 'on', '-n', 'psu'],
+    ['target', 'list'],
+    ['target', 'firmware', 'bios'],
+    ['target', 'lock', '-k', 'key'],
+    ['target', 'lock', '--show'],
+    ['video', '--snapshot'],
+    ['video', '--proxy'],
+    ['video', '--stop'],
+    ['video', 'snapshot', '--foreground'],
+    ['video', 'stop'],
+    ['video', 'proxy', '--start', '--stop'],
+    ['video', 'proxy', '--stop', '--foreground'],
+    ['video', 'proxy', '--stop', '--port', '5900'],
+])
+def test_rejected_cli_grammar(argv):
+    client = FakeClient()
+    assert invoke(argv, client).exit_code == 2
     assert client.calls == []

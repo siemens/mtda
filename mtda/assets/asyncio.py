@@ -20,7 +20,7 @@ from urllib.parse import quote
 # Implement our Python APIs using REST endpoints
 # ---------------------------------------------------------------------------
 
-PY_SESSION_ID = uuid.uuid4()
+PY_SESSION_ID = f"{uuid.uuid4()}#default"
 
 
 class Test:

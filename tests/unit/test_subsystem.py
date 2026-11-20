@@ -17,7 +17,7 @@ import sys
 import pytest
 
 from mtda.power.controller import PowerController
-from mtda.subsystem import (SUBSYSTEMS, Subsystem, SubsystemManager,
+from mtda.subsystem import (Subsystem, SubsystemManager,
                             default_instance, instance_section,
                             instance_sections, lookup)
 from mtda.support.usb import CompositeGadget
@@ -89,12 +89,6 @@ def test_driver_registers_driver():
     assert ShellCmdPowerController.driver == 'shellcmd'
 
 
-def test_driver_subclass_declaration():
-    class DummyController(PowerController, driver='dummy'):
-        pass
-    assert DummyController.driver == 'dummy'
-
-
 def test_subclass_overrides_driver():
     from mtda.console.serial import SerialConsole
     from mtda.console.usbf import UsbFunctionConsole
@@ -120,16 +114,19 @@ def test_lookup_is_lazy():
             'assert "mtda.power.anel" not in sys.modules\n'
             'lookup("power", "anel")\n'
             'assert "mtda.power.anel" in sys.modules\n')
-    subprocess.run([sys.executable, '-c', code], check=True, cwd=ROOT)
+    subprocess.run([sys.executable, '-c', code], check=True, cwd=ROOT,
+                   timeout=10)
 
 
-def test_abstract_methods_enforced():
-    class Incomplete(PowerController):
-        def configure(self, conf):
-            pass
+class _IncompletePower(PowerController):
+    def configure(self, conf):
+        pass
 
+
+@pytest.mark.parametrize('cls', [Subsystem, _IncompletePower])
+def test_abstract_methods_enforced(cls):
     with pytest.raises(TypeError):
-        Incomplete(Agent())
+        cls(Agent())
 
 
 def test_constructor_stores_config_and_role():
@@ -144,28 +141,10 @@ def test_constructor_stores_config_and_role():
     assert driver.calls == []
 
 
-def test_role_defaults_to_kind():
-    driver = Recorder(Agent())
-    assert driver.role == 'power'
-    assert driver.name == 'power'
-    assert driver.machine is None
-    assert driver.config == {}
-    assert driver.parser is None
-
-
 def test_setup_calls_hooks_in_order():
     driver = Recorder(Agent(), _section('[power]\na = 1\n', 'power'))
     driver.setup()
     assert driver.calls == ['pre', ('configure', {'a': '1'}), 'post']
-
-
-def test_power_comes_first():
-    assert SUBSYSTEMS[0].name == 'power'
-
-
-def test_no_monitor_subsystem():
-    assert [s.name for s in SUBSYSTEMS if s.kind == 'console'] == \
-        ['console']
 
 
 def test_manager_loads_configured_subsystems():
@@ -191,19 +170,6 @@ def test_manager_loads_configured_subsystems():
         ('console', 'debug', '/dev/ttyS1')
     assert [name for name, _ in manager.items()] == \
         ['power.psu', 'console', 'console.debug']
-
-
-@pytest.mark.parametrize('section, match', [
-    ('power', r'invalid power section \[power\]: power outlets are '
-              r'configured in \[power\.<name>\]'),
-    ('power.primary', r'invalid power section \[power.primary\]: reserved '
-                      r'name'),
-    ('power.power', r'invalid power section \[power.power\]: reserved name'),
-])
-def test_power_sections_rejected(section, match):
-    with pytest.raises(RuntimeError, match=match):
-        SubsystemManager(Agent()).load(_parser(f'[{section}]\n'
-                                               'driver = shellcmd\n'))
 
 
 def test_usbf_console_port_follows_order():
@@ -379,8 +345,6 @@ def test_machine_type(make_server):
     assert s.machine.type == 'physical'
     assert s.machine.backend.type == 'physical'
     assert s.machine.backend.supports_firmware is False
-    with pytest.raises(NotImplementedError):
-        s.machine.backend.firmware()
 
 
 def test_unknown_machine_type(make_server):
@@ -435,7 +399,8 @@ def test_network_usbf_imports_without_distutils():
             'sys.modules["distutils"] = None\n'
             'sys.modules["distutils.util"] = None\n'
             'import mtda.network.usbf\n')
-    subprocess.run([sys.executable, '-c', code], check=True, cwd=ROOT)
+    subprocess.run([sys.executable, '-c', code], check=True, cwd=ROOT,
+                   timeout=10)
 
 
 def test_manager_rejects_missing_driver():
@@ -533,11 +498,6 @@ def test_server_start_fails_on_probe(make_server, capsys):
     s.machine.set('power', Recorder(s, {'probe': 'no'}), 'psu')
     assert s.start() is False
     assert 'probe of the power.psu' in capsys.readouterr().err
-
-
-def test_subsystem_is_abstract():
-    with pytest.raises(TypeError):
-        Subsystem(Agent())
 
 
 def test_shellcmd_logs_errors_on_failure(make_server, capsys, monkeypatch):

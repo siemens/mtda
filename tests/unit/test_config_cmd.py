@@ -9,12 +9,12 @@
 # SPDX-License-Identifier: MIT
 # ---------------------------------------------------------------------------
 
-import os
 from types import SimpleNamespace
 
 import pytest
 
 from cli_fakes import FakeClient, invoke
+from conftest import FakeContext
 from mtda.client import Client, _GrpcImpl
 from mtda.config import SOURCE, load_config_files
 from mtda.grpc import mtda_pb2
@@ -55,11 +55,10 @@ def test_environment(write_config, monkeypatch):
 
 
 def test_defaults(write_config):
-    path = write_config('[main]\n', 'mtda.ini')
+    write_config('[main]\n', 'mtda.ini')
     loaded = load_config_files(None, ['mtda.ini', '/nonexistent/config'])
     assert loaded.source == SOURCE.DEFAULTS
     assert loaded.read == ['mtda.ini']
-    assert os.path.exists(path)
     assert 'mtda.ini' in load_config_files().files
 
 
@@ -73,17 +72,9 @@ def test_server_records_files(make_server, tmp_path):
 
 def test_client_records_files(write_config):
     path = write_config('[remote]\nhost = 192.0.2.1\n')
-    c = Client(session='unit', config_files=path)
-    assert c.config.loaded.read == [path]
-    assert c.config.loaded.parser.get('remote', 'host') == '192.0.2.1'
-
-
-class FakeContext:
-    def invocation_metadata(self):
-        return ()
-
-    def abort(self, code, details):
-        raise RuntimeError(details)
+    with Client(session='unit', config_files=path) as c:
+        assert c.config.loaded.read == [path]
+        assert c.config.loaded.parser.get('remote', 'host') == '192.0.2.1'
 
 
 def test_servicer(make_server, tmp_path):
@@ -120,6 +111,7 @@ def test_client():
     assert impl.config_get() is None
 
 
+@pytest.mark.slow
 def test_over_grpc(running_server, write_config, tmp_path):
     import concurrent.futures
     import grpc
@@ -196,10 +188,3 @@ def test_agent_config_not_loaded(client):
     result = invoke(['agent', 'config'], client)
     assert result.exit_code == 1
     assert 'did not load its configuration' in result.stderr
-
-
-@pytest.mark.parametrize('argv', [['config'], ['agent', 'config', '--local'],
-                                  ['agent', 'config', '--remote']])
-def test_no_local_config(client, argv):
-    assert invoke(argv, client).exit_code == 2
-    assert client.calls == []

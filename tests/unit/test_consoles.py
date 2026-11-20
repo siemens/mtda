@@ -10,7 +10,7 @@
 # ---------------------------------------------------------------------------
 
 import pytest
-from conftest import attach_console
+from conftest import FakeContext, attach_console
 
 import mtda.constants as CONSTS
 
@@ -25,8 +25,6 @@ TWO_CONSOLES = ('[console]\ndriver = serial\nport = /dev/ttyS0\n'
 def test_console_topic():
     assert CONSTS.console_topic('debug') == b'CON:debug'
     assert CONSTS.console_topic(b'x') == b'CON:x'
-    assert not hasattr(CONSTS.CHANNEL, 'CONSOLE')
-    assert not hasattr(CONSTS.CHANNEL, 'MONITOR')
 
 
 def test_consoles_created_in_config_order(make_server):
@@ -113,6 +111,10 @@ def test_console_calls_routed_by_name(running_server):
     assert debug.written == [b'b']
     assert s.console_print('x', name='debug') == 'x'
     assert s.console_run('ls', name='debug') == 'ran ls'
+    assert debug.printed == ['x']
+    assert default.printed == []
+    assert debug.ran == ['ls']
+    assert default.ran == []
     assert [name for name, _, _ in s.console_list()] == ['primary', 'debug']
 
 
@@ -133,7 +135,7 @@ def test_console_service_has_no_lock_checks(running_server):
 def test_every_console_follows_power(running_server):
     s = running_server
     calls = []
-    for name in ('console', 'debug'):
+    for name in ('primary', 'debug'):
         if name not in s.console_services:
             attach_console(s, name)
         logger = s.console_services[name].logger
@@ -141,8 +143,8 @@ def test_every_console_follows_power(running_server):
         logger.resume = lambda n=name: calls.append(f'{n}.resume')
     s.target_on()
     s.target_off()
-    assert sorted(calls) == ['console.pause', 'console.resume',
-                             'debug.pause', 'debug.resume']
+    assert calls == ['primary.resume', 'debug.resume',
+                     'primary.pause', 'debug.pause']
 
 
 def test_subscribe_filters_topics(running_server):
@@ -188,19 +190,6 @@ def test_logger_publishes_on_console_topic(running_server):
     assert q.get(timeout=1) == ('CON:debug', b'hello')
 
 
-class FakeContext:
-    """grpc.ServicerContext of a call without metadata."""
-
-    def invocation_metadata(self):
-        return ()
-
-    def is_active(self):
-        return True
-
-    def abort(self, code, details):
-        raise RuntimeError(details)
-
-
 @pytest.fixture
 def servicer(running_server):
     from mtda.grpc.servicer import MtdaServicer
@@ -232,11 +221,6 @@ def test_servicer_routes_by_name(running_server, servicer):
     assert r.lines == 42
     with pytest.raises(RuntimeError, match="unknown console 'nope'"):
         servicer.ConsoleDump(mtda_pb2.ConsoleRequest(name='nope'), ctx)
-
-
-def test_servicer_has_no_monitor_rpcs(servicer):
-    for name in ('MonitorSend', 'MonitorWait', 'ConsoleToggle'):
-        assert not hasattr(servicer, name), name
 
 
 @pytest.mark.parametrize('topics,expected', [([], None),

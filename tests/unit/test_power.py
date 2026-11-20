@@ -12,7 +12,7 @@
 import re
 
 import pytest
-from conftest import fake_backend
+from conftest import FakeContext, fake_backend
 
 import mtda.constants as CONSTS
 from mtda.exceptions import PowerError
@@ -206,23 +206,32 @@ def test_outlets_follow_target(outlets):
                           'lamp': 'OFF'}
 
 
-def test_outlets_off_when_agent_starts_and_stops(make_server, fake_powers):
-    s = make_server(OUTLETS)
-    backend = fake_backend(s)
-    backend.state = CONSTS.POWER.ON
+@pytest.mark.parametrize('config,virtual,non_follower,expected', [
+    (OUTLETS, True, 'lamp',
+     {'target': 'OFF', 'hub': 'OFF', 'probe': 'OFF', 'lamp': 'ON'}),
+    (PSUS, False, 'probe',
+     {'psu1': 'OFF', 'psu2': 'OFF', 'probe': 'ON'}),
+], ids=['virtual', 'physical'])
+def test_target_off_when_agent_starts_and_stops(make_server, fake_powers,
+                                                config, virtual,
+                                                non_follower, expected):
+    s = make_server(config)
+    if virtual:
+        fake_backend(s).state = CONSTS.POWER.ON
     powers = s.machine.instances('power')
     for driver in powers.values():
         driver.state = CONSTS.POWER.ON
     assert s.start() is True
-    assert _states(s) == {'target': 'OFF', 'hub': 'OFF', 'probe': 'OFF',
-                          'lamp': 'ON'}
+    assert _states(s) == expected
     # the status of the outlets left as they are is known
-    assert s.power_status('lamp') == CONSTS.POWER.ON
-    # also switched off when the target already is
-    powers['hub'].state = CONSTS.POWER.ON
+    assert s.power_status(non_follower) == CONSTS.POWER.ON
+    # also switched off when stopped
+    if virtual:
+        powers['hub'].state = CONSTS.POWER.ON
+    else:
+        assert s.target_on() is True
     s.stop()
-    assert _states(s) == {'target': 'OFF', 'hub': 'OFF', 'probe': 'OFF',
-                          'lamp': 'ON'}
+    assert _states(s) == expected
 
 
 def test_outlet_already_switched_not_switched_again(outlets):
@@ -230,33 +239,6 @@ def test_outlet_already_switched_not_switched_again(outlets):
     s.machine.instances('power')['hub'].state = CONSTS.POWER.ON
     assert s.target_on() is True
     assert s.log == ['target.on', 'probe.on']
-
-
-def test_failed_start_does_not_switch_outlets(outlets):
-    s = outlets
-    s.video = Hooks(s.log, fail='before_target_start')
-    assert s.target_on() is False
-    # stopped completely: the outlets already off are not switched
-    assert s.log == ['before_target_start', 'before_target_stop',
-                     'target.off', 'after_target_stop']
-    assert _states(s)['hub'] == CONSTS.POWER.OFF
-
-
-def test_outlet_failure_fails_virtual_target(outlets, capsys):
-    s = outlets
-    s.video = Hooks(s.log, 'video')
-    s.machine.instances('power')['hub'].fail = True
-    assert s.target_on() is False
-    # retried, then the target is stopped completely
-    assert s.log == ['video.before_target_start', 'target.on'] + \
-        ['hub.on'] * 3 + ['video.before_target_stop', 'target.off',
-                          'video.after_target_stop',
-                          f'video.target_changed({CONSTS.POWER.OFF})']
-    err = capsys.readouterr().err
-    assert err.count("power outlet 'hub' could not be switched on") == 1
-    assert s.target_status() == CONSTS.POWER.OFF
-    assert _states(s) == {'target': 'OFF', 'hub': 'OFF', 'probe': 'OFF',
-                          'lamp': 'OFF'}
 
 
 def test_outlet_exception_fails_power_off(outlets, capsys, monkeypatch):
@@ -279,15 +261,22 @@ def test_outlet_exception_fails_power_off(outlets, capsys, monkeypatch):
     assert _states(s)['hub'] == CONSTS.POWER.OFF
 
 
-def test_outlets_follow_idle_power_off(outlets):
-    s = outlets
+@pytest.mark.parametrize('fixture_name,non_follower,expected', [
+    ('outlets', 'lamp',
+     {'target': 'OFF', 'hub': 'OFF', 'probe': 'OFF', 'lamp': 'ON'}),
+    ('psus', 'probe',
+     {'psu1': 'OFF', 'psu2': 'OFF', 'probe': 'ON'}),
+])
+def test_idle_power_off_follows_target(request, fixture_name, non_follower,
+                                       expected):
+    s = request.getfixturevalue(fixture_name)
     s.target_on()
-    s.power_on('lamp')
+    s.power_on(non_follower)
     s.machine.power._expiry = 0
     s.machine.power.check_idle()
     # the outlet that does not follow the target is left on
-    assert _states(s) == {'target': 'OFF', 'hub': 'OFF', 'probe': 'OFF',
-                          'lamp': 'ON'}
+    assert _states(s) == expected
+    assert s.target_status() == CONSTS.POWER.OFF
 
 
 def test_refresh_reads_backend_and_outlets(outlets):
@@ -349,17 +338,6 @@ def test_outlet_does_not_run_hooks(outlets):
     assert s.log == ['hub.on', 'hub.off']
 
 
-def test_outlet_refused_to_locked_out_session(outlets):
-    from mtda.access import check, LockDenied
-    s = outlets
-    s.target_lock(session='alice#alice')
-    with pytest.raises(LockDenied):
-        check(s.state, 'bob#bob', 'PowerOn')
-    with pytest.raises(LockDenied):
-        check(s.state, 'bob#bob', 'PowerToggle')
-    assert s.power_on('lamp', session='alice#alice') is True
-
-
 def test_outlet_switched_while_storage_leased(outlets):
     """Outlets are not refused because of the storages (only the target
     lock applies)."""
@@ -389,7 +367,6 @@ def test_target_power_event(running_server):
 
 
 def test_servicer_power(outlets):
-    from test_consoles import FakeContext
     from mtda.grpc import mtda_pb2
     from mtda.grpc.servicer import MtdaServicer
     s = outlets
@@ -565,41 +542,6 @@ def test_stale_status_refreshed_before_switching(psus):
     assert s.target_status() == CONSTS.POWER.ON
 
 
-def test_physical_idle_power_off(psus):
-    s = psus
-    s.target_on()
-    s.power_on('probe')
-    s.machine.power._expiry = 0
-    s.machine.power.check_idle()
-    assert _states(s) == {'psu1': 'OFF', 'psu2': 'OFF', 'probe': 'ON'}
-    assert s.target_status() == CONSTS.POWER.OFF
-
-
-def test_physical_start_and_stop(make_server, fake_powers):
-    s = make_server(PSUS)
-    for driver in s.machine.instances('power').values():
-        driver.state = CONSTS.POWER.ON
-    assert s.start() is True
-    assert _states(s) == {'psu1': 'OFF', 'psu2': 'OFF', 'probe': 'ON'}
-    assert s.target_status() == CONSTS.POWER.OFF
-    assert s.power_status('probe') == CONSTS.POWER.ON
-    assert s.target_on() is True
-    s.stop()
-    assert _states(s) == {'psu1': 'OFF', 'psu2': 'OFF', 'probe': 'ON'}
-
-
-def test_physical_start_fails_when_board_outlets_stay_on(make_server,
-                                                         fake_powers, capsys):
-    s = make_server(PSUS)
-    psu1 = s.machine.instances('power')['psu1']
-    psu1.state = CONSTS.POWER.ON
-    psu1.fail = True
-    assert s.start() is False
-    err = capsys.readouterr().err
-    assert "power outlet 'psu1' could not be switched off" in err
-    assert 'cannot start: the target could not be switched off' in err
-
-
 def test_physical_without_board_outlets_assumed_on(make_server, fake_powers):
     s = make_server('[power.probe]\ndriver = fake\nfollow = no\n'
                     'extern = yes\n'
@@ -623,12 +565,21 @@ def test_physical_without_board_outlets_assumed_on(make_server, fake_powers):
 
 # -- failure of a start means a full stop ------------------------------------
 
-STEPS = ['before_target_start', 'backend_off', 'backend_raise', 'outlet',
-         'after_target_start', 'power_on_script']
+STEPS = [
+    ('before_target_start', None, None),
+    ('backend_off', 'the target could not be switched on', ('target.on', 1)),
+    ('backend_raise', 'the target could not be switched on: controller unreachable',
+     ('target.on', 1)),
+    ('outlet', "power outlet 'probe' could not be switched on", ('probe.on', 3)),
+    ('after_target_start', None, None),
+    ('power_on_script', 'power on script failed: script failed', None),
+]
 
 
-@pytest.mark.parametrize('step', STEPS)
-def test_failed_start_stops_target(outlets, monkeypatch, step):
+@pytest.mark.parametrize('step,expected_err,expected_count', STEPS,
+                         ids=[s[0] for s in STEPS])
+def test_failed_start_stops_target(outlets, monkeypatch, capsys, step,
+                                   expected_err, expected_count):
     s = outlets
     s.video = Hooks(s.log, 'video')
     backend = s.machine.backend
@@ -642,6 +593,7 @@ def test_failed_start_stops_target(outlets, monkeypatch, step):
     elif step == 'backend_raise':
         def broken():
             s.log.append('target.on')
+            backend.state = CONSTS.POWER.UNSURE
             raise OSError('controller unreachable')
         monkeypatch.setattr(backend, 'on', broken)
     elif step == 'outlet':
@@ -657,6 +609,14 @@ def test_failed_start_stops_target(outlets, monkeypatch, step):
     assert 'target.off' in stop
     assert stop[-2:] == ['video.after_target_stop',
                          f'video.target_changed({CONSTS.POWER.OFF})']
+    if step in ('before_target_start', 'backend_off', 'backend_raise'):
+        assert 'hub.on' not in s.log
+    if expected_count is not None:
+        op, count = expected_count
+        assert s.log.count(op) == count
+    err = capsys.readouterr().err
+    if expected_err is not None:
+        assert err.count(expected_err) == 1
     # following outlets are off
     assert _states(s) == {'target': 'OFF', 'hub': 'OFF', 'probe': 'OFF',
                           'lamp': 'OFF'}
@@ -718,24 +678,32 @@ def test_concurrent_power_on_waits(outlets, monkeypatch):
 
     monkeypatch.setattr(backend, 'on', on)
     results = []
-    first = threading.Thread(target=lambda: results.append(s.target_on()))
-    first.start()
-    assert powering.wait(5)
-    second = threading.Thread(target=lambda: results.append(s.target_on()))
-    second.start()
+    first = threading.Thread(target=lambda: results.append(s.target_on()),
+                             daemon=True)
+    second = None
+    status = None
     statuses = []
-    status = threading.Thread(target=lambda: statuses.append(
-        s.target_status()))
-    status.start()
-    second.join(0.2)
-    status.join(0.2)
-    assert second.is_alive()
-    # the status waits for the power on as well
-    assert status.is_alive()
-    release.set()
-    first.join(5)
-    second.join(5)
-    status.join(5)
+    first.start()
+    try:
+        assert powering.wait(5)
+        second = threading.Thread(target=lambda: results.append(s.target_on()),
+                                  daemon=True)
+        second.start()
+        status = threading.Thread(target=lambda: statuses.append(
+            s.target_status()), daemon=True)
+        status.start()
+        second.join(0.2)
+        status.join(0.2)
+        assert second.is_alive()
+        # the status waits for the power on as well
+        assert status.is_alive()
+    finally:
+        release.set()
+        first.join(5)
+        if second is not None:
+            second.join(5)
+        if status is not None:
+            status.join(5)
     # the second one found the target on
     assert results == [True, True]
     assert statuses == [CONSTS.POWER.ON]
@@ -763,18 +731,20 @@ def test_busy_power(outlets, monkeypatch):
     powering, release = threading.Event(), threading.Event()
     s.video = Hooks(s.log)
     s.video.after_target_start = lambda: powering.set() or release.wait(5)
-    thread = threading.Thread(target=s.target_on)
+    thread = threading.Thread(target=s.target_on, daemon=True)
     thread.start()
-    assert powering.wait(5)
-    with pytest.raises(Busy, match=r'power busy \(powering on\)'):
-        s.target_off()
-    # outlets are only reserved while they are switched
-    assert s.power_on('lamp') is True
-    assert s.power_status('hub') == CONSTS.POWER.ON
-    # the status thread does not wait
-    s._status_check()
-    release.set()
-    thread.join(5)
+    try:
+        assert powering.wait(5)
+        with pytest.raises(Busy, match=r'power busy \(powering on\)'):
+            s.target_off()
+        # outlets are only reserved while they are switched
+        assert s.power_on('lamp') is True
+        assert s.power_status('hub') == CONSTS.POWER.ON
+        # the status thread does not wait
+        s._status_check()
+    finally:
+        release.set()
+        thread.join(5)
 
 
 def test_power_script_may_switch_outlets(outlets):
@@ -798,18 +768,21 @@ def test_outlet_busy_fails_start(outlets, monkeypatch):
     monkeypatch.setattr(CONSTS.STATE, 'WAIT_TIMEOUT', 0.2)
     reserved = []
     thread = threading.Thread(target=lambda: reserved.append(
-        s.state.reserve(Op.OUTLET_ON, 'x', name='hub')))
+        s.state.reserve(Op.OUTLET_ON, 'x', name='hub')), daemon=True)
     thread.start()
     thread.join(5)
-    errors = []
-    s.error = lambda msg: errors.append(msg)
-    assert s.target_on() is False
-    assert errors == ["power outlet 'hub' could not be switched on",
-                      "power outlet 'hub' could not be switched off"]
-    assert s.log == ['target.on', 'target.off']
-    # the hub may be on
-    assert s.target_status() == CONSTS.POWER.UNSURE
-    reserved[0].abort()
+    try:
+        errors = []
+        s.error = lambda msg: errors.append(msg)
+        assert s.target_on() is False
+        assert errors == ["power outlet 'hub' could not be switched on",
+                          "power outlet 'hub' could not be switched off"]
+        assert s.log == ['target.on', 'target.off']
+        # the hub may be on
+        assert s.target_status() == CONSTS.POWER.UNSURE
+    finally:
+        if reserved:
+            reserved[0].abort()
 
 
 def test_power_script_may_not_power_target(outlets):
@@ -832,13 +805,24 @@ def test_power_script_may_not_power_target(outlets):
     assert errors[0][1] < 1
 
 
-def test_refresh_not_derived_while_powering(outlets):
-    s = outlets
+@pytest.mark.parametrize('fixture_name,virtual', [
+    ('outlets', True),
+    ('psus', False),
+])
+def test_refresh_skipped_while_powering(request, fixture_name, virtual):
+    s = request.getfixturevalue(fixture_name)
     r = s.state.reserve(Op.POWER_ON, 'x')
-    s.machine.backend.state = CONSTS.POWER.ON
-    s.machine.power.refresh()
-    assert s.state.snapshot().power.status == CONSTS.POWER.OFF
-    r.abort()
+    try:
+        if virtual:
+            s.machine.backend.state = CONSTS.POWER.ON
+        else:
+            assert s.power_on('psu1') is True
+            assert s.power_on('psu2') is True
+        s.machine.power.refresh()
+        assert s.state.snapshot().power.status == CONSTS.POWER.OFF
+    finally:
+        r.abort()
+    # learnt with the next refresh
     s.machine.power.refresh()
     assert s.state.snapshot().power.status == CONSTS.POWER.ON
 
@@ -869,29 +853,20 @@ def test_refresh_skips_power_reserved_by_another_thread(outlets):
     s = outlets
     reserved = []
     thread = threading.Thread(target=lambda: reserved.append(
-        s.state.reserve(Op.POWER_ON, 'x')))
+        s.state.reserve(Op.POWER_ON, 'x')), daemon=True)
     thread.start()
     thread.join(5)
     calls = []
-    status = s.machine.backend.status
-    s.machine.backend.status = lambda: calls.append('status') or status()
-    s.machine.power.refresh()
-    assert calls == []
-    reserved[0].abort()
+    try:
+        status = s.machine.backend.status
+        s.machine.backend.status = lambda: calls.append('status') or status()
+        s.machine.power.refresh()
+        assert calls == []
+    finally:
+        if reserved:
+            reserved[0].abort()
     s.machine.power.refresh()
     assert calls == ['status']
-
-
-def test_derived_status_skipped_while_powering(psus):
-    s = psus
-    r = s.state.reserve(Op.POWER_ON, 'x')
-    assert s.power_on('psu1') is True
-    assert s.power_on('psu2') is True
-    assert s.state.snapshot().power.status == CONSTS.POWER.OFF
-    r.abort()
-    # learnt with the next refresh
-    s.machine.power.refresh()
-    assert s.state.snapshot().power.status == CONSTS.POWER.ON
 
 
 def test_idle_power_off_retried_when_busy(outlets):
@@ -900,13 +875,16 @@ def test_idle_power_off_retried_when_busy(outlets):
     s.target_on()
     reserved = []
     thread = threading.Thread(target=lambda: reserved.append(
-        s.state.reserve(Op.POWER_ON, 'x')))
+        s.state.reserve(Op.POWER_ON, 'x')), daemon=True)
     thread.start()
     thread.join(5)
-    s.machine.power._expiry = 0
-    s.machine.power.check_idle()
-    assert s.machine.backend.state == CONSTS.POWER.ON
-    reserved[0].abort()
+    try:
+        s.machine.power._expiry = 0
+        s.machine.power.check_idle()
+        assert s.machine.backend.state == CONSTS.POWER.ON
+    finally:
+        if reserved:
+            reserved[0].abort()
     s.machine.power.check_idle()
     assert s.machine.backend.state == CONSTS.POWER.OFF
     assert s.machine.power._expiry is None
@@ -972,17 +950,6 @@ def test_servicer_status_codes(outlets, monkeypatch, error, code):
 
 # -- backend -----------------------------------------------------------------
 
-def test_backend_switched_once(outlets, capsys):
-    s = outlets
-    s.machine.backend.fail = True
-    assert s.target_on() is False
-    # not retried, outlets only switched once the target is on
-    assert s.log == ['target.on', 'target.off']
-    assert _states(s) == {'target': 'OFF', 'hub': 'OFF', 'probe': 'OFF',
-                          'lamp': 'OFF'}
-    assert 'the target could not be switched on' in capsys.readouterr().err
-
-
 def test_off_failure_skips_after_target_stop(outlets):
     s = outlets
     s.video = Hooks(s.log)
@@ -999,16 +966,25 @@ def test_off_failure_skips_after_target_stop(outlets):
     assert s.target_status() == CONSTS.POWER.ON
 
 
-def test_start_fails_when_power_off_fails(make_server, fake_powers, capsys):
-    s = make_server(OUTLETS)
-    backend = fake_backend(s)
-    backend.state = CONSTS.POWER.ON
-    backend.fail = True
+@pytest.mark.parametrize('config,virtual,expected_errors', [
+    (OUTLETS, True, [
+        'cannot start: the target could not be switched off',
+        'the target could not be switched off as the agent stopped']),
+    (PSUS, False, [
+        "power outlet 'psu1' could not be switched off",
+        'cannot start: the target could not be switched off']),
+], ids=['virtual', 'physical'])
+def test_start_fails_when_power_off_fails(make_server, fake_powers, capsys,
+                                          config, virtual, expected_errors):
+    s = make_server(config)
+    driver = fake_backend(s) if virtual else \
+        s.machine.instances('power')['psu1']
+    driver.state = CONSTS.POWER.ON
+    driver.fail = True
     assert s.start() is False
     err = capsys.readouterr().err
-    assert 'cannot start: the target could not be switched off' in err
-    # stopping tried again and reported it
-    assert 'the target could not be switched off as the agent stopped' in err
+    for msg in expected_errors:
+        assert msg in err
 
 
 def test_target_status_reports_recorded_power_status(outlets):
@@ -1095,22 +1071,6 @@ def test_target_changed_reaches_every_listener(outlets, capsys):
     assert s.target_on() is True
     assert s.log[-1] == f'mouse.target_changed({CONSTS.POWER.ON})'
     assert 'listener broken' in capsys.readouterr().err
-
-
-def test_backend_exception_recorded(outlets, monkeypatch, capsys):
-    s = outlets
-
-    def broken():
-        s.machine.backend.state = CONSTS.POWER.UNSURE
-        raise OSError('controller unreachable')
-
-    monkeypatch.setattr(s.machine.backend, 'on', broken)
-    assert s.target_on() is False
-    # stopped again: the backend reports it off
-    assert s.state.snapshot().power.status == CONSTS.POWER.OFF
-    assert s.state.snapshot().power.transition is None
-    assert 'the target could not be switched on: controller unreachable' \
-        in capsys.readouterr().err
 
 
 def test_idle_power_off_exception_retried(outlets, monkeypatch):

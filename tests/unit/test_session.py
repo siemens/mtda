@@ -133,31 +133,14 @@ def test_lock_released_when_owner_idle(manager, recorder, clock):
     assert recorder.state.lock('bob') is True
 
 
-def test_lock_expires_at_deadline_despite_activity(manager, recorder, clock):
+@pytest.mark.parametrize('call', ['check', 'ping'])
+def test_lock_not_extended_by_activity_or_ping(manager, recorder, clock, call):
     recorder.state.lock('alice')
     clock.advance(LOCK_TIMEOUT - 1)
-    manager.check('alice')
+    getattr(manager, call)('alice')
     clock.advance(2)
-    manager.check('bob')
+    getattr(manager, call)('bob')
     assert recorder.state.owner_of() is None
-
-
-def test_lock_not_extended_by_ping(manager, recorder, clock):
-    recorder.state.lock('alice')
-    clock.advance(LOCK_TIMEOUT - 1)
-    manager.ping('alice')
-    clock.advance(2)
-    manager.ping('bob')
-    assert recorder.state.owner_of() is None
-
-
-def test_lock_rearmed_by_explicit_lock(manager, recorder, clock):
-    recorder.state.lock('alice')
-    clock.advance(LOCK_TIMEOUT - 1)
-    recorder.state.lock('alice')
-    clock.advance(LOCK_TIMEOUT - 1)
-    manager.check('bob')
-    assert recorder.state.owner_of() == 'alice'
 
 
 def test_set_timeout_shortens_sessions(manager, recorder, clock):

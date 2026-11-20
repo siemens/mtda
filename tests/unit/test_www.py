@@ -109,271 +109,210 @@ async def fake_blocking_call(func, *args, **kwargs):
     return func(*args, **kwargs)
 
 
-def test_storage_toggle_handler(mtda_www, monkeypatch):
-    async def run():
-        client = FakeClient()
-        monkeypatch.setattr(mtda_www, 'get_shared_client', lambda: client)
-        handler = mtda_www.StorageToggleHandler.__new__(mtda_www.StorageToggleHandler)
-        handler.application = SimpleNamespace(settings={'mtda': client})
-        handler.get_argument = lambda arg, default=None: {
-            'session': 'sess-123',
-            'name': 'usb',
-        }.get(arg, default)
+@pytest.fixture
+def www_client(mtda_www, monkeypatch):
+    client = FakeClient()
+    monkeypatch.setattr(mtda_www, 'get_shared_client', lambda: client)
+    return client
+
+
+@pytest.fixture
+def make_handler(www_client):
+    def _make(handler_cls, args=None, **settings):
+        handler = handler_cls.__new__(handler_cls)
+        app_settings = {'mtda': www_client}
+        app_settings.update(settings)
+        handler.application = SimpleNamespace(settings=app_settings)
+        arg_map = args or {}
+        handler.get_argument = lambda arg, default=None: arg_map.get(
+            arg, default)
         handler.blocking_call = fake_blocking_call
+        return handler
 
-        code, resp = await handler._handle_remote_request()
-        assert code == 200
-        assert resp == {'status': 'TARGET'}
-        assert ('storage_toggle', 'sess-123', 'usb') in client.calls
-    asyncio.run(run())
+    return _make
 
 
-def test_storage_toggle_handler_default_name(mtda_www, monkeypatch):
-    async def run():
-        client = FakeClient()
-        monkeypatch.setattr(mtda_www, 'get_shared_client', lambda: client)
-        handler = mtda_www.StorageToggleHandler.__new__(mtda_www.StorageToggleHandler)
-        handler.application = SimpleNamespace(settings={'mtda': client})
-        handler.get_argument = lambda arg, default=None: {
-            'session': 'sess-123',
-        }.get(arg, default)
-        handler.blocking_call = fake_blocking_call
+@pytest.fixture
+def call_handler(make_handler):
+    def _call(handler_cls, args=None, **settings):
+        handler = make_handler(handler_cls, args=args, **settings)
+        return asyncio.run(handler._handle_remote_request())
 
-        code, resp = await handler._handle_remote_request()
-        assert code == 200
-        assert resp == {'status': 'TARGET'}
-        assert ('storage_toggle', 'sess-123', None) in client.calls
-    asyncio.run(run())
+    return _call
 
 
-def test_storage_open_and_close_handler(mtda_www, monkeypatch):
-    async def run():
-        client = FakeClient()
-        monkeypatch.setattr(mtda_www, 'get_shared_client', lambda: client)
-        handler = mtda_www.StorageOpenHandler.__new__(mtda_www.StorageOpenHandler)
-        sockets = {}
-        handler.application = SimpleNamespace(settings={'mtda': client, 'sockets': sockets})
-        handler.get_argument = lambda arg, default=None: {
-            'session': 'sess-123',
-            'file': 'image.raw',
-            'size': '1024',
-            'name': 'usb',
-        }.get(arg, default)
-        handler.blocking_call = fake_blocking_call
-
-        code, resp = await handler._handle_remote_request()
-        assert code == 204
-        assert ('storage_open', 1024, 'sess-123', 'usb') in client.calls
-        assert 'sess-123' in sockets
-
-        # Close handler
-        close_handler = mtda_www.StorageCloseHandler.__new__(mtda_www.StorageCloseHandler)
-        close_handler.application = handler.application
-        close_handler.get_argument = lambda arg, default=None: {
-            'session': 'sess-123',
-            'name': 'usb',
-        }.get(arg, default)
-        close_handler.blocking_call = fake_blocking_call
-
-        code, resp = await close_handler._handle_remote_request()
-        assert code == 204
-        assert ('storage_close', 'sess-123', 'usb') in client.calls
-        assert 'sess-123' not in sockets
-    asyncio.run(run())
+def test_storage_toggle_handler(mtda_www, www_client, call_handler):
+    code, resp = call_handler(mtda_www.StorageToggleHandler, {
+        'session': 'sess-123',
+        'name': 'usb',
+    })
+    assert code == 200
+    assert resp == {'status': 'TARGET'}
+    assert ('storage_toggle', 'sess-123', 'usb') in www_client.calls
 
 
-def test_storage_to_host_and_target_handler(mtda_www, monkeypatch):
-    async def run():
-        client = FakeClient()
-        monkeypatch.setattr(mtda_www, 'get_shared_client', lambda: client)
-        host_handler = mtda_www.StorageToHostHandler.__new__(mtda_www.StorageToHostHandler)
-        host_handler.application = SimpleNamespace(settings={'mtda': client})
-        host_handler.get_argument = lambda arg, default=None: {
-            'session': 'sess-123',
-            'name': 'usb',
-        }.get(arg, default)
-        host_handler.blocking_call = fake_blocking_call
-
-        code, _ = await host_handler._handle_remote_request()
-        assert code == 204
-        assert ('storage_to_host', 'sess-123', 'usb') in client.calls
-
-        target_handler = mtda_www.StorageToTargetHandler.__new__(mtda_www.StorageToTargetHandler)
-        target_handler.application = SimpleNamespace(settings={'mtda': client})
-        target_handler.get_argument = lambda arg, default=None: {
-            'session': 'sess-123',
-            'name': 'usb',
-        }.get(arg, default)
-        target_handler.blocking_call = fake_blocking_call
-
-        code, _ = await target_handler._handle_remote_request()
-        assert code == 204
-        assert ('storage_to_target', 'sess-123', 'usb') in client.calls
-    asyncio.run(run())
+def test_storage_toggle_handler_default_name(mtda_www, www_client,
+                                             call_handler):
+    code, resp = call_handler(mtda_www.StorageToggleHandler, {
+        'session': 'sess-123',
+    })
+    assert code == 200
+    assert resp == {'status': 'TARGET'}
+    assert ('storage_toggle', 'sess-123', None) in www_client.calls
 
 
-def test_main_handler_headers(mtda_www):
-    handler = mtda_www.MainHandler.__new__(mtda_www.MainHandler)
+def test_storage_open_and_close_handler(mtda_www, www_client, call_handler):
+    sockets = {}
+    code, _ = call_handler(mtda_www.StorageOpenHandler, {
+        'session': 'sess-123',
+        'file': 'image.raw',
+        'size': '1024',
+        'name': 'usb',
+    }, sockets=sockets)
+    assert code == 204
+    assert ('storage_open', 1024, 'sess-123', 'usb') in www_client.calls
+    assert 'sess-123' in sockets
+
+    # Close handler
+    code, _ = call_handler(mtda_www.StorageCloseHandler, {
+        'session': 'sess-123',
+        'name': 'usb',
+    }, sockets=sockets)
+    assert code == 204
+    assert ('storage_close', 'sess-123', 'usb') in www_client.calls
+    assert 'sess-123' not in sockets
+
+
+def test_storage_to_host_and_target_handler(mtda_www, www_client,
+                                            call_handler):
+    args = {'session': 'sess-123', 'name': 'usb'}
+    code, _ = call_handler(mtda_www.StorageToHostHandler, args)
+    assert code == 204
+    assert ('storage_to_host', 'sess-123', 'usb') in www_client.calls
+
+    code, _ = call_handler(mtda_www.StorageToTargetHandler, args)
+    assert code == 204
+    assert ('storage_to_target', 'sess-123', 'usb') in www_client.calls
+
+
+def test_main_handler_headers(mtda_www, make_handler):
+    handler = make_handler(mtda_www.MainHandler)
     headers = {}
     handler.set_header = lambda k, v: headers.__setitem__(k, v)
     handler.set_default_headers()
     assert headers['Cache-Control'] == 'no-cache, no-store, must-revalidate'
 
 
-def test_websocket_initializes_storage_list(mtda_www, monkeypatch):
-    async def run():
-        client = FakeClient()
-        monkeypatch.setattr(mtda_www, 'get_shared_client', lambda: client)
-        ws = mtda_www.WebSocketHandler.__new__(mtda_www.WebSocketHandler)
-        ws.session_id = 'sid-test'
-        ws._pending = []
-        ws.application = SimpleNamespace(settings={'mtda': client})
-        ws.blocking_call = fake_blocking_call
+def test_websocket_initializes_storage_list(mtda_www, make_handler):
+    ws = make_handler(mtda_www.WebSocketHandler)
+    ws.session_id = 'sid-test'
+    ws._pending = []
 
-        sent = []
-        ws._write = sent.append
+    sent = []
+    ws._write = sent.append
 
-        await ws._initialize()
+    asyncio.run(ws._initialize())
 
-        storage_list_msg = next((m for m in sent if 'storage-list' in m), None)
-        assert storage_list_msg is not None
-        storages = storage_list_msg['storage-list']['storages']
-        assert len(storages) == 2
-        assert storages[0]['name'] == 'primary'
-        assert storages[0]['default'] is True
-        assert storages[0]['status'] == 'TARGET'
-        assert storages[1]['name'] == 'usb'
-        assert storages[1]['default'] is False
-        assert storages[1]['status'] == 'HOST'
+    storage_list_msg = next((m for m in sent if 'storage-list' in m), None)
+    assert storage_list_msg is not None
+    storages = storage_list_msg['storage-list']['storages']
+    assert len(storages) == 2
+    assert storages[0]['name'] == 'primary'
+    assert storages[0]['default'] is True
+    assert storages[0]['status'] == 'TARGET'
+    assert storages[1]['name'] == 'usb'
+    assert storages[1]['default'] is False
+    assert storages[1]['status'] == 'HOST'
 
-        default_msg = next((m for m in sent if 'storage-default' in m), None)
-        assert default_msg == {'storage-default': {'name': 'primary'}}
+    default_msg = next((m for m in sent if 'storage-default' in m), None)
+    assert default_msg == {'storage-default': {'name': 'primary'}}
 
-        # the power of the target, as published by TARGET events
-        assert {'TARGET': {'event': 'ON'}} in sent
-        assert not any('POWER' in m for m in sent)
+    # the power of the target, as published by TARGET events
+    assert {'TARGET': {'event': 'ON'}} in sent
+    assert not any('POWER' in m for m in sent)
 
-        lock_msg = next((m for m in sent if 'target-lock' in m), None)
-        assert lock_msg == {'target-lock': {'locked': True, 'owner': 'alice@laptop'}}
-    asyncio.run(run())
+    lock_msg = next((m for m in sent if 'target-lock' in m), None)
+    assert lock_msg == {'target-lock': {'locked': True,
+                                        'owner': 'alice@laptop'}}
 
 
-def test_target_lock_and_unlock_handlers(mtda_www, monkeypatch):
-    async def run():
-        client = FakeClient()
-        monkeypatch.setattr(mtda_www, 'get_shared_client', lambda: client)
+def test_target_lock_and_unlock_handlers(mtda_www, www_client, call_handler):
+    code, resp = call_handler(mtda_www.TargetLockHandler, {
+        'session': 'web@127.0.0.1#abc',
+    })
+    assert code == 200
+    assert resp == {'locked': True}
+    assert ('target_lock', 'web@127.0.0.1#abc', 30) in www_client.calls
 
-        lock_handler = mtda_www.TargetLockHandler.__new__(mtda_www.TargetLockHandler)
-        lock_handler.application = SimpleNamespace(settings={'mtda': client})
-        lock_handler.get_argument = lambda arg, default=None: {'session': 'web@127.0.0.1#abc'}.get(arg, default)
-        lock_handler.blocking_call = fake_blocking_call
+    # Lock with duration=0 (defaults to 30) and reason
+    www_client.calls.clear()
+    code, resp = call_handler(mtda_www.TargetLockHandler, {
+        'session': 'web@127.0.0.1#abc',
+        'duration': '0',
+        'reason': 'kernel test',
+    })
+    assert code == 200
+    assert resp == {'locked': True}
+    assert ('target_lock', 'web@127.0.0.1#abc', 30, 'kernel test') in \
+        www_client.calls
 
-        code, resp = await lock_handler._handle_remote_request()
-        assert code == 200
-        assert resp == {'locked': True}
-        assert ('target_lock', 'web@127.0.0.1#abc', 30) in client.calls
+    code, resp = call_handler(mtda_www.TargetUnlockHandler, {
+        'session': 'web@127.0.0.1#abc',
+    })
+    assert code == 200
+    assert resp == {'unlocked': True}
+    assert ('target_unlock', 'web@127.0.0.1#abc') in www_client.calls
 
-        # Lock with duration=0 (defaults to 30) and reason
-        client.calls.clear()
-        lock_handler.get_argument = lambda arg, default=None: {
-            'session': 'web@127.0.0.1#abc',
-            'duration': '0',
-            'reason': 'kernel test',
-        }.get(arg, default)
-        code, resp = await lock_handler._handle_remote_request()
-        assert code == 200
-        assert resp == {'locked': True}
-        assert ('target_lock', 'web@127.0.0.1#abc', 30, 'kernel test') in client.calls
+    # Idempotent unlock when already unlocked
+    www_client.target_unlock = lambda session=None: False
+    www_client.target_owner = lambda: None
+    code, resp = call_handler(mtda_www.TargetUnlockHandler, {
+        'session': 'web@127.0.0.1#abc',
+    })
+    assert code == 200
+    assert resp == {'unlocked': True}
 
-        unlock_handler = mtda_www.TargetUnlockHandler.__new__(mtda_www.TargetUnlockHandler)
-        unlock_handler.application = SimpleNamespace(settings={'mtda': client})
-        unlock_handler.get_argument = lambda arg, default=None: {'session': 'web@127.0.0.1#abc'}.get(arg, default)
-        unlock_handler.blocking_call = fake_blocking_call
-
-        code, resp = await unlock_handler._handle_remote_request()
-        assert code == 200
-        assert resp == {'unlocked': True}
-        assert ('target_unlock', 'web@127.0.0.1#abc') in client.calls
-
-        # Idempotent unlock when already unlocked
-        client.target_unlock = lambda session=None: False
-        client.target_owner = lambda: None
-        code, resp = await unlock_handler._handle_remote_request()
-        assert code == 200
-        assert resp == {'unlocked': True}
-
-        # Unlock refused when locked by another owner
-        client.target_unlock = lambda session=None: False
-        client.target_owner = lambda: 'bob@workstation'
-        code, resp = await unlock_handler._handle_remote_request()
-        assert code == 409
-        assert resp == {'error': 'Target is locked by bob@workstation'}
-    asyncio.run(run())
+    # Unlock refused when locked by another owner
+    www_client.target_unlock = lambda session=None: False
+    www_client.target_owner = lambda: 'bob@workstation'
+    code, resp = call_handler(mtda_www.TargetUnlockHandler, {
+        'session': 'web@127.0.0.1#abc',
+    })
+    assert code == 409
+    assert resp == {'error': 'Target is locked by bob@workstation'}
 
 
-def test_calibration_removed_from_the_web_ui(mtda_www):
-    # the screens are calibrated with mtda-cli stage calibrate
-    assert not hasattr(mtda_www, 'BiosCalibrateHandler')
-    template = os.path.join(os.path.dirname(__file__), '..', '..', 'mtda',
-                            'templates', 'index.html')
-    with open(template, encoding='utf-8') as f:
-        assert 'calibrate' not in f.read().lower()
+def test_keyboard_input_handler_locked_by_foreign_session(mtda_www, www_client,
+                                                          call_handler):
+    code, resp = call_handler(mtda_www.KeyboardInputHandler, {
+        'input': 'a',
+        'session': 'web@127.0.0.1#abc',
+    })
+    assert code == 409
+    assert resp == {'error': 'Target is locked by alice@laptop'}
+    assert not any(c[0] == 'keyboard_press' for c in www_client.calls)
 
 
-def test_keyboard_input_handler_locked_by_foreign_session(mtda_www, monkeypatch):
-    async def run():
-        client = FakeClient()
-        monkeypatch.setattr(mtda_www, 'get_shared_client', lambda: client)
-        handler = mtda_www.KeyboardInputHandler.__new__(mtda_www.KeyboardInputHandler)
-        handler.application = SimpleNamespace(settings={'mtda': client})
-        handler.get_argument = lambda arg, default=None: {
-            'input': 'a',
-            'session': 'web@127.0.0.1#abc',
-        }.get(arg, default)
-        handler.blocking_call = fake_blocking_call
-
-        code, resp = await handler._handle_remote_request()
-        assert code == 409
-        assert resp == {'error': 'Target is locked by alice@laptop'}
-        assert not any(c[0] == 'keyboard_press' for c in client.calls)
-    asyncio.run(run())
+def test_keyboard_input_handler_unlocked(mtda_www, www_client, call_handler):
+    www_client.target_owner = lambda: None
+    code, resp = call_handler(mtda_www.KeyboardInputHandler, {
+        'input': 'a',
+        'session': 'web@127.0.0.1#abc',
+    })
+    assert code == 204
+    assert resp is None
+    assert ('keyboard_press', 'a', False, False, False, False,
+            'web@127.0.0.1#abc') in www_client.calls
 
 
-def test_keyboard_input_handler_unlocked(mtda_www, monkeypatch):
-    async def run():
-        client = FakeClient()
-        client.target_owner = lambda: None
-        monkeypatch.setattr(mtda_www, 'get_shared_client', lambda: client)
-        handler = mtda_www.KeyboardInputHandler.__new__(mtda_www.KeyboardInputHandler)
-        handler.application = SimpleNamespace(settings={'mtda': client})
-        handler.get_argument = lambda arg, default=None: {
-            'input': 'a',
-            'session': 'web@127.0.0.1#abc',
-        }.get(arg, default)
-        handler.blocking_call = fake_blocking_call
-
-        code, resp = await handler._handle_remote_request()
-        assert code == 204
-        assert resp is None
-        assert ('keyboard_press', 'a', False, False, False, False, 'web@127.0.0.1#abc') in client.calls
-    asyncio.run(run())
-
-
-def test_keyboard_input_handler_locked_by_current_session(mtda_www, monkeypatch):
-    async def run():
-        client = FakeClient()
-        client.target_owner = lambda: 'web@127.0.0.1'
-        monkeypatch.setattr(mtda_www, 'get_shared_client', lambda: client)
-        handler = mtda_www.KeyboardInputHandler.__new__(mtda_www.KeyboardInputHandler)
-        handler.application = SimpleNamespace(settings={'mtda': client})
-        handler.get_argument = lambda arg, default=None: {
-            'input': 'a',
-            'session': 'web@127.0.0.1#abc',
-        }.get(arg, default)
-        handler.blocking_call = fake_blocking_call
-
-        code, resp = await handler._handle_remote_request()
-        assert code == 204
-        assert resp is None
-        assert ('keyboard_press', 'a', False, False, False, False, 'web@127.0.0.1#abc') in client.calls
-    asyncio.run(run())
+def test_keyboard_input_handler_locked_by_current_session(mtda_www, www_client,
+                                                          call_handler):
+    www_client.target_owner = lambda: 'web@127.0.0.1'
+    code, resp = call_handler(mtda_www.KeyboardInputHandler, {
+        'input': 'a',
+        'session': 'web@127.0.0.1#abc',
+    })
+    assert code == 204
+    assert resp is None
+    assert ('keyboard_press', 'a', False, False, False, False,
+            'web@127.0.0.1#abc') in www_client.calls

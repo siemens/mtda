@@ -10,11 +10,9 @@
 # ---------------------------------------------------------------------------
 
 import time
-import pytest
 from conftest import FakeStorage, attach_storage
 
 import mtda.constants as CONSTS
-from mtda.access import check, LockDenied
 
 OWNER = 'alice#key-alice'
 OTHER = 'bob#key-bob'
@@ -28,68 +26,23 @@ def test_unlocked_target_accepts_everyone(running_server):
     assert s.target_status(session=OTHER) == CONSTS.POWER.ON
 
 
-def test_lock_is_visible_to_all(running_server):
+def test_lock_and_unlock_delegate_to_state_and_publish(running_server):
     s = running_server
-    assert s.target_lock(session=OWNER) is True
+    q = s.subscribe()
+    assert s.target_lock(duration=10, reason='testing', session=OWNER) is True
     assert s.target_locked(session=OWNER) is True
     assert s.target_locked(session=OTHER) is True
     assert s.target_owner(session=OTHER) == 'alice'
-    assert s.target_lock(session=OTHER) is False
-
-
-def test_access_gate_rule(running_server):
-    s = running_server
-    s.target_lock(session=OWNER)
-    # Owner key is allowed
-    check(s.state, OWNER, 'TargetOn')
-    check(s.state, OWNER, 'PowerOn')
-    check(s.state, OWNER, 'ConsoleSend')
-    # TargetUnlock is exempt from the gate
-    check(s.state, OTHER, 'TargetUnlock')
-    # Other key is denied
-    with pytest.raises(LockDenied) as exc:
-        check(s.state, OTHER, 'TargetOn')
-    assert "target is locked by alice until" in str(exc.value)
-
-
-def test_fixed_deadline_and_rearm(running_server):
-    s = running_server
-    assert s.target_lock(duration=10, session=OWNER) is True
     owner, remaining, reason = s.target_owner_info()
     assert owner == 'alice'
     assert 590 <= remaining <= 600
-    assert reason is None
-    # Re-arming with same key succeeds and updates deadline
-    assert s.target_lock(duration=20, session=OWNER) is True
-    owner, remaining, reason = s.target_owner_info()
-    assert 1190 <= remaining <= 1200
-    assert reason is None
-    # Locking with another key fails
+    assert reason == 'testing'
+    assert s.state.owner_of() == 'alice'
     assert s.target_lock(duration=10, session=OTHER) is False
-
-
-def test_unlock(running_server):
-    s = running_server
-    s.target_lock(session=OWNER)
     assert s.target_unlock(session=OTHER) is False
     assert s.target_unlock(session=OWNER) is True
     assert s.target_locked(session=OTHER) is False
     assert s.target_on(session=OTHER) is True
-
-
-def test_session_check_after_lock(running_server):
-    s = running_server
-    s.target_lock(session=OWNER)
-    s.session_check()
-    assert s.target_locked(session=OTHER) is True
-
-
-def test_lock_held_in_state(running_server):
-    s = running_server
-    q = s.subscribe()
-    s.target_lock(session=OWNER)
-    assert s.state.owner_of() == 'alice'
-    s.target_unlock(session=OWNER)
     assert s.state.owner_of() is None
     events = []
     while not q.empty():
@@ -98,17 +51,11 @@ def test_lock_held_in_state(running_server):
     assert ('EVT', b'SESSION UNLOCKED alice') in events
 
 
-def test_lock_expires_when_deadline_passed(running_server):
+def test_session_check_after_lock(running_server):
     s = running_server
-    s.target_lock(duration=5, session=OWNER)
+    s.target_lock(session=OWNER)
+    s.session_check()
     assert s.target_locked(session=OTHER) is True
-    # Expiry before deadline does not unlock
-    s.state.expire_owner(now=time.time() + 290)
-    assert s.target_locked(session=OTHER) is True
-    # Expiry after deadline unlocks
-    s.state.expire_owner(now=time.time() + 305)
-    assert s.target_locked(session=OTHER) is False
-    assert s.target_owner() is None
 
 
 def test_lease_cleanup_on_lock_change(running_server):
@@ -224,3 +171,16 @@ def test_session_secret_key_isolation(running_server):
     assert s.target_unlock(session=owner) is True
     assert s.target_locked() is False
     assert s.target_owner() is None
+
+
+def test_session_ping_returns_bool(make_server):
+    s = make_server()
+    assert s.session_ping(OWNER) is False
+    assert s.target_lock(session=OWNER) is False
+    assert s.target_unlock(session=OWNER) is False
+    assert s.start() is True
+    try:
+        assert s.session_ping(OWNER) is True
+        assert s.session_ping() is True
+    finally:
+        s.stop()

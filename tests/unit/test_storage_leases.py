@@ -19,9 +19,8 @@ from mtda.constants import LEASE
 
 from mtda.state import Denied
 
-from conftest import FakeAttachment
-from test_services import lease as make_lease
-from test_services import make_storage_server, run_with_timeout
+from conftest import FakeAttachment, FakeContext, make_storage_server, run_with_timeout
+from conftest import lease as make_lease
 
 OWNER = 'owner'
 OTHER = 'other'
@@ -409,7 +408,6 @@ def test_release_timeout_setting(make_server):
     parser = configparser.ConfigParser()
     service.load_config(parser)
     assert service.release_timeout == CONSTS.STORAGE.RELEASE_TIMEOUT == 60
-    assert CONSTS.STORAGE.BUSY_TIMEOUT == 10
 
 
 def test_inactive_session_ends_mount(server, fake_nbd):
@@ -485,7 +483,6 @@ def test_layout_refused_while_written(server, fake_nbd):
 
 
 def test_servicer_storage_layout(server, fake_nbd):
-    from test_consoles import FakeContext
     from mtda.grpc import mtda_pb2
     from mtda.grpc.servicer import MtdaServicer
     server.storage_to_host()

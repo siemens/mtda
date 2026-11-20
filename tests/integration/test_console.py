@@ -45,7 +45,7 @@ def test_console_lines(powered_off):
 
 def test_www_console_lines(powered_off):
     def lines():
-        params = {"session": "pytest"}
+        params = {"session": Consts.SESSION}
         response = requests.get(f"{Consts.BASE_URL}/console-lines",
                                 params=params)
         status = response.status_code
@@ -76,7 +76,7 @@ def test_console_head(powered_on):
 
 def test_www_console_head(powered_on):
     def head():
-        params = {"session": "pytest"}
+        params = {"session": Consts.SESSION}
         response = requests.get(f"{Consts.BASE_URL}/console-head",
                                 params=params)
         status = response.status_code
@@ -102,7 +102,7 @@ def test_console_tail(powered_on):
 
 def test_www_console_tail(powered_on):
     def tail():
-        params = {"session": "pytest"}
+        params = {"session": Consts.SESSION}
         response = requests.get(f"{Consts.BASE_URL}/console-tail",
                                 params=params)
         status = response.status_code

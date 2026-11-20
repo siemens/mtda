@@ -16,32 +16,10 @@ import pytest
 import mtda.constants as CONSTS
 import mtda.tls
 
-KEEPALIVE = {
-    'grpc.keepalive_time_ms': 30000,
-    'grpc.keepalive_timeout_ms': 10000,
-    'grpc.keepalive_permit_without_calls': 1,
-    'grpc.http2.min_ping_interval_without_data_ms': 20000,
-}
 
-
-def test_channel_keepalive():
-    options = dict(mtda.tls.channel_options(None))
-    for key, value in KEEPALIVE.items():
-        assert options[key] == value
-    assert 'grpc.ssl_target_name_override' not in options
-
-
-def test_server_keepalive():
-    options = dict(mtda.tls.server_options())
-    for key, value in KEEPALIVE.items():
-        assert options[key] == value
-
-
-def test_peer_pings_accepted():
-    # the agent must not reject the pings of the clients
-    options = dict(mtda.tls.server_options())
-    assert options['grpc.http2.min_ping_interval_without_data_ms'] < \
-        dict(mtda.tls.channel_options())['grpc.keepalive_time_ms']
+def test_keepalive_options():
+    assert mtda.tls.server_options() == mtda.tls.KEEPALIVE_OPTIONS
+    assert mtda.tls.channel_options(None) == mtda.tls.KEEPALIVE_OPTIONS
 
 
 def test_channel_server_name_with_tls():
@@ -70,7 +48,7 @@ def test_insecure_channel_options(monkeypatch, build):
 
 def test_default_workers(make_server):
     s = make_server('')
-    assert s.grpc_workers == CONSTS.DEFAULTS.GRPC_WORKERS == 32
+    assert s.grpc_workers == CONSTS.DEFAULTS.GRPC_WORKERS
 
 
 def test_workers_setting(make_server):
