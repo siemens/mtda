@@ -138,7 +138,7 @@ def test_target_lock_key_is_global(monkeypatch):
 
     class Client(FakeClient):
         def __init__(self, remote=None, config_files=None,
-                     session_key=None):
+                     session_key=None, ssh=None):
             super().__init__(target_lock=True)
             keys.append(session_key)
 

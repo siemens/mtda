@@ -19,6 +19,7 @@ import click
 from mtda import __version__
 from mtda.cli.context import Context
 from mtda.cli.errors import MtdaGroup, check_json
+from mtda.cli.options import OptionalValueOption
 from mtda.cli.commands import agent, completion, console, env, input, \
     interactive, power, storage, storage_local, target, video  # noqa: F401
 
@@ -39,19 +40,27 @@ COMPLETE_VAR = '_MTDA_CLI_COMPLETE'
 @click.option('--json', 'json_output', is_flag=True, default=False,
               help='Print the result as JSON (commands printing lists or '
                    'status, see their help)')
+@click.option('--ssh', 'ssh_flag', cls=OptionalValueOption, is_flag=True,
+              default=False, metavar='HOST',
+              help='Connect through an SSH tunnel to HOST (ssh syntax: '
+                   '[user@]host or a ~/.ssh/config alias, attached with =); '
+                   'without HOST, to the ssh-host setting of [remote]')
+@click.option('--ssh-host', 'ssh_host', metavar='HOST', default=None,
+              hidden=True)
 @click.version_option(__version__, '-V', '--version',
                       message='MTDA version: %(version)s')
 @click.pass_context
-def cli(ctx, remote, config, key, json_output):
+def cli(ctx, remote, config, key, json_output, ssh_flag, ssh_host):
     """Command line interface for MTDA (Multi-Tenant Device Access).
 
     Without a command, the console of the target is opened for interactive
     use (see 'console interactive')."""
+    ssh = ssh_host or (True if ssh_flag else None)
     if ctx.obj is None:
-        ctx.obj = Context(remote=remote, config=config, key=key)
+        ctx.obj = Context(remote=remote, config=config, key=key, ssh=ssh)
     else:
         for name, value in (('remote', remote), ('config', config),
-                            ('key', key)):
+                            ('key', key), ('ssh', ssh)):
             if value is not None:
                 setattr(ctx.obj, name, value)
     if json_output:

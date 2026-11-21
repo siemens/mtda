@@ -146,7 +146,15 @@ General settings
 
   * ``host``: string [optional]
       Remote host name or ip to connect to as a client to interact with the
-      MTDA agent (defaults to ``localhost``).
+      MTDA agent (defaults to ``localhost``). When the client connects
+      through an SSH tunnel (see ``ssh-host``), it is resolved by the SSH host:
+      ``localhost`` is then the agent running on the SSH host.
+
+  * ``ssh-host``: string [optional]
+      Default SSH destination (``[user@]host`` or an alias of
+      ``~/.ssh/config``) used by ``mtda-cli --ssh`` (``--ssh`` without host)
+      to reach the agent through an SSH tunnel, see the ``--ssh`` option of
+      ``mtda-cli``.
 
   * ``workers``: integer [optional]
       Number of threads of the agent serving gRPC requests (defaults to

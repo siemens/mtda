@@ -74,11 +74,40 @@ def describe(exc):
     if grpc is not None and isinstance(exc, grpc.RpcError):
         details = getattr(exc, 'details', None)
         return details() if callable(details) else str(exc)
+    ssh = sys.modules.get('mtda.ssh')
+    if ssh is not None and isinstance(exc, ssh.SshError):
+        return str(exc)
     if isinstance(exc, click.ClickException):
         return None
     if isinstance(exc, (RuntimeError, OSError, ValueError)):
         return str(exc)
     return None
+
+
+def rewrite_ssh(group, args):
+    """Arguments of the root group with --ssh=HOST given as the hidden
+    --ssh-host HOST option (--ssh= as the --ssh flag): --ssh is a flag so
+    that 'mtda-cli --ssh target on' runs 'target on'. Only the options
+    before the command are rewritten."""
+    takes_value = {opt for param in group.params
+                   if isinstance(param, click.Option) and
+                   not param.is_flag and not param.count
+                   for opt in param.opts + param.secondary_opts}
+    result = []
+    value = False
+    for i, arg in enumerate(args):
+        if value:
+            value = False
+        elif arg == '--' or not arg.startswith('-'):
+            return result + list(args[i:])
+        elif arg.startswith('--ssh='):
+            host = arg[len('--ssh='):]
+            result += ['--ssh-host', host] if host else ['--ssh']
+            continue
+        else:
+            value = arg in takes_value
+        result.append(arg)
+    return result
 
 
 class MtdaCommand(click.Command):
@@ -112,6 +141,11 @@ class MtdaGroup(click.Group):
     failures are reported to stderr and make the command exit with 1."""
 
     command_class = MtdaCommand
+
+    def parse_args(self, ctx, args):
+        if ctx.parent is None:
+            args = rewrite_ssh(self, args)
+        return super().parse_args(ctx, args)
 
     def invoke(self, ctx):
         # nested groups run within the root group, which handles errors

@@ -11,13 +11,13 @@
 
 
 import codecs
+import copy
 import getpass
 import ipaddress
 import json
 import os
 import queue
 import re
-import secrets
 import socket
 import tempfile
 import threading
@@ -606,13 +606,24 @@ class ClientConfig:
 
     Instances are handed to mtda.tls.build_channel() and to RemoteConsole
     (as their "agent" argument) so every channel opened on behalf of a
-    Client uses the same endpoint and TLS settings."""
+    Client uses the same endpoint and TLS settings.
 
-    def __init__(self, remote=None, config_files=None):
+    When the agent is reached through an SSH tunnel, ssh_host is the SSH
+    destination, remote/ctrlport the agent as seen from it (not resolved
+    locally) and endpoint the local end of the tunnel (set by Client once
+    the tunnel is open); otherwise endpoint is (remote, ctrlport)."""
+
+    def __init__(self, remote=None, config_files=None, ssh=None):
         self.config_files = default_config_files()
         self.debug_level = 0
         self.remote = None
         self.ctrlport = CONSTS.DEFAULTS.CTRL_PORT
+        # SSH destination of the tunnel to the agent (None to connect
+        # directly), address dialed by the channels and name verified in
+        # the certificate of the agent when tunnelling
+        self.ssh_host = None
+        self.endpoint = None
+        self.tls_target_name = None
         self.blksz = CONSTS.WRITER.READ_SIZE
         self.tls_enabled = CONSTS.SECURITY.TLS_ENABLED
         self.tls_ca = CONSTS.SECURITY.TLS_CA
@@ -627,15 +638,18 @@ class ClientConfig:
         self.version = __version__
         # files the configuration was loaded from (see load())
         self.loaded = None
-        self.load(remote, config_files)
+        self.load(remote, config_files, ssh)
 
     def debug(self, level, msg):
         print_debug(self.debug_level, level, msg)
 
-    def load(self, remote=None, config_files=None):
+    def load(self, remote=None, config_files=None, ssh=None):
         """Load settings; an explicit remote (or $MTDA_REMOTE, which takes
         precedence) may carry a port and/or the mtdas:// scheme, both
-        overriding the configuration files."""
+        overriding the configuration files. ssh selects the SSH tunnel: a
+        host ([user@]hostname or an alias of ~/.ssh/config), True (or '')
+        for the [remote] ssh-host setting or None for $MTDA_SSH (no tunnel
+        if unset)."""
         loaded = load_config_files(config_files, self.config_files)
         self.loaded = loaded
         self.debug(2, f"ClientConfig.load(): config_files={loaded.files}, "
@@ -674,7 +688,29 @@ class ClientConfig:
                 'ui', 'prefix', fallback=DEFAULT_PREFIX_KEY))
             self.viewer = parser.get('ui', 'viewer', fallback=self.viewer)
 
-        self.remote = self._resolve(host)
+        self.ssh_host = self._ssh_host(
+            ssh, parser.get('remote', 'ssh-host', fallback=None))
+        if self.ssh_host:
+            # host is resolved by the SSH host
+            self.remote = host
+            if self.tls_enabled:
+                self.tls_target_name = host
+        else:
+            self.remote = self._resolve(host)
+        self.endpoint = (self.remote, self.ctrlport)
+
+    @staticmethod
+    def _ssh_host(ssh, configured):
+        """SSH destination selected by ssh (see load()), configured being
+        the [remote] ssh-host setting."""
+        if ssh is True or ssh == '':
+            if not configured:
+                raise ValueError("no ssh host given (use --ssh=HOST or set "
+                                 "ssh-host in the [remote] section)")
+            return configured
+        if isinstance(ssh, str):
+            return ssh
+        return os.getenv('MTDA_SSH') or None
 
     def _load_security(self, parser):
         # "tls_ca" verifies the server (or reverse proxy) certificate,
@@ -755,19 +791,24 @@ class Client:
         return f'{name}#{key}'
 
     def __init__(self, host=None, session=None, config_files=None,
-                 timeout=CONSTS.RPC.TIMEOUT, session_key=None):
+                 timeout=CONSTS.RPC.TIMEOUT, session_key=None, ssh=None):
         """
         Client to control mtda device
         :param host:    agent to connect to: host, host:port,
                         mtda://host[:port] or mtdas://host[:port]
                         (defaults to $MTDA_REMOTE, the [remote] host
-                        setting or localhost)
+                        setting or localhost); resolved by the SSH host
+                        when tunnelling
         :param session: mtda session id
         :param config_files: configuration filenames
         :param timeout: RPC timeout in seconds
         :param session_key: session key for target lock authorization
+        :param ssh:     reach the agent through an SSH tunnel: SSH host
+                        ([user@]hostname or an alias of ~/.ssh/config),
+                        True for the [remote] ssh-host setting or None
+                        for $MTDA_SSH (no tunnel if unset)
         """
-        self._config = ClientConfig(host, config_files)
+        self._config = ClientConfig(host, config_files, ssh)
 
         key = (session_key or
                os.getenv('MTDA_SESSION_KEY') or
@@ -785,12 +826,28 @@ class Client:
         self._data = None
         self._console_input = None
         self._console_output = None
+        self._tunnel = None
 
-        host = self._config.remote
+        if self._config.ssh_host:
+            from mtda.ssh import SshTunnel
+            self._tunnel = SshTunnel(
+                self._config.ssh_host, self._config.remote,
+                self._config.ctrlport, debug=self._config.debug,
+                verbose=self._config.debug_level >= 2,
+                # an agent without TLS talks first (HTTP/2 settings)
+                probe=not self._config.tls_enabled)
+            port = self._tunnel.open()
+            self._config.endpoint = (CONSTS.SSH.LOOPBACK, port)
+
+        host, port = self._config.endpoint
         if ':' in host and not host.startswith('['):
             host = f'[{host}]'  # bracket IPv6 literals for host:port
-        target = f'{host}:{self._config.ctrlport}'
-        channel = mtda.tls.build_channel(target, self._config)
+        target = f'{host}:{port}'
+        try:
+            channel = mtda.tls.build_channel(target, self._config)
+        except BaseException:
+            self._close_tunnel()
+            raise
         stub = mtda_pb2_grpc.MtdaServiceStub(channel)
         self._impl = _GrpcImpl(stub, session, timeout)
         self._impl._channel = channel
@@ -848,8 +905,18 @@ class Client:
             self._console_output = None
         if host is not None:
             from mtda.console.remote import RemoteConsole
+            agent = self._config
+            if host == agent.remote:
+                host, port = agent.endpoint
+            else:
+                # another agent, reached directly: its certificate is not
+                # checked against the name of the tunnelled one
+                port = agent.ctrlport
+                if agent.tls_target_name is not None:
+                    agent = copy.copy(agent)
+                    agent.tls_target_name = None
             self._console_output = RemoteConsole(
-                host, self._config.ctrlport, screen, agent=self._config,
+                host, port, screen, agent=agent,
                 names=names, active=active, session=self._session)
             self._console_output.start()
 
@@ -1039,8 +1106,16 @@ class Client:
 
     def stop(self):
         """Stop streaming and close the connection to the agent."""
-        self.console_remote(None, None)
-        self._impl.close()
+        try:
+            self.console_remote(None, None)
+            self._impl.close()
+        finally:
+            self._close_tunnel()
+
+    def _close_tunnel(self):
+        tunnel, self._tunnel = self._tunnel, None
+        if tunnel is not None:
+            tunnel.close()
 
     def close(self):
         """Close the connection to the agent and stop streaming."""
@@ -1057,6 +1132,22 @@ class Client:
 
     def ctrlport(self):
         return self._config.ctrlport
+
+    def ssh_host(self):
+        """SSH host the agent is reached through (None if direct)."""
+        return self._config.ssh_host
+
+    def agent_name(self):
+        """Name of the agent unique on this machine (for local paths, logs
+        and messages): its host, prefixed by the SSH host when tunnelling
+        (the SSH host alone if the agent runs on it)."""
+        ssh_host = self._config.ssh_host
+        remote = self._config.remote
+        if not ssh_host:
+            return remote
+        if remote in ('localhost', '127.0.0.1', '::1'):
+            return ssh_host
+        return f'{ssh_host}:{remote}'
 
     def session(self):
         return self._session

@@ -38,7 +38,7 @@ def video_group():
 
 def check_video(ctx):
     if ctx.client.video_format() is None:
-        raise CliError(f'{ctx.agent} has no video configured')
+        raise CliError(f'{ctx.agent_id} has no video configured')
 
 
 def viewer_command(client):
@@ -98,7 +98,7 @@ def serve(proxy, ready_fd, on_ready):
 def run_detached(ctx, failure, task, params=None):
     from mtda.tunnel import LocalVideoProxy
     result = background.run_detached(
-        ctx, LocalVideoProxy.log_file(ctx.agent), failure, timeout=60,
+        ctx, LocalVideoProxy.log_file(ctx.agent_id), failure, timeout=60,
         task=task, params=params)
     if 'error' in result:
         raise CliError(result['error'])
@@ -109,7 +109,7 @@ def run_view(ctx, port=0, command=None, ready_fd=None):
     from mtda.tunnel import LocalVideoProxy
     if command is None:
         command = viewer_command(ctx.client)
-    agent = ctx.agent
+    agent = ctx.agent_id
     proxy = LocalVideoProxy(ctx.client, agent, port=port)
     viewer = []
 
@@ -133,7 +133,7 @@ def run_view(ctx, port=0, command=None, ready_fd=None):
 
 def run_proxy(ctx, port=0, ready_fd=None):
     from mtda.tunnel import LocalVideoProxy
-    proxy = LocalVideoProxy(ctx.client, ctx.agent, port=port)
+    proxy = LocalVideoProxy(ctx.client, ctx.agent_id, port=port)
 
     def on_ready():
         proxy.save()
@@ -163,7 +163,7 @@ def video_view(ctx, foreground, port):
     from mtda.tunnel import LocalVideoProxy
     command = viewer_command(ctx.client)
     check_video(ctx)
-    agent = ctx.agent
+    agent = ctx.agent_id
     if not foreground:
         state = LocalVideoProxy.load(agent)
         if state is not None:
@@ -200,7 +200,7 @@ def video_proxy(ctx, start, stop, foreground, port):
         raise click.UsageError('--stop cannot be combined with '
                                '--foreground or --port')
     from mtda.tunnel import LocalVideoProxy
-    agent = ctx.agent
+    agent = ctx.agent_id
     if stop:
         if LocalVideoProxy.stop_proxy(agent) is False:
             raise CliError(f"no video proxy of {agent} running")

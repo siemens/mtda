@@ -90,6 +90,8 @@ def agent_config(ctx, skip_header):
         raise CliError('the agent did not load its configuration from files')
     if not skip_header:
         where = f'agent {client.remote()}:{client.ctrlport()}'
+        if client.ssh_host():
+            where += f' via ssh {client.ssh_host()}'
         ctx.output.text(config_header(where, config))
     content = config['content'].rstrip('\n')
     if content:

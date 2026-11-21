@@ -49,6 +49,7 @@ def run_detached(ctx, log, failure, timeout, task, params=None):
         'task': task,
         'params': params or {},
         'remote': ctx.agent,
+        'ssh': ctx.ssh,
         'config': ctx.config,
         'key': ctx.key,
         'ready_fd': w,
@@ -134,7 +135,8 @@ def _run_worker(stdin=None):
         from mtda.cli.context import Context
         ctx = Context(remote=spec.get('remote'),
                       config=spec.get('config'),
-                      key=spec.get('key'))
+                      key=spec.get('key'),
+                      ssh=spec.get('ssh'))
         module_name, func_name = TASKS[spec['task']]
         module = importlib.import_module(module_name)
         func = getattr(module, func_name)
