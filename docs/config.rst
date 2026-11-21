@@ -1192,14 +1192,18 @@ otherwise.
   Sets the default duration of the exclusive DUT lock. The target lock uses a
   fixed deadline: client activity does not extend it. Re-locking with the same key
   before the deadline expires re-arms the deadline. When the deadline expires or
-  the target is unlocked, the exclusive lock is released.
+  the target is unlocked, the exclusive lock is released (and the ``power``
+  timeout starts if no session is active).
 
 * ``power``: integer [optional]
   Timeout in minutes (defaults to ``60``).
   Automatically powers off the DUT when no active client sessions remain for
   this duration. When the last session disconnects or expires, MTDA arms an idle
   timer and shuts down the target once it elapses to save power and protect
-  hardware; set to ``0`` to disable auto-power-off entirely.
+  hardware; set to ``0`` to disable auto-power-off entirely. The timer is
+  suspended while the target is locked: it restarts with the full timeout once
+  the lock ends, so a locked target stays on until its lock ended for this
+  duration (each lock lasting at most 240 minutes unless renewed).
 
 * ``session``: integer [optional]
   Timeout in minutes (defaults to ``5``).

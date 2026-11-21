@@ -209,6 +209,11 @@ deadline. If the target is already locked by another key, ``target lock`` fails
 with an error detailing the owner and remaining time. Only the owner key may
 explicitly unlock the target before the deadline expires.
 
+While the target is locked, it is not powered off when no session is active
+(see the ``power`` timeout of the ``[timeouts]`` section): the idle power-off
+countdown restarts with the full ``power`` timeout once the lock ends (if no
+session is active by then), so a locked target may run unattended.
+
 Agent commands
 ~~~~~~~~~~~~~~
 
