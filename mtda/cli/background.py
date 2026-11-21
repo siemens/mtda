@@ -52,6 +52,7 @@ def run_detached(ctx, log, failure, timeout, task, params=None):
         'ssh': ctx.ssh,
         'config': ctx.config,
         'key': ctx.key,
+        'debug': ctx.debug,
         'ready_fd': w,
     }).encode()
     with open(log, 'ab') as out:
@@ -132,11 +133,15 @@ def _run_worker(stdin=None):
             report_ready(ready_fd, result)
 
     try:
+        from mtda.cli import logs
         from mtda.cli.context import Context
+        debug = spec.get('debug') or 0
+        logs.setup(debug)
         ctx = Context(remote=spec.get('remote'),
                       config=spec.get('config'),
                       key=spec.get('key'),
-                      ssh=spec.get('ssh'))
+                      ssh=spec.get('ssh'),
+                      debug=debug)
         module_name, func_name = TASKS[spec['task']]
         module = importlib.import_module(module_name)
         func = getattr(module, func_name)

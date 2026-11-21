@@ -123,6 +123,11 @@ def test_video_url_host_tunnelled(make_client, tunnels, monkeypatch):
     assert calls == ['']
 
 
+def test_config_debug_ignored(make_client):
+    c = make_client(HOST, '[main]\ndebug = 3\n')
+    assert not hasattr(c.config, 'debug_level')
+
+
 def test_mtda_config_env(monkeypatch, write_config):
     path = write_config('[remote]\nhost = 192.0.2.8\n', name='env.ini')
     monkeypatch.setenv('MTDA_CONFIG', path)

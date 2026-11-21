@@ -100,7 +100,8 @@ def test_groups_take_no_options():
 
 
 @pytest.mark.parametrize('option', ['--remote', '-r', '-k', '--key', '-c',
-                                    '--config', '-V', '--version', '--json'])
+                                    '--config', '-V', '--version', '--json',
+                                    '--ssh', '--debug'])
 def test_global_options(option):
     """Global options are not used with another meaning by commands (except
     -r/--reason of target lock and -c/--condense of console dump/flush)."""

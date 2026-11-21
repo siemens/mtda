@@ -21,9 +21,11 @@
 
 # System imports
 import atexit
+import logging
 import os
 import pwd
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -32,6 +34,8 @@ import time
 
 # Local imports
 import mtda.constants as CONSTS
+
+log = logging.getLogger(__name__)
 
 # ssh errors telling that the local port could not be bound
 PORT_IN_USE = re.compile(r'Address already in use|cannot listen', re.IGNORECASE)
@@ -64,6 +68,7 @@ def _invoking_user():
     try:
         pw = pwd.getpwnam(name)
     except KeyError:
+        log.warning("SUDO_USER '%s' does not exist: running ssh as root", name)
         return user
     env = dict(os.environ, HOME=pw.pw_dir, USER=pw.pw_name, LOGNAME=pw.pw_name)
     user = {
@@ -79,10 +84,9 @@ class SshTunnel:
     """Local port of the loopback interface forwarded by ssh, through host
     (ssh syntax: [user@]hostname or an alias of ~/.ssh/config), to port
     dest_port of dest_host (as resolved by host). command is the ssh client
-    to run, timeout the seconds given to ssh to set up the tunnel (password
-    prompts included), debug a callable (level, msg) printing debug messages
-    and verbose whether the output of ssh is shown rather than only reported
-    in errors.
+    to run and timeout the seconds given to ssh to set up the tunnel
+    (password prompts included). The output of ssh is logged (debug level)
+    and its last lines reported in errors.
 
     probe tells whether the destination talks first once connected (e.g.
     an agent without TLS sends its HTTP/2 settings): once the tunnel is
@@ -91,7 +95,7 @@ class SshTunnel:
     first call."""
 
     def __init__(self, host, dest_host, dest_port, command=None, timeout=None,
-                 debug=None, verbose=False, probe=False):
+                 probe=False):
         if not host or str(host).startswith('-'):
             raise SshError(f"invalid ssh host '{host}'")
         self.host = str(host)
@@ -99,7 +103,6 @@ class SshTunnel:
         self.dest_port = int(dest_port)
         self.command = command or CONSTS.SSH.COMMAND
         self.timeout = CONSTS.SSH.TIMEOUT if timeout is None else timeout
-        self.verbose = verbose
         self.probe = probe
         self.port = None
         # control socket of the ssh running in the background (None when
@@ -108,11 +111,6 @@ class SshTunnel:
         self._dir = None
         # Popen() arguments running ssh as the user who invoked sudo
         self._user = _invoking_user()
-        self._debug_fn = debug
-
-    def _debug(self, level, msg):
-        if self._debug_fn is not None:
-            self._debug_fn(level, msg)
 
     def _ssh_argv(self, control, *options):
         return [
@@ -138,7 +136,7 @@ class SshTunnel:
 
     def _run(self, argv, timeout):
         """Run ssh: SshError (with its last lines of output) if it fails."""
-        self._debug(2, f"ssh tunnel: {' '.join(argv)}")
+        log.debug("ssh tunnel: %s", shlex.join(argv))
         # the output of ssh goes to a file rather than a pipe: ssh in the
         # background (or its ProxyCommand) may keep the latter open.
         # ssh keeps the session (and controlling terminal) of the client to
@@ -170,16 +168,16 @@ class SshTunnel:
                 cls = _PortInUse
         return cls(f"{msg}: {tail}" if tail else msg)
 
-    def _tail(self, stderr):
-        """Last lines written by ssh to stderr (shown when verbose)."""
+    @staticmethod
+    def _tail(stderr):
+        """Last lines written by ssh to stderr (logged at debug level)."""
         lines = []
         stderr.seek(0)
         for data in stderr:
             line = data.decode(errors='replace').strip()
             if line:
                 lines.append(line)
-                if self.verbose:
-                    self._debug(2, f"ssh: {line}")
+                log.debug("ssh: %s", line)
         return '; '.join(lines[-TAIL_LINES:])
 
     @property
@@ -221,10 +219,11 @@ class SshTunnel:
             try:
                 self._connect(port, deadline)
             except _PortInUse as e:
-                self._debug(2, f"ssh tunnel: port {port} taken: {e}")
+                log.debug("ssh tunnel: port %d taken: %s", port, e)
                 continue
-            self._debug(2, f"ssh tunnel: {CONSTS.SSH.LOOPBACK}:{port} -> "
-                           f"{self.dest_host}:{self.dest_port} via {self.host}")
+            log.info("ssh tunnel: %s:%d -> %s:%d via %s",
+                     CONSTS.SSH.LOOPBACK, port, self.dest_host,
+                     self.dest_port, self.host)
             return port
         raise SshError(f"ssh tunnel to {self.host} failed: no free local port "
                        f"after {CONSTS.SSH.PORT_RETRIES} attempts")
@@ -243,8 +242,8 @@ class SshTunnel:
                                           CONSTS.SSH.PROBE_TIMEOUT) as sock:
                 data = sock.recv(1)
         except socket.timeout:
-            self._debug(2, f"ssh tunnel: no answer from {self.dest_host}:"
-                           f"{self.dest_port}, not checked")
+            log.debug("ssh tunnel: no answer from %s:%d, not checked",
+                      self.dest_host, self.dest_port)
             return
         except ConnectionRefusedError as e:
             raise SshError(f"ssh tunnel: local port {port} not forwarded") from e
@@ -283,7 +282,7 @@ class SshTunnel:
                 self._run(self._control_argv(control, 'exit'),
                           CONSTS.SSH.STOP_TIMEOUT)
             except SshError as e:
-                self._debug(2, f"ssh tunnel: stopping ssh failed: {e}")
+                log.debug("ssh tunnel: stopping ssh failed: %s", e)
         self._remove_dir()
 
     def __enter__(self):
