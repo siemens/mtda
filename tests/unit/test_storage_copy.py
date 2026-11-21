@@ -538,9 +538,10 @@ def test_copy_over_grpc(server, write_config, tmp_path):
     import grpc
     from mtda.client import Client, StoragePath
     from mtda.grpc import mtda_pb2_grpc
+    from mtda.grpc.gate import GateInterceptor
     from mtda.grpc.servicer import MtdaServicer
     grpc_server = grpc.server(concurrent.futures.ThreadPoolExecutor(
-        max_workers=4))
+        max_workers=4), interceptors=[GateInterceptor(server)])
     mtda_pb2_grpc.add_MtdaServiceServicer_to_server(MtdaServicer(server),
                                                     grpc_server)
     port = grpc_server.add_insecure_port('127.0.0.1:0')

@@ -433,9 +433,10 @@ class _GrpcImpl:
         r = self._call(self._stub.TargetFirmware, req, **kwargs)
         return r.value if r.has_value else None
 
-    def target_lock(self, duration=None, reason=None, **kwargs):
+    def target_lock(self, duration=None, reason=None, force=False, **kwargs):
         req = mtda_pb2.TargetLockRequest(duration=duration or 0,
-                                         reason=reason or '')
+                                         reason=reason or '',
+                                         force=bool(force))
         return self._call(self._stub.TargetLock, req, **kwargs).value
 
     def target_locked(self, **kwargs):
@@ -456,8 +457,10 @@ class _GrpcImpl:
         owner = getattr(r, 'owner', getattr(r, 'value', None))
         remaining = getattr(r, 'remaining', 0)
         reason = getattr(r, 'reason', '') or None
+        mine = bool(getattr(r, 'mine', False))
         if details:
-            return (owner, remaining, reason) if has_owner else (None, 0, None)
+            return (owner, remaining, reason, mine) if has_owner \
+                else (None, 0, None, False)
         return owner if has_owner else None
 
     def target_status(self, details=False, **kwargs):
@@ -634,7 +637,7 @@ class ClientConfig:
         self.viewer = DEFAULT_VIEWER
         self.pastebin_api_key = None
         self.pastebin_endpoint = None
-        self.session_key = 'default'
+        self.session_key = CONSTS.SESSION.DEFAULT_KEY
         self.version = __version__
         # files the configuration was loaded from (see load())
         self.loaded = None
@@ -663,7 +666,7 @@ class ClientConfig:
         self.debug_level = int(parser.get(
             'main', 'debug', fallback=self.debug_level))
         self.session_key = parser.get(
-            'main', 'session-key', fallback='default')
+            'main', 'session-key', fallback=CONSTS.SESSION.DEFAULT_KEY)
 
         if parser.has_section('pastebin'):
             self.pastebin_api_key = parser.get(
@@ -783,7 +786,7 @@ class Client:
             return session
 
         if key is None:
-            key = os.getenv('MTDA_SESSION_KEY') or 'default'
+            key = os.getenv('MTDA_SESSION_KEY') or CONSTS.SESSION.DEFAULT_KEY
 
         name = f'{Client._user()}@{socket.gethostname()}'
         name = ''.join(c for c in name if c.isascii() and c.isprintable())
@@ -813,7 +816,7 @@ class Client:
         key = (session_key or
                os.getenv('MTDA_SESSION_KEY') or
                self._config.session_key or
-               'default')
+               CONSTS.SESSION.DEFAULT_KEY)
 
         if session is None:
             session = Client._generate_session(key=key)
@@ -1156,11 +1159,13 @@ class Client:
         """Public identity of this client's session (<user>@<host>)."""
         return Client.session_owner(self._session) or 'mtda'
 
-    def target_lock(self, duration=None, retries=0, session=None, reason=None):
+    def target_lock(self, duration=None, retries=0, session=None, reason=None,
+                    force=False):
         status = False
         session = session or self._session
         while status is False:
-            status = self._impl.target_lock(duration=duration, reason=reason, session=session)
+            status = self._impl.target_lock(duration=duration, reason=reason,
+                                            force=force, session=session)
             if retries <= 0 or status is True:
                 break
             retries = retries - 1
@@ -1170,12 +1175,17 @@ class Client:
     def target_unlock(self, session=None):
         return self._impl.target_unlock(session=session or self._session)
 
-    def target_owner(self, details=False):
-        """Session owning the target lock (None if not locked)."""
-        return self._impl.target_owner(details=details)
+    def target_owner(self, details=False, session=None):
+        """Session owning the target lock (None if not locked). With
+        details, (owner, remaining seconds, reason, whether the lock is
+        held by the key of this client or of session)."""
+        return self._impl.target_owner(details=details,
+                                       session=session or self._session)
 
-    def target_status(self, details=False):
-        return self._impl.target_status(details=details)
+    def target_status(self, details=False, session=None, **kwargs):
+        return self._impl.target_status(details=details,
+                                        session=session or self._session,
+                                        **kwargs)
 
     def version(self):
         """Version of this client (see agent_version() for the agent's)."""

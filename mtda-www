@@ -19,7 +19,6 @@ import tornado.websocket
 import tornado.ioloop
 import tornado.escape
 import os
-import uuid
 import concurrent.futures
 import functools
 import logging
@@ -29,7 +28,7 @@ from mtda.client import Client
 from mtda.utils import BmapUtils, Compression, SafeXml
 import mtda.constants as CONSTS
 import mtda.tls
-from mtda.console.remote import RemoteConsole
+from mtda.console.remote import RemoteConsole, console_name
 from mtda.console.screen import ScreenOutput
 
 # gRPC
@@ -77,6 +76,29 @@ def remote_call(func):
         mtda = get_shared_client()
         return func(mtda, *args, **kwargs)
     return wrapper
+
+
+def lock_info(mtda, session):
+    """Lock of the target as sent to the browser ("target-lock" message).
+    mine tells whether it is held by the key of session: the owner is not
+    necessarily named after session (e.g. a lock taken by mtda-cli with
+    the same key)."""
+    owner, remaining, reason, mine = mtda.target_owner(details=True,
+                                                       session=session)
+    info = {"locked": bool(owner), "owner": owner,
+            "mine": bool(owner) and bool(mine)}
+    if remaining:
+        info["remaining"] = remaining
+    if reason:
+        info["reason"] = reason
+    return info
+
+
+def foreign_owner(mtda, session):
+    """Owner of the target lock if held by another key than the one of
+    session, None otherwise."""
+    owner, _, _, mine = mtda.target_owner(details=True, session=session)
+    return owner if owner and not mine else None
 
 # ---------------------------------------------------------------------------
 # Core Tornado Handlers (not directly interacting with MTDA)
@@ -146,6 +168,9 @@ class RemoteCallHandler(BaseHandler):
             elif code == grpc.StatusCode.INVALID_ARGUMENT:
                 self.set_status(400)
                 self.result_as_json({"error": e.details() or "Invalid argument"})
+            elif code == grpc.StatusCode.FAILED_PRECONDITION:
+                self.set_status(409)
+                self.result_as_json({"error": e.details() or "Conflict"})
             else:
                 logger.warning("Remote service timed out for "
                                f"{self.__class__.__name__}")
@@ -206,37 +231,37 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
 
     async def _initialize(self):
         @remote_call
-        def query(mtda):
+        def query(mtda, session):
             messages = []
 
-            version = mtda.agent_version()
+            version = mtda.agent_version(session=session)
             messages.append({"mtda-version": {"version": version}})
 
-            consoles = mtda.console_list()
+            consoles = mtda.console_list(session=session)
             default = next((name for name, _, default in consoles
                             if default), None)
             messages.append({"console-list": {
                 "consoles": [name for name, _, _ in consoles],
                 "default": default}})
             for name, _, _ in consoles:
-                output = mtda.console_dump(name=name)
+                output = mtda.console_dump(name=name, session=session)
                 if output is not None:
                     output = base64.b64encode(
                             output.encode('utf-8')).decode('utf-8')
                 messages.append({"console-output": {"name": name,
                                                     "output": output}})
 
-            power_status = mtda.target_status()
+            power_status = mtda.target_status(session=session)
             messages.append({CONSTS.EVENTS.TARGET: {
                 "event": f"{power_status}"}})
 
             # the web UI shows all configured storages
-            storages = mtda.storage_list()
+            storages = mtda.storage_list(session=session)
             storage_list = []
             default_storage = None
             for name, driver, default in storages:
                 try:
-                    status, _, _ = mtda.storage_status(name=name)
+                    status, _, _ = mtda.storage_status(name=name, session=session)
                 except Exception as e:
                     logger.debug(f"error getting status for storage {name}: {e}")
                     status = CONSTS.STORAGE.UNKNOWN
@@ -256,36 +281,16 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
             if default_storage is not None:
                 messages.append({"storage-default": {"name": default_storage}})
 
-            fmt = mtda.video_format()
+            fmt = mtda.video_format(session=session)
             if fmt is not None:
                 messages.append({"video-info": {"format": fmt}})
 
-            try:
-                owner_info = mtda.target_owner(details=True)
-            except (TypeError, AttributeError):
-                owner_info = mtda.target_owner() if hasattr(mtda, 'target_owner') else None
-            if isinstance(owner_info, tuple) and len(owner_info) >= 3:
-                owner, remaining, reason = owner_info[0], owner_info[1], owner_info[2]
-            elif isinstance(owner_info, tuple) and len(owner_info) == 2:
-                owner, remaining, reason = owner_info[0], owner_info[1], None
-            elif isinstance(owner_info, str):
-                owner, remaining, reason = owner_info, 0, None
-            else:
-                owner, remaining, reason = None, 0, None
-            lock_dict = {
-                "locked": bool(owner),
-                "owner": owner,
-            }
-            if remaining:
-                lock_dict["remaining"] = remaining
-            if reason:
-                lock_dict["reason"] = reason
-            messages.append({"target-lock": lock_dict})
+            messages.append({"target-lock": lock_info(mtda, session)})
 
             return messages
 
         try:
-            messages = await self.blocking_call(query)
+            messages = await self.blocking_call(query, self.session_id)
             for msg in messages:
                 logger.debug(f"www.ws.open: send {msg}")
                 self._write(msg)
@@ -346,7 +351,7 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
 
     def open(self):
         remote_ip = self.request.remote_ip or 'unknown'
-        default_key = self.application.settings.get('default_key') or 'default'
+        default_key = self.application.settings.get('default_key') or CONSTS.SESSION.DEFAULT_KEY
         key = self.get_argument('key', None) or default_key
         self.session_id = f"web@{remote_ip}#{key}"
         self._default_key = default_key
@@ -375,34 +380,16 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
                     stream = stub.Subscribe(mtda_pb2.SubscribeRequest(),
                                             metadata=metadata)
 
-                    @remote_call
-                    def query_lock(mtda):
+                    async def send_lock():
                         try:
-                            owner_info = mtda.target_owner(details=True)
-                        except (TypeError, AttributeError):
-                            owner_info = mtda.target_owner() if hasattr(mtda, 'target_owner') else None
-                        if isinstance(owner_info, tuple) and len(owner_info) >= 3:
-                            owner, remaining, reason = owner_info[0], owner_info[1], owner_info[2]
-                        elif isinstance(owner_info, tuple) and len(owner_info) == 2:
-                            owner, remaining, reason = owner_info[0], owner_info[1], None
-                        elif isinstance(owner_info, str):
-                            owner, remaining, reason = owner_info, 0, None
-                        else:
-                            owner, remaining, reason = None, 0, None
-                        lock_dict = {
-                            "locked": bool(owner),
-                            "owner": owner,
-                        }
-                        if remaining:
-                            lock_dict["remaining"] = remaining
-                        if reason:
-                            lock_dict["reason"] = reason
-                        return lock_dict
-                    try:
-                        lock_info = await self.blocking_call(query_lock)
-                        self.send({"target-lock": lock_info})
-                    except Exception:
-                        pass
+                            info = await self.blocking_call(
+                                remote_call(lock_info), self.session_id)
+                            self.send({"target-lock": info})
+                        except Exception as e:
+                            logger.debug("lock query failed for session "
+                                         f"{self.session_id}: {e}")
+
+                    await send_lock()
 
                     async for msg in stream:
                         if self._closed:
@@ -414,10 +401,13 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
                             data_str = msg.data.decode("utf-8") if isinstance(msg.data, bytes) else str(msg.data)
                             info = data_str.split()
                             domain = info[0]
-                            if domain == 'SESSION':
-                                sid_part = info[1] if len(info) > 1 else ''
-                                if info[0] == 'INACTIVE' and sid_part in self.application.settings.get('sockets', {}):
-                                    del self.application.settings['sockets'][sid_part]
+                            if domain == CONSTS.EVENTS.SESSION and \
+                                    info[1:2] in ([CONSTS.SESSION.LOCKED],
+                                                  [CONSTS.SESSION.UNLOCKED]):
+                                # whether the lock is held by the key of
+                                # this browser is told by the agent
+                                await send_lock()
+                                continue
                             self.send({domain: {"event": ' '.join(info[1:])}})
                         else:
                             name = console_name(topic)
@@ -431,7 +421,7 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
                 if e.code() == grpc.StatusCode.PERMISSION_DENIED:
                     self.send({"target-lock-blocked": {"owner": str(e.details())}})
                 await asyncio.sleep(1)
-            except Exception as e:
+            except Exception:
                 if self._closed:
                     return
                 await asyncio.sleep(1)
@@ -447,11 +437,9 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
     def _on_message(self, message):
         @remote_call
         def console_send(mtda, data, session, name):
-            owner = mtda.target_owner()
+            owner = foreign_owner(mtda, session)
             if owner is not None:
-                user_id = (session or '').split('#')[0]
-                if user_id != owner:
-                    return owner
+                return owner
             mtda.console_send(data, raw=False, session=session, name=name)
             return None
 
@@ -946,21 +934,13 @@ class KeyboardInputHandler(RemoteCallHandler):
 
     async def _handle_remote_request(self):
         @remote_call
-        def check_lock(mtda, session):
-            owner = mtda.target_owner()
-            if owner is not None:
-                sid = (session or '').split('#')[0]
-                if sid != owner:
-                    return owner
-            return None
-
-        @remote_call
         def keyboard_press(mtda, key, ctrl, shift, alt, meta, session):
             mtda.keyboard_press(key, ctrl=ctrl, shift=shift, alt=alt,
                                 meta=meta, session=session)
 
         sid = self.get_argument('session', None)
-        lock_owner = await self.blocking_call(check_lock, session=sid)
+        lock_owner = await self.blocking_call(remote_call(foreign_owner),
+                                              session=sid)
         if lock_owner:
             return 409, {"error": f"Target is locked by {lock_owner}"}
 
@@ -1616,44 +1596,65 @@ class TargetLockHandler(RemoteCallHandler):
             "in": "query",
             "required": False,
             "schema": {"type": "integer"},
-            "description": "duration in minutes (1..240, 0=default 30)"
+            "description": "duration in minutes (1..240, 0 or omitted=default)"
         }, {
             "name": "reason",
             "in": "query",
             "required": False,
             "schema": {"type": "string"},
             "description": "lock reason (optional)"
+        }, {
+            "name": "force",
+            "in": "query",
+            "required": False,
+            "schema": {"type": "boolean"},
+            "description": "lock even if other sessions are using the "
+                           "target (does not take over a lock of another "
+                           "session)"
         }], "responses": {
             "200": {
                 "description": "Target locked"
             },
             "403": {
-                "description": "Permission denied"
+                "description": "Permission denied (e.g. no session key)"
             },
             "409": {
-                "description": "Target already locked"
+                "description": "Target already locked, or in use by other "
+                               "sessions (in_use is set, retry with force)"
             }
         }}}
 
     async def _handle_remote_request(self):
         @remote_call
-        def target_lock(mtda, session, duration, reason=None):
-            try:
-                return mtda.target_lock(duration=duration, session=session, reason=reason)
-            except TypeError:
-                return mtda.target_lock(duration=duration, session=session)
+        def target_lock(mtda, session, duration, reason=None, force=False):
+            return mtda.target_lock(duration=duration, session=session,
+                                    reason=reason, force=force)
 
         sid = self.get_argument('session')
-        try:
-            duration = int(self.get_argument('duration', 30))
-        except (ValueError, TypeError):
-            duration = 30
-        if duration == 0:
-            duration = 30
+        raw_duration = self.get_argument('duration', None)
+        duration = None
+        if raw_duration is not None and str(raw_duration).strip():
+            try:
+                duration = int(raw_duration)
+                if duration == 0:
+                    duration = None
+            except (ValueError, TypeError):
+                duration = None
         reason = self.get_argument('reason', None)
         if reason:
             reason = reason.strip() or None
-        locked = await self.blocking_call(target_lock, session=sid, duration=duration, reason=reason)
+        force = self.get_argument('force', '0').lower() in ('1', 'true')
+        try:
+            locked = await self.blocking_call(target_lock, session=sid,
+                                              duration=duration,
+                                              reason=reason, force=force)
+        except grpc.RpcError as e:
+            code = e.code() if hasattr(e, 'code') else None
+            if code != grpc.StatusCode.FAILED_PRECONDITION:
+                raise
+            # other sessions are using the target: may lock with force
+            return 409, {"error": e.details() or "Target in use",
+                         "in_use": True}
         if not locked:
             return 409, {"error": "Target already locked"}
         return 200, {"locked": True}
@@ -1694,7 +1695,7 @@ class TargetUnlockHandler(RemoteCallHandler):
         if not unlocked:
             @remote_call
             def target_owner(mtda, session):
-                return mtda.target_owner()
+                return mtda.target_owner(session=session)
             owner = await self.blocking_call(target_owner, session=sid)
             if owner is None:
                 return 200, {"unlocked": True}
@@ -1749,18 +1750,9 @@ class WebOutput(ScreenOutput):
         info = event.split()
         domain = info[0]
 
-        if domain == 'SESSION':
-            self.session_event(info[1:])
-
         message = {domain: {"event": ' '.join(info[1:])}}
         loop = tornado.ioloop.IOLoop.current()
         loop.add_callback(self._send_to_clients, message)
-
-    def session_event(self, info):
-        if info[0] == 'INACTIVE':
-            sid = info[1]
-            if sid in self.application.settings['sockets']:
-                del self.application.settings['sockets'][sid]
 
     def write_console(self, name, data):
         data = base64.b64encode(data).decode('utf-8')
@@ -1925,7 +1917,7 @@ class Service:
             (r"/target-uptime", TargetUptimeHandler),
         ], template_path=os.path.join(BASE_DIR, "templates"),
            executor=self.executor, mtda=self.mtda, sockets={}, debug=False,
-           default_key=self.mtda._config.session_key or 'default',
+           default_key=self.mtda._config.session_key or CONSTS.SESSION.DEFAULT_KEY,
            # close connections the browser silently lost (e.g. it slept),
            # it reconnects when it gets back
            websocket_ping_interval=20, websocket_ping_timeout=60)

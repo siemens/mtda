@@ -11,6 +11,7 @@
 
 # System imports
 import os
+import secrets
 import socket
 import sys
 import threading
@@ -52,6 +53,14 @@ def _driver(name):
         self.machine.set(name, driver)
 
     return property(get, set, doc=f'driver of the {name} subsystem')
+
+
+def _idle_str(seconds):
+    """Human-readable idle time (e.g. "40s", "2m")."""
+    seconds = int(seconds)
+    if seconds < 60:
+        return f"{seconds}s"
+    return f"{seconds // 60}m"
 
 
 class Server:
@@ -98,6 +107,10 @@ class Server:
         # mtda.state), shared by the machine and the services
         self.state = AgentState(self)
         self.call_registry = CallRegistry()
+        # secret keying the hash of the session keys (see
+        # mtda.grpc.gate.derive_session): new on each start, sessions and
+        # locks are not kept across restarts
+        self.session_secret = secrets.token_bytes(32)
         self.state.add_lock_listener(self._on_lock_change)
 
         # drivers and the services built on top of them: services register
@@ -614,12 +627,81 @@ class Server:
     def target_uptime(self, **kwargs):
         return self.machine.power.uptime()
 
-    def target_lock(self, duration=None, session=None, reason=None, **kwargs):
-        self.debug(3, "server.target_lock()")
+    def _lease_sessions(self):
+        """(session, storage name, lease kind) of the current storage
+        leases."""
+        result = []
+        for name, service in self.storage_services.items():
+            lease = service._lease
+            if lease is not None:
+                result.append((lease.session, name, lease.kind))
+        return result
+
+    def _users(self, key):
+        """(name, why) of the sessions of other keys than key using the
+        target: active within the session timeout or holding a storage
+        lease."""
+        from mtda.access import split_session
+
+        def key_of(session):
+            try:
+                return split_session(session)[1]
+            except (ValueError, TypeError):
+                return session
+
+        def name_of(session):
+            return str(session).split('#', 1)[0]
+
+        users = []
+        seen_active = set()
+        if self._session_manager is not None:
+            for s, idle in self._session_manager.active_sessions(
+                    exclude_key=key):
+                name = name_of(s)
+                if name not in seen_active:
+                    seen_active.add(name)
+                    users.append((name, f"active {_idle_str(idle)} ago"))
+        verbs = {CONSTS.LEASE.WRITE: 'written',
+                 CONSTS.LEASE.EXPORT: 'exported',
+                 CONSTS.LEASE.MOUNT: 'mounted',
+                 CONSTS.LEASE.COPY: 'copied'}
+        for s, storage, kind in self._lease_sessions():
+            if key_of(s) != key:
+                users.append((name_of(s),
+                              f"storage {storage} {verbs.get(kind, kind)}"))
+        # each (name, why) once, in order
+        return list(dict.fromkeys(users))
+
+    def target_lock(self, duration=None, session=None, reason=None,
+                    force=False, **kwargs):
+        """Lock the target for session. Anonymous sessions may not lock it
+        (KeyRequired). The lock is refused (TargetInUse) while sessions of
+        other keys use the target (see _users()), unless force is set: the
+        lock then ends their calls and leases. A lock held by another key
+        is never taken over (False), renewing one's own lock is always
+        allowed."""
+        from mtda.access import KeyRequired, TargetInUse, split_session
+
+        self.debug(3, f"server.target_lock(force={force})")
 
         result = False
         if self.session_ping(session):
-            result = self.state.lock(session, duration=duration, reason=reason)
+            try:
+                _, key = split_session(session)
+            except ValueError:
+                key = session
+            if key == CONSTS.SESSION.ANONYMOUS:
+                raise KeyRequired()
+            owner = self.state.snapshot().owner
+            if owner is not None and owner != key:
+                result = False
+            else:
+                if owner != key and not force:
+                    users = self._users(key)
+                    if users:
+                        raise TargetInUse(users)
+                result = self.state.lock(session, duration=duration,
+                                         reason=reason)
 
         self.debug(3, f"server.target_lock: {result}")
         return result
@@ -642,8 +724,21 @@ class Server:
 
     def target_owner_info(self, session=None, **kwargs):
         """(owner_name, remaining_seconds, reason) of the target lock."""
-        s = self.state.snapshot()
-        return s.owner_name, self.state.owner_remaining(), s.owner_reason
+        return self.target_lock_info(session)[:3]
+
+    def target_lock_info(self, session=None, **kwargs):
+        """(owner_name, remaining_seconds, reason, mine) of the target lock,
+        mine telling whether it is held by the key of session (the name of
+        the owner may not be the one the client knows, e.g. the identity of
+        its certificate with trust_proxy_identity). Read from a single
+        snapshot of the agent state."""
+        _, owner, remaining, reason, mine = self.state.lock_info(session)
+        return owner, remaining, reason, mine
+
+    def target_owned(self, session=None, **kwargs):
+        """Whether the target is locked by the key of session (see
+        target_lock_info())."""
+        return self.target_lock_info(session)[3]
 
     def target_unlock(self, session=None, **kwargs):
         self.debug(3, "server.target_unlock()")
@@ -799,12 +894,14 @@ class Server:
         self.security_bind = parser.get(
             'security', 'bind', fallback=self.security_bind)
 
-        # When enabled, the session identity used for locking/idle tracking
-        # is taken from a header set by a trusted reverse proxy after it
-        # has verified the caller's TLS client certificate, instead of the
-        # client-supplied "mtda-session" metadata (which anyone can forge).
-        # Only enable this when the agent is reachable exclusively through
-        # that proxy (see "bind" above and the hardening guide).
+        # When enabled, the session name - the identity shown for lock
+        # owners, sessions and events - is taken from a header set by a
+        # trusted reverse proxy after it has verified the caller's TLS
+        # client certificate, instead of the name the caller gives in its
+        # "mtda-session" metadata (which anyone can forge). Ownership of
+        # the target lock is still decided by the session key. Only enable
+        # this when the agent is reachable exclusively through that proxy
+        # (see "bind" above and the hardening guide).
         self.trust_proxy_identity = parser.getboolean(
             'security', 'trust_proxy_identity',
             fallback=self.trust_proxy_identity)

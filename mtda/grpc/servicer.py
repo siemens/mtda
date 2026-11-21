@@ -12,11 +12,9 @@
 import concurrent.futures
 import json
 import queue
-import re
 import socket
 import threading
 import time
-import urllib.parse
 
 import grpc
 
@@ -28,64 +26,10 @@ from mtda.state import Busy, Denied
 import mtda.tls
 
 
-# Security posture applied when extracting the caller's session identity.
-# Configured once from the agent's [security] settings when the servicer is
-# constructed (see MtdaServicer.__init__ / Server.load_security_config).
-_trust_proxy_identity = False
-_identity_header = CONSTS.SECURITY.IDENTITY_HEADER
-
-# Matches the CN= component of the Subject DN in Traefik's
-# passTLSClientCert "info" header, e.g. Subject="CN=my-client,O=Example".
-_CN_RE = re.compile(r'CN=([^,;"]+)')
-
-
-def configure_security(trust_proxy_identity, identity_header=None):
-    """Apply the [security] settings from the agent configuration. Must be
-    called before any RPC is handled (done from MtdaServicer.__init__)."""
-    global _trust_proxy_identity, _identity_header
-    _trust_proxy_identity = bool(trust_proxy_identity)
-    _identity_header = identity_header or CONSTS.SECURITY.IDENTITY_HEADER
-
-
-def _proxy_identity(context):
-    """Extract a verified client identity from the reverse proxy's
-    TLS-client-cert header, if present. Returns None if the header is
-    missing or does not carry a recognizable Subject CN.
-
-    Traefik's passTLSClientCert middleware percent-encodes this header's
-    value (e.g. "CN%3Dchristophe" for "CN=christophe"), so it must be
-    URL-decoded before the Subject CN can be matched - otherwise this
-    always (silently) fails to find a CN and trust_proxy_identity falls
-    through to treating every caller as anonymous."""
-    header = _identity_header.lower()
-    for key, value in context.invocation_metadata():
-        if key == header:
-            value = urllib.parse.unquote(value)
-            match = _CN_RE.search(value)
-            if match:
-                return f"cert:{match.group(1)}"
-    return None
-
-
 def _session(context):
-    """Return the session identity to use for this call.
-
-    When trust_proxy_identity is enabled, the name is derived from the
-    verified TLS client certificate and combined with the client-supplied
-    token. Otherwise, the caller-provided "mtda-session" metadata value is used."""
-    raw = None
-    if hasattr(context, 'invocation_metadata'):
-        for key, value in context.invocation_metadata():
-            if key == 'mtda-session':
-                raw = value
-                break
-    if raw is None:
-        return None
-    if _trust_proxy_identity:
-        proxy_name = _proxy_identity(context) or "anonymous"
-        token = raw.split('#', 1)[1] if '#' in raw else 'default'
-        return f"{proxy_name}#{token}"
-    return raw
+    """Session of the call, as resolved by the gate (see
+    mtda.grpc.gate.GateInterceptor)."""
+    return getattr(context, 'mtda_session', None)
 
 
 def _name(request):
@@ -117,8 +61,8 @@ def _abort(context, e):
     precondition, an operation that gave up waiting for another one is
     aborted (it may be retried, unlike UNAVAILABLE it does not suggest that
     the agent cannot be reached), other errors are internal ones."""
-    from mtda.access import LockDenied
-    if isinstance(e, LockDenied):
+    from mtda.access import KeyRequired, LockDenied
+    if isinstance(e, (LockDenied, KeyRequired)):
         code = grpc.StatusCode.PERMISSION_DENIED
     elif isinstance(e, Denied):
         code = grpc.StatusCode.FAILED_PRECONDITION
@@ -272,9 +216,6 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
 
     def __init__(self, agent):
         self._agent = agent
-        configure_security(
-            getattr(agent, 'trust_proxy_identity', False),
-            getattr(agent, 'identity_header', None))
 
     # ------------------------------------------------------------------
     # Agent
@@ -488,9 +429,6 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
         occur, limited to the requested topics (all if none were given).
         The stream stays open until the client cancels or disconnects."""
         session = _session(context)
-        if _trust_proxy_identity and session is None:
-            context.abort(grpc.StatusCode.UNAUTHENTICATED,
-                          "a verified client identity is required")
         q = self._agent.subscribe(session, list(request.topics) or None)
         try:
             while context.is_active():
@@ -701,9 +639,6 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
         storage until either side closes; the session is kept active
         meanwhile."""
         session = _session(context)
-        if _trust_proxy_identity and session is None:
-            context.abort(grpc.StatusCode.UNAUTHENTICATED,
-                          "a verified client identity is required")
         first = next(request_iterator, None)
         if first is None:
             return
@@ -874,6 +809,7 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
             return _bool_response(
                 self._agent.target_lock(duration=duration,
                                         reason=reason,
+                                        force=request.force,
                                         session=_session(context)))
         except Exception as e:
             _abort(context, e)
@@ -901,13 +837,14 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
 
     def TargetOwner(self, request, context):
         try:
-            owner, remaining, reason = self._agent.target_owner_info(
+            owner, remaining, reason, mine = self._agent.target_lock_info(
                 session=_session(context))
             return mtda_pb2.TargetOwnerResponse(
                 has_owner=bool(owner),
                 owner=owner or '',
                 remaining=remaining,
-                reason=reason or '')
+                reason=reason or '',
+                mine=mine)
         except Exception as e:
             _abort(context, e)
 
@@ -1002,9 +939,6 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
         is relayed between the stream and the video driver until either
         side closes; the session is kept active meanwhile."""
         session = _session(context)
-        if _trust_proxy_identity and session is None:
-            context.abort(grpc.StatusCode.UNAUTHENTICATED,
-                          "a verified client identity is required")
         first = next(request_iterator, None)
         if first is None:
             return

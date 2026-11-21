@@ -112,6 +112,9 @@ class SECURITY:
     BIND = '[::]'
     TRUST_PROXY_IDENTITY = False
     IDENTITY_HEADER = 'x-forwarded-tls-client-cert-info'
+    # prefix of the names given by callers without a certificate identity
+    # forwarded by the proxy (with trust_proxy_identity)
+    UNVERIFIED_PREFIX = 'unverified:'
     TLS_ENABLED = False
     TLS_CA = None
     TLS_CERT = None
@@ -133,6 +136,11 @@ class SESSION:
     # the target lock was taken or released
     LOCKED = "LOCKED"
     UNLOCKED = "UNLOCKED"
+    # session key of the clients that did not configure one: these
+    # sessions are anonymous (see mtda.grpc.gate.derive_session)
+    DEFAULT_KEY = "default"
+    # key the agent gives to anonymous sessions
+    ANONYMOUS = "anonymous"
 
 
 class STORAGE:

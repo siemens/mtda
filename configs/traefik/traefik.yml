@@ -23,8 +23,8 @@ entryPoints:
     address: ":8000"
   # Uncomment to terminate mutual TLS (mTLS) in front of an agent's gRPC
   # control port, forwarding the verified client identity so the agent can
-  # authenticate sessions instead of trusting caller-supplied session
-  # names. See dynamic-mtls.yml and docs/hardening.rst for full setup.
+  # show it instead of trusting caller-supplied session names. See
+  # dynamic-mtls.yml and docs/hardening.rst for full setup.
   # agents:
   #   address: ":8443"
 

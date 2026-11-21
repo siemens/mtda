@@ -22,7 +22,7 @@ from mtda.exceptions import MissingCowDeviceError, PowerError
 from mtda.blockdev import part_number
 from mtda.services import InstanceService
 from mtda.state import (FOREVER, Denied, LeaseInfo, Op,
-                        _session_key, _session_matches, storage_locked)
+                        _session_matches, storage_locked)
 from mtda.storage import files
 from mtda.storage.mounts import copy_mounts, storage_mounts
 from mtda.storage.nbd import NbdAttachment, NbdExport

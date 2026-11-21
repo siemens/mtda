@@ -24,24 +24,30 @@ def target_group():
 
 
 def unpack_owner_info(owner_info):
-    """(owner, remaining seconds, reason) of the lock of the target."""
-    if isinstance(owner_info, tuple) and len(owner_info) >= 3:
-        return owner_info[0], owner_info[1], owner_info[2]
+    """(owner, remaining seconds, reason, whether it is held by the key of
+    this client) of the lock of the target."""
+    if isinstance(owner_info, tuple) and len(owner_info) >= 4:
+        return owner_info[0], owner_info[1], owner_info[2], \
+            bool(owner_info[3])
+    if isinstance(owner_info, tuple) and len(owner_info) == 3:
+        return owner_info[0], owner_info[1], owner_info[2], False
     if isinstance(owner_info, tuple) and len(owner_info) == 2:
-        return owner_info[0], owner_info[1], None
-    return None, 0, None
+        return owner_info[0], owner_info[1], None, False
+    return None, 0, None, False
 
 
 def lock_record(client):
     """Lock of the target: whether it is locked, by which owner, for how
-    many seconds and why (None if it is not locked)."""
-    owner, remaining, reason = unpack_owner_info(
+    many seconds and why (None if it is not locked) and whether this client
+    holds it (mine: decided by the agent from the session key, since the
+    owner may not be named as this client knows itself)."""
+    owner, remaining, reason, mine = unpack_owner_info(
         client.target_owner(details=True))
     if not owner:
         return {'locked': False, 'owner': None, 'remaining': None,
-                'reason': None}
+                'reason': None, 'mine': False}
     return {'locked': True, 'owner': owner, 'remaining': remaining,
-            'reason': reason}
+            'reason': reason, 'mine': mine}
 
 
 def lock_details(lock):
@@ -98,7 +104,9 @@ def _status_text(status):
 def target_status(ctx):
     """Print the power status (and the lock of the target)."""
     client = ctx.client
-    status = {'status': client.target_status(), **lock_record(client)}
+    lock = lock_record(client)
+    lock.pop('mine')
+    status = {'status': client.target_status(), **lock}
     ctx.output.record(status, _status_text)
     return 0
 
@@ -118,18 +126,24 @@ def target_uptime(ctx):
               help='Lock duration in minutes (1..240, default 30)')
 @click.option('-r', '--reason', metavar='REASON', default=None,
               help='Reason for the lock (optional)')
+@click.option('-f', '--force', is_flag=True,
+              help='Lock even if other sessions are using the target '
+                   '(does not take over a lock of another key)')
 @pass_context
-def target_lock(ctx, duration, reason):
+def target_lock(ctx, duration, reason, force):
     """Lock the target for this session (other sessions may then not
-    control it). The session key is given with the global -k option."""
+    control it). The session key is given with the global -k option: a
+    key is required, anonymous sessions may not lock the target. The lock
+    is refused while sessions of other keys use the target (active within
+    the session timeout or holding a storage lease) unless --force is
+    given: their calls and leases are then ended."""
     client = ctx.client
-    if client.target_lock(duration=duration, reason=reason):
+    if client.target_lock(duration=duration, reason=reason, force=force):
         return 0
     lock = lock_record(client)
-    identity = client.session_identity()
-    if lock['locked'] and lock['owner'] == identity:
+    if lock['mine']:
         ctx.output.text(f"the target is already locked by this session "
-                        f"({identity}, {lock_details(lock)})")
+                        f"({lock['owner']}, {lock_details(lock)})")
         return 0
     if lock['locked']:
         raise CliError(f"the target is already locked by {lock['owner']} "
@@ -153,8 +167,7 @@ def target_locked(ctx):
     """Print the lock status of the target."""
     client = ctx.client
     lock = lock_record(client)
-    lock['this_session'] = lock['locked'] and \
-        lock['owner'] == client.session_identity()
+    lock['this_session'] = lock.pop('mine')
     ctx.output.record(lock, _locked_text)
     return 0
 

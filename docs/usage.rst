@@ -12,25 +12,39 @@ of the local configuration file.
 
 The agent tracks the activity of each client and the owner of the target
 lock (and of the shared storages in use) by session. Unless the
-``MTDA_SESSION`` environment variable names it, the session of the client is
-``<user>@<host>#<key>``, where ``<key>`` is a session key used for target lock
-authorization. The key is resolved according to the following precedence:
+``MTDA_SESSION`` environment variable names it (``<name>#<key>``), the session
+of the client is ``<user>@<host>#<key>``, where ``<key>`` is a session key used
+for target lock authorization. The key is resolved according to the following
+precedence:
 
 1. The ``-k`` / ``--key`` command-line option
 2. The ``MTDA_SESSION_KEY`` environment variable
 3. The ``session-key`` setting in the ``[main]`` section of the configuration
 4. The fallback string ``"default"``
 
-When lock ownership or events are reported, only the public identity
-(``<user>@<host>``) is shown; the key is never published. Note that the session
-key is a shared secret for mutual exclusion and cooperative locking between
-sessions, not an authentication mechanism (for authentication, use TLS / reverse
-proxy client certificates, see :ref:`hardening`).
+A session without a key of its own (the key ``default``, an empty key or no
+``#`` at all) is *anonymous*: it may use the target while it is not locked but
+may never lock it (see `Target lock`_). The target lock is owned by the key:
+sessions using the same key share it, whatever their names.
+
+The agent never keeps nor publishes the keys: on receipt, it replaces the key
+of each session by a hash keyed with a secret generated whenever the agent
+starts. Sessions therefore appear as ``<name>#<hash>`` (16 hexadecimal digits)
+or ``<name>#anonymous`` in events and debug messages, and the hash of a key
+changes when the agent restarts (its sessions and target lock are not kept
+across restarts anyway). Lock ownership is reported with the public identity
+(``<name>``) only. Note that the session key is a shared secret for mutual
+exclusion and cooperative locking between sessions, not an authentication
+mechanism (for authentication, use TLS / reverse proxy client certificates, see
+:ref:`hardening`; with ``trust_proxy_identity``, ``<name>`` is the identity of
+the client certificate and the key is still hashed).
 
 .. note::
    Jobs run in parallel by the same user on the same machine (e.g. CI jobs of
    a runner) share a session, and therefore the target lock, unless each of
-   them sets its own session key or ``MTDA_SESSION`` (e.g. ``MTDA_SESSION=ci-$CI_JOB_ID``).
+   them sets its own session key (e.g. ``MTDA_SESSION_KEY=ci-$CI_JOB_ID``) or
+   ``MTDA_SESSION`` (e.g. ``MTDA_SESSION=ci-$CI_JOB_ID#<key>``; a value
+   without ``#<key>`` is anonymous and may not lock the target).
 
 Command syntax
 ~~~~~~~~~~~~~~
@@ -58,7 +72,8 @@ Global options:
     Path to an alternative client configuration file to load instead of default
     locations.
 * ``-k``, ``--key KEY``:
-    Session key for target lock authorization.
+    Session key for target lock authorization (required to lock the target,
+    see `Target lock`_).
 * ``--json``:
     Print the result as JSON (see `JSON output`_).
 * ``--ssh[=HOST]``:
@@ -179,35 +194,65 @@ mode between ``efi`` and ``legacy``::
 Target lock
 ^^^^^^^^^^^
 
-Exclusive access to the target is acquired with the target lock. When the target
-is locked, all operations from sessions with a different session key are rejected
-at the server boundary with ``PERMISSION_DENIED: target is locked by <name> until <time>``.
-Existing calls, streams, and conflicting storage leases held by other sessions are
-automatically aborted when a lock is taken.
+Exclusive access to the target is acquired with the target lock, owned by the
+session key. When the target is locked, all operations from sessions with a
+different session key are rejected at the server boundary with
+``PERMISSION_DENIED: target is locked by <name> until <time>``.
+
+Locking requires a session key (see `Command line`_): anonymous sessions are
+refused, with or without ``--force``::
+
+    $ mtda-cli target lock
+    a session key is required to lock the target
+    set a session key with -k, $MTDA_SESSION_KEY or the session-key setting of [main]
+
+The lock is also refused while sessions of other keys (anonymous sessions
+included) are using the target. A session uses the target when it:
+
+* sent a request within the ``session`` timeout (see the ``[timeouts]``
+  section of the configuration), or
+* holds a lease of a shared storage: it writes an image to it, exports it
+  (``storage mount``), mounts it on the agent (``storage mount --on-agent``)
+  or copies files from it (``storage copy``).
+
+Merely receiving events (e.g. an idle ``mtda-cli`` console or web UI) or a
+video stream does not count. The refusal lists the sessions in use and why::
+
+    $ mtda-cli -k my-secret-key target lock
+    target in use by bob@pc2 (active 40s ago), web@10.0.0.5 (storage sd exported); force the lock to take it over
+    lock with 'mtda-cli target lock --force' to end their calls and leases
+
+``target lock -f`` / ``--force`` locks the target anyway: the calls, streams and
+storage leases of the other keys are then ended. ``--force`` never takes over a
+lock held by another key, and renewing one's own lock never requires it. The
+lock button of the web UI asks for a confirmation before locking with force.
 
 .. code-block:: bash
 
     # Lock the target for this session (default 30 minutes)
-    $ mtda-cli target lock
-
-    # Lock with a custom duration (1 to 240 minutes) and optional reason
-    $ mtda-cli target lock -d 60 -r "debugging kernel crash"
-
-    # Lock with an explicit session key using the global -k option
     $ mtda-cli -k my-secret-key target lock
 
+    # Lock with a custom duration (1 to 240 minutes) and optional reason
+    $ mtda-cli -k my-secret-key target lock -d 60 -r "debugging kernel crash"
+
+    # Lock even though other sessions are using the target (ends their use)
+    $ mtda-cli -k my-secret-key target lock --force
+
     # Check whether the target is locked and by whom
-    $ mtda-cli target locked
+    $ mtda-cli -k my-secret-key target locked
     locked by this session (user@mtda, 1798s remaining, reason: debugging kernel crash)
 
     # Unlock the target
-    $ mtda-cli target unlock
+    $ mtda-cli -k my-secret-key target unlock
 
 The target lock uses a fixed deadline: client activity does not extend it.
 Re-locking the target with the same key before the deadline expires re-arms the
-deadline. If the target is already locked by another key, ``target lock`` fails
-with an error detailing the owner and remaining time. Only the owner key may
-explicitly unlock the target before the deadline expires.
+deadline (whether or not other keys are using the target). If the target is
+already locked by another key, ``target lock`` fails with an error detailing
+the owner and remaining time, with or without ``--force``. Only the owner key
+may explicitly unlock the target before the deadline expires. The lock is
+released when its deadline expires or when it is unlocked, not when its owner
+goes idle.
 
 While the target is locked, it is not powered off when no session is active
 (see the ``power`` timeout of the ``[timeouts]`` section): the idle power-off
@@ -754,7 +799,8 @@ The following commands support ``--json``, their fields are stable:
        ``null`` otherwise).
    * - ``target locked``
      - ``locked`` (boolean), ``owner``, ``remaining`` (seconds), ``reason``,
-       ``this_session`` (boolean, whether this session holds the lock).
+       ``this_session`` (boolean, whether the lock is held by the session key
+       of this client, whatever the name of the owner).
    * - ``target status``
      - ``status`` (``ON``, ``OFF``...), ``locked``, ``owner``,
        ``remaining``, ``reason`` (as for ``target locked``).
@@ -817,8 +863,9 @@ were made, in order:
   sessions not holding the target lock), e.g. ``target is on`` or ``shared
   storage in use (mounted by alice)``; sent again when the reason changes.
 * ``STORAGE <name> UNLOCKED <location>``: the storage may be swapped again.
-* ``SESSION LOCKED|UNLOCKED <session>``: the target lock was taken or
-  released (also when its owner was idle for too long).
+* ``SESSION LOCKED|UNLOCKED <name>``: the target lock was taken or
+  released (also when its deadline expired), ``<name>`` being the public
+  identity of the owner (without its key).
 
 The other events describe actions:
 
@@ -832,6 +879,9 @@ The other events describe actions:
 * ``SESSION ACTIVE|INACTIVE <session>``: a session appeared or was idle for
   the ``session`` timeout, ``SESSION RUNNING`` is sent periodically while
   sessions are active and ``SESSION NONE`` once the last one is gone.
+  ``<session>`` is ``<name>#<hash>`` (16 hexadecimal digits) or
+  ``<name>#anonymous``: the session key is never published (see
+  `Command line`_).
 * ``SYSTEM <load>``: load average of the agent.
 
 Interactive

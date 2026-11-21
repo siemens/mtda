@@ -18,6 +18,7 @@ import sys
 from mtda import __version__
 from mtda.cli.commands.console import console_group, console_option, \
     select_console
+from mtda.cli.errors import describe, lock_hint
 from mtda.cli.options import pass_context
 from mtda.cli.output import ProgressOutput, format_uptime, human_bytes
 
@@ -87,7 +88,19 @@ class InteractiveConsole:
         if isinstance(c, bytes):
             c = c.decode("latin-1")
         if c == 'a':
-            if client.target_lock() is True:
+            try:
+                locked = client.target_lock()
+            except Exception as e:
+                message = describe(e)
+                if message is None:
+                    raise
+                hint = lock_hint(message)
+                if hint is not None:
+                    message = f"{message}\r\n{hint}"
+                client.console_print(f"\r\n*** {message} ***\r\n",
+                                     name=name)
+                locked = False
+            if locked is True:
                 client.console_print("\r\n*** Target was acquired ***\r\n",
                                      name=name)
         elif c == 'b':

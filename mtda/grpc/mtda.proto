@@ -411,6 +411,7 @@ message PowerListResponse {
 message TargetLockRequest {
     uint32 duration = 1;  // in minutes (1..240, 0=default 30)
     string reason   = 2;  // optional lock reason
+    bool force      = 3;  // lock even if other keys are using the target
 }
 
 message TargetOwnerResponse {
@@ -418,6 +419,7 @@ message TargetOwnerResponse {
     string owner     = 2;
     uint32 remaining = 3;  // remaining seconds
     string reason    = 4;  // optional lock reason
+    bool   mine      = 5;  // locked by the key of the caller
 }
 
 message TargetStatusResponse {

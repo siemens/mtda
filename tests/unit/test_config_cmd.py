@@ -116,10 +116,11 @@ def test_over_grpc(running_server, write_config, tmp_path):
     import concurrent.futures
     import grpc
     from mtda.grpc import mtda_pb2_grpc
+    from mtda.grpc.gate import GateInterceptor
     from mtda.grpc.servicer import MtdaServicer
     s = running_server
     grpc_server = grpc.server(concurrent.futures.ThreadPoolExecutor(
-        max_workers=2))
+        max_workers=2), interceptors=[GateInterceptor(s)])
     mtda_pb2_grpc.add_MtdaServiceServicer_to_server(MtdaServicer(s),
                                                     grpc_server)
     port = grpc_server.add_insecure_port('127.0.0.1:0')

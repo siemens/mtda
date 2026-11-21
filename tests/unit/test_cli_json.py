@@ -151,18 +151,26 @@ def test_target_status_unlocked():
         'remaining': None, 'reason': None}
 
 
-@pytest.mark.parametrize('owner,identity,expected', [
-    (('bob@pc', 300, 'flashing'), 'me@host',
+@pytest.mark.parametrize('owner,expected', [
+    (('bob@pc', 300, 'flashing', False),
      {'locked': True, 'owner': 'bob@pc', 'remaining': 300,
       'reason': 'flashing', 'this_session': False}),
-    (('me@host', 60, None), 'me@host',
+    (('me@host', 60, None, True),
      {'locked': True, 'owner': 'me@host', 'remaining': 60, 'reason': None,
       'this_session': True}),
-    (None, 'me@host',
+    # held by the key of this client under the identity of its certificate
+    (('cert:me', 60, None, True),
+     {'locked': True, 'owner': 'cert:me', 'remaining': 60, 'reason': None,
+      'this_session': True}),
+    # same name, other key
+    (('me@host', 60, None, False),
+     {'locked': True, 'owner': 'me@host', 'remaining': 60, 'reason': None,
+      'this_session': False}),
+    (None,
      {'locked': False, 'owner': None, 'remaining': None, 'reason': None,
       'this_session': False})])
-def test_target_locked(owner, identity, expected):
-    client = FakeClient(target_owner=owner, session_identity=identity)
+def test_target_locked(owner, expected):
+    client = FakeClient(target_owner=owner, session_identity='me@host')
     assert run_json(['target', 'locked'], client) == expected
 
 

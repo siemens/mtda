@@ -47,6 +47,28 @@ class LockDenied(Denied):
         super().__init__(msg)
 
 
+class KeyRequired(Denied):
+    """Refusal raised when an anonymous session (no session key) tries to
+    lock the target."""
+
+    MESSAGE = "a session key is required to lock the target"
+
+    def __init__(self):
+        super().__init__(self.MESSAGE)
+
+
+class TargetInUse(Denied):
+    """Refusal raised when the target is locked while sessions of other
+    keys are using it. users lists (name, why) for each of them, e.g.
+    ("bob@pc2", "active 40s ago") or ("bob@pc2", "storage sd exported")."""
+
+    def __init__(self, users):
+        self.users = list(users)
+        who = ', '.join(f"{name} ({why})" for name, why in self.users)
+        super().__init__(f"target in use by {who}; force the lock to take "
+                         "it over")
+
+
 def check(state, session, rpc):
     """Check whether session is permitted to invoke rpc in state.
 

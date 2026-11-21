@@ -922,6 +922,12 @@ class AgentState:
 
     def lock_state(self, session=None):
         """(locked, owner, is_owner) of the target lock for session."""
+        locked, owner, _, _, is_owner = self.lock_info(session)
+        return locked, owner, is_owner
+
+    def lock_info(self, session=None, now=None):
+        """(locked, owner, remaining seconds, reason, is_owner) of the target
+        lock for session, read from a single snapshot."""
         s = self.snapshot()
         key = None
         if session:
@@ -931,7 +937,11 @@ class AgentState:
             except ValueError:
                 key = session
         is_owner = bool(s.owner and key and s.owner == key)
-        return bool(s.owner), s.owner_name, is_owner
+        remaining = 0
+        if s.owner_deadline is not None:
+            remaining = max(0, int(round(s.owner_deadline - self._now(now))))
+        return bool(s.owner), s.owner_name, remaining, s.owner_reason, \
+            is_owner
 
     def expire_owner(self, now=None):
         """Release the target lock if its deadline has expired."""

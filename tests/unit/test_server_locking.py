@@ -10,9 +10,12 @@
 # ---------------------------------------------------------------------------
 
 import time
+
+import pytest
 from conftest import FakeStorage, attach_storage
 
 import mtda.constants as CONSTS
+from mtda.access import KeyRequired, TargetInUse
 
 OWNER = 'alice#key-alice'
 OTHER = 'bob#key-bob'
@@ -73,8 +76,8 @@ def test_lease_cleanup_on_lock_change(running_server):
     s.storage_open(1024, session=OTHER)
     assert s.state.snapshot().storages['primary'].lease is not None
 
-    # Alice takes the lock -> Bob's lease is aborted
-    s.target_lock(session=OWNER)
+    # Alice takes the lock by force -> Bob's lease is aborted
+    s.target_lock(session=OWNER, force=True)
     for _ in range(20):
         if s.state.snapshot().storages['primary'].lease is None:
             break
@@ -162,6 +165,18 @@ def test_session_secret_key_isolation(running_server):
     _, name, is_owner = s.state.lock_state('alice@host')
     assert name == 'alice@host' and is_owner is False
 
+    # whether the caller holds the lock is decided by its key, not its name
+    assert s.target_owned(session=owner) is True
+    assert s.target_owned(session='cert:alice#11223344') is True
+    assert s.target_owned(session='alice@host#55667788') is False
+    assert s.target_owned(session=other) is False
+    assert s.target_owned() is False
+
+    # the whole lock is read at once
+    name, remaining, _, mine = s.target_lock_info(session=owner)
+    assert name == 'alice@host' and remaining > 0 and mine is True
+    assert s.target_lock_info(session=other)[3] is False
+
     # unlocking without matching secret key fails
     assert s.target_unlock(session='alice@host') is False
     assert s.target_unlock(session=other) is False
@@ -171,6 +186,7 @@ def test_session_secret_key_isolation(running_server):
     assert s.target_unlock(session=owner) is True
     assert s.target_locked() is False
     assert s.target_owner() is None
+    assert s.target_owned(session=owner) is False
 
 
 def test_session_ping_returns_bool(make_server):
@@ -184,3 +200,132 @@ def test_session_ping_returns_bool(make_server):
         assert s.session_ping() is True
     finally:
         s.stop()
+
+
+ANONYMOUS = f'carol#{CONSTS.SESSION.ANONYMOUS}'
+
+
+def _write_lease(s, session):
+    """Give session a write lease of a fake storage."""
+    storage = FakeStorage(s)
+    storage.hotplug = True
+    storage.open = lambda: True
+    storage.close = lambda: True
+    attach_storage(s, storage)
+    assert s.storage_to_host(session=session) is True
+    s.storage_open(1024, session=session)
+    assert s.state.snapshot().storages['primary'].lease is not None
+
+
+def _idle(s, monkeypatch):
+    """Let the session timeout elapse for the sessions seen so far."""
+    import mtda.session
+    later = time.monotonic() + s._session_timeout + 1
+    monkeypatch.setattr(mtda.session.time, 'monotonic', lambda: later)
+
+
+@pytest.mark.parametrize('force', [False, True])
+def test_anonymous_session_may_not_lock(running_server, force):
+    s = running_server
+    with pytest.raises(KeyRequired) as exc:
+        s.target_lock(session=ANONYMOUS, force=force)
+    assert str(exc.value) == KeyRequired.MESSAGE
+    assert s.target_locked() is False
+
+
+def test_lock_refused_while_other_key_active(running_server):
+    s = running_server
+    s.session_ping(OTHER)
+    with pytest.raises(TargetInUse) as exc:
+        s.target_lock(session=OWNER)
+    assert exc.value.users == [('bob', 'active 0s ago')]
+    assert 'target in use by bob (active 0s ago)' in str(exc.value)
+    assert s.target_locked() is False
+
+
+def test_lock_refused_while_anonymous_session_active(running_server):
+    s = running_server
+    s.session_ping(ANONYMOUS)
+    with pytest.raises(TargetInUse) as exc:
+        s.target_lock(session=OWNER)
+    assert exc.value.users == [('carol', 'active 0s ago')]
+
+
+def test_lock_deduplicates_active_sessions_by_name(running_server):
+    s = running_server
+    s.session_ping('bob@pc#key1')
+    s.session_ping('bob@pc#key2')
+    with pytest.raises(TargetInUse) as exc:
+        s.target_lock(session=OWNER)
+    assert exc.value.users == [('bob@pc', 'active 0s ago')]
+
+
+def test_lock_not_refused_by_own_key(running_server):
+    s = running_server
+    s.session_ping('alice@pc2#key-alice')
+    assert s.target_lock(session=OWNER) is True
+
+
+def test_lock_refused_while_other_key_holds_lease(running_server,
+                                                  monkeypatch):
+    """A lease counts even once its session is idle (until it is
+    ended)."""
+    s = running_server
+    _write_lease(s, OTHER)
+    _idle(s, monkeypatch)
+    with pytest.raises(TargetInUse) as exc:
+        s.target_lock(session=OWNER)
+    assert exc.value.users == [('bob', 'storage primary written')]
+    assert s.target_locked() is False
+
+
+def test_lock_lists_activity_and_lease(running_server):
+    s = running_server
+    _write_lease(s, OTHER)
+    with pytest.raises(TargetInUse) as exc:
+        s.target_lock(session=OWNER)
+    assert exc.value.users == [('bob', 'active 0s ago'),
+                               ('bob', 'storage primary written')]
+
+
+def test_lock_not_refused_by_own_lease(running_server):
+    s = running_server
+    _write_lease(s, OWNER)
+    assert s.target_lock(session=OWNER) is True
+    assert s.state.snapshot().storages['primary'].lease is not None
+
+
+def test_forced_lock_ends_leases_of_other_keys(running_server):
+    s = running_server
+    _write_lease(s, OTHER)
+    assert s.target_lock(session=OWNER, force=True) is True
+    for _ in range(20):
+        if s.state.snapshot().storages['primary'].lease is None:
+            break
+        time.sleep(0.05)
+    assert s.state.snapshot().storages['primary'].lease is None
+    assert s.state.owner_of() == 'alice'
+
+
+@pytest.mark.parametrize('force', [False, True])
+def test_lock_of_other_key_never_taken_over(running_server, force):
+    s = running_server
+    assert s.target_lock(session=OTHER) is True
+    assert s.target_lock(session=OWNER, force=force) is False
+    assert s.state.owner_of() == 'bob'
+
+
+def test_owner_renews_lock_while_others_active(running_server):
+    s = running_server
+    assert s.target_lock(duration=5, session=OWNER) is True
+    s.session_ping(OTHER)
+    s.session_ping(ANONYMOUS)
+    assert s.target_lock(duration=10, session=OWNER) is True
+    assert s.target_owner_info()[1] > 5 * 60
+
+
+def test_lock_granted_once_other_key_idle(running_server, monkeypatch):
+    s = running_server
+    s.session_ping(OTHER)
+    _idle(s, monkeypatch)
+    assert s.target_lock(session=OWNER) is True
