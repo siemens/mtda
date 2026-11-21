@@ -16,6 +16,7 @@ import unittest.mock
 from importlib.machinery import SourceFileLoader
 from types import SimpleNamespace
 
+import grpc
 import pytest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
@@ -60,45 +61,57 @@ class FakeClient:
     def storage_rollback(self, session=None, name=None):
         self.calls.append(('storage_rollback', session, name))
 
-    def storage_list(self):
+    def storage_list(self, session=None, **kwargs):
         return [('primary', 'usbf', True), ('usb', 'usbf', False)]
 
-    def storage_status(self, name=None):
+    def storage_status(self, name=None, session=None, **kwargs):
         if name == 'usb':
             return 'HOST', False, 0
         return 'TARGET', False, 0
 
-    def target_status(self):
+    def target_status(self, session=None, **kwargs):
         return 'ON'
 
-    def agent_version(self):
+    def agent_version(self, session=None, **kwargs):
         return '0.49'
 
-    def console_list(self):
+    def console_list(self, session=None, **kwargs):
         return [('primary', 'usbf', True)]
 
-    def console_dump(self, name=None):
+    def console_dump(self, name=None, session=None, **kwargs):
         return ''
 
-    def console_lines(self, count=10, name=None):
+    def console_lines(self, count=10, name=None, session=None, **kwargs):
         return ''
 
-    def video_format(self):
+    def video_format(self, session=None, **kwargs):
         return 'MJPG'
 
-    def target_lock(self, duration=None, session=None, reason=None):
+    def target_lock(self, duration=None, session=None, reason=None,
+                    force=False):
+        call = ('target_lock', session, duration)
         if reason:
-            self.calls.append(('target_lock', session, duration, reason))
-        else:
-            self.calls.append(('target_lock', session, duration))
+            call += (reason,)
+        if force:
+            call += ('force',)
+        self.calls.append(call)
         return True
 
     def target_unlock(self, session=None):
         self.calls.append(('target_unlock', session))
         return True
 
-    def target_owner(self):
-        return 'alice@laptop'
+    # lock of the target: owner, and whether it is held by the key of the
+    # session asking
+    owner = 'alice@laptop'
+    mine = False
+
+    def target_owner(self, details=False, session=None):
+        if not details:
+            return self.owner
+        if self.owner is None:
+            return None, 0, None, False
+        return self.owner, 60, None, self.mine
 
     def keyboard_press(self, key, ctrl=False, shift=False, alt=False,
                        meta=False, session=None):
@@ -233,7 +246,9 @@ def test_websocket_initializes_storage_list(mtda_www, make_handler):
 
     lock_msg = next((m for m in sent if 'target-lock' in m), None)
     assert lock_msg == {'target-lock': {'locked': True,
-                                        'owner': 'alice@laptop'}}
+                                        'owner': 'alice@laptop',
+                                        'mine': False,
+                                        'remaining': 60}}
 
 
 def test_target_lock_and_unlock_handlers(mtda_www, www_client, call_handler):
@@ -242,9 +257,9 @@ def test_target_lock_and_unlock_handlers(mtda_www, www_client, call_handler):
     })
     assert code == 200
     assert resp == {'locked': True}
-    assert ('target_lock', 'web@127.0.0.1#abc', 30) in www_client.calls
+    assert ('target_lock', 'web@127.0.0.1#abc', None) in www_client.calls
 
-    # Lock with duration=0 (defaults to 30) and reason
+    # Lock with duration=0 (defaults to None, letting agent resolve default) and reason
     www_client.calls.clear()
     code, resp = call_handler(mtda_www.TargetLockHandler, {
         'session': 'web@127.0.0.1#abc',
@@ -253,7 +268,19 @@ def test_target_lock_and_unlock_handlers(mtda_www, www_client, call_handler):
     })
     assert code == 200
     assert resp == {'locked': True}
-    assert ('target_lock', 'web@127.0.0.1#abc', 30, 'kernel test') in \
+    assert ('target_lock', 'web@127.0.0.1#abc', None, 'kernel test') in \
+        www_client.calls
+
+    # Lock with explicit duration and reason
+    www_client.calls.clear()
+    code, resp = call_handler(mtda_www.TargetLockHandler, {
+        'session': 'web@127.0.0.1#abc',
+        'duration': '45',
+        'reason': 'kernel test',
+    })
+    assert code == 200
+    assert resp == {'locked': True}
+    assert ('target_lock', 'web@127.0.0.1#abc', 45, 'kernel test') in \
         www_client.calls
 
     code, resp = call_handler(mtda_www.TargetUnlockHandler, {
@@ -265,7 +292,7 @@ def test_target_lock_and_unlock_handlers(mtda_www, www_client, call_handler):
 
     # Idempotent unlock when already unlocked
     www_client.target_unlock = lambda session=None: False
-    www_client.target_owner = lambda: None
+    www_client.owner = None
     code, resp = call_handler(mtda_www.TargetUnlockHandler, {
         'session': 'web@127.0.0.1#abc',
     })
@@ -274,12 +301,92 @@ def test_target_lock_and_unlock_handlers(mtda_www, www_client, call_handler):
 
     # Unlock refused when locked by another owner
     www_client.target_unlock = lambda session=None: False
-    www_client.target_owner = lambda: 'bob@workstation'
+    www_client.owner = 'bob@workstation'
     code, resp = call_handler(mtda_www.TargetUnlockHandler, {
         'session': 'web@127.0.0.1#abc',
     })
     assert code == 409
     assert resp == {'error': 'Target is locked by bob@workstation'}
+
+
+class _RpcError(grpc.RpcError):
+    """Refusal of the agent as raised by the client."""
+
+    def __init__(self, code, details):
+        super().__init__(details)
+        self._code = code
+        self._details = details
+
+    def code(self):
+        return self._code
+
+    def details(self):
+        return self._details
+
+
+def test_target_lock_handler_force(mtda_www, www_client, call_handler):
+    for value in ('1', 'true'):
+        www_client.calls.clear()
+        code, resp = call_handler(mtda_www.TargetLockHandler, {
+            'session': 'web@127.0.0.1#abc',
+            'force': value,
+        })
+        assert code == 200
+        assert www_client.calls == [('target_lock', 'web@127.0.0.1#abc', None,
+                                     'force')]
+    www_client.calls.clear()
+    call_handler(mtda_www.TargetLockHandler, {
+        'session': 'web@127.0.0.1#abc', 'force': '0'})
+    assert www_client.calls == [('target_lock', 'web@127.0.0.1#abc', None)]
+
+
+def test_target_lock_handler_in_use(mtda_www, www_client, call_handler):
+    """A lock refused because other sessions use the target is reported
+    with in_use set (the UI then offers to lock with force)."""
+    details = 'target in use by bob@pc2 (active 40s ago); force the lock ' \
+              'to take it over'
+
+    def target_lock(**kwargs):
+        raise _RpcError(grpc.StatusCode.FAILED_PRECONDITION, details)
+
+    www_client.target_lock = target_lock
+    code, resp = call_handler(mtda_www.TargetLockHandler, {
+        'session': 'web@127.0.0.1#abc',
+    })
+    assert code == 409
+    assert resp == {'error': details, 'in_use': True}
+
+    # other refusals are left to RemoteCallHandler.get()
+    def target_lock(**kwargs):
+        raise _RpcError(grpc.StatusCode.PERMISSION_DENIED, 'no key')
+
+    www_client.target_lock = target_lock
+    with pytest.raises(grpc.RpcError):
+        call_handler(mtda_www.TargetLockHandler, {
+            'session': 'web@127.0.0.1#anonymous',
+        })
+
+
+@pytest.mark.parametrize('code,status', [
+    ('PERMISSION_DENIED', 403),
+    ('INVALID_ARGUMENT', 400),
+    ('FAILED_PRECONDITION', 409),
+    ('UNAVAILABLE', 504),
+])
+def test_remote_call_handler_status(mtda_www, make_handler, code, status):
+    handler = make_handler(mtda_www.TargetLockHandler, {})
+    result = {}
+
+    async def refused():
+        raise _RpcError(getattr(grpc.StatusCode, code), 'refused')
+
+    handler._handle_remote_request = refused
+    handler.set_status = lambda s: result.setdefault('status', s)
+    handler.result_as_json = lambda r: result.setdefault('json', r)
+    handler.write = lambda r: result.setdefault('write', r)
+    handler.finish = lambda: None
+    asyncio.run(handler.get())
+    assert result['status'] == status
 
 
 def test_keyboard_input_handler_locked_by_foreign_session(mtda_www, www_client,
@@ -294,7 +401,7 @@ def test_keyboard_input_handler_locked_by_foreign_session(mtda_www, www_client,
 
 
 def test_keyboard_input_handler_unlocked(mtda_www, www_client, call_handler):
-    www_client.target_owner = lambda: None
+    www_client.owner = None
     code, resp = call_handler(mtda_www.KeyboardInputHandler, {
         'input': 'a',
         'session': 'web@127.0.0.1#abc',
@@ -307,7 +414,8 @@ def test_keyboard_input_handler_unlocked(mtda_www, www_client, call_handler):
 
 def test_keyboard_input_handler_locked_by_current_session(mtda_www, www_client,
                                                           call_handler):
-    www_client.target_owner = lambda: 'web@127.0.0.1'
+    # held by the key of the session, whatever the name of the owner
+    www_client.mine = True
     code, resp = call_handler(mtda_www.KeyboardInputHandler, {
         'input': 'a',
         'session': 'web@127.0.0.1#abc',
@@ -316,3 +424,32 @@ def test_keyboard_input_handler_locked_by_current_session(mtda_www, www_client,
     assert resp is None
     assert ('keyboard_press', 'a', False, False, False, False,
             'web@127.0.0.1#abc') in www_client.calls
+
+
+def test_lock_info(mtda_www, www_client):
+    """Whether the browser holds the lock is told by the agent (mine)."""
+    sessions = []
+    target_owner = www_client.target_owner
+
+    def record(details=False, session=None):
+        sessions.append(session)
+        return target_owner(details=details, session=session)
+
+    www_client.target_owner = record
+    www_client.mine = True
+    assert mtda_www.lock_info(www_client, 'web@10.0.0.1#k') == {
+        'locked': True, 'owner': 'alice@laptop', 'mine': True,
+        'remaining': 60}
+    assert sessions == ['web@10.0.0.1#k']
+    www_client.owner = None
+    assert mtda_www.lock_info(www_client, 'web@10.0.0.1#k') == {
+        'locked': False, 'owner': None, 'mine': False}
+
+
+def test_foreign_owner(mtda_www, www_client):
+    assert mtda_www.foreign_owner(www_client, 'web@10.0.0.1#k') == \
+        'alice@laptop'
+    www_client.mine = True
+    assert mtda_www.foreign_owner(www_client, 'web@10.0.0.1#k') is None
+    www_client.owner = None
+    assert mtda_www.foreign_owner(www_client, 'web@10.0.0.1#k') is None

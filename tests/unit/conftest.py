@@ -472,12 +472,17 @@ class FakeContext:
 
 
 class RelayContext:
-    """grpc.ServicerContext of a bidirectional tunnel RPC."""
+    """grpc.ServicerContext of a bidirectional tunnel RPC, as handed to the
+    servicer by the gate (with the resolved session)."""
 
     def __init__(self, session='owner'):
         self.session = session
         self.active = True
         self.callbacks = []
+
+    @property
+    def mtda_session(self):
+        return self.session
 
     def invocation_metadata(self):
         return (('mtda-session', self.session),)

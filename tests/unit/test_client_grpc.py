@@ -85,7 +85,7 @@ class FakeStub:
         'TargetOff': mtda_pb2.BoolResponse(value=True),
         'TargetOn': mtda_pb2.BoolResponse(value=True),
         'TargetOwner': mtda_pb2.TargetOwnerResponse(
-            has_owner=True, owner=SESSION, remaining=300),
+            has_owner=True, owner=SESSION, remaining=300, mine=True),
         'TargetStatus': mtda_pb2.TargetStatusResponse(status='ON'),
         'TargetToggle': mtda_pb2.TargetStatusResponse(status='ON'),
         'TargetUnlock': mtda_pb2.BoolResponse(value=True),
@@ -233,6 +233,7 @@ def test_no_session_no_metadata(stub):
 def test_return_values(impl):
     assert impl.target_on() is True
     assert impl.target_owner() == SESSION
+    assert impl.target_owner(details=True) == (SESSION, 300, None, True)
     assert impl.target_status() == 'ON'
     assert impl.storage_status() == ('HOST', True, 12)
     assert impl.console_lines() == 3

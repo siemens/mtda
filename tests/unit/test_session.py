@@ -182,3 +182,45 @@ def test_ping_does_not_check_sessions(manager, recorder, clock):
     manager.check()
     assert recorder.events[:2] == [f'{CONSTS.SESSION.ACTIVE} bob',
                                    f'{CONSTS.SESSION.INACTIVE} alice']
+
+
+def test_active_sessions_lists_sessions_with_idle_time(manager, clock):
+    manager.ping('alice#k1')
+    clock.advance(30)
+    manager.ping('bob#k2')
+    clock.advance(10)
+    assert manager.active_sessions() == [('bob#k2', 10.0),
+                                         ('alice#k1', 40.0)]
+
+
+def test_active_sessions_excludes_own_key(manager):
+    manager.ping('alice@pc1#k1')
+    manager.ping('alice@pc2#k1')
+    manager.ping('bob#k2')
+    assert [s for s, _ in manager.active_sessions(exclude_key='k1')] == \
+        ['bob#k2']
+
+
+def test_active_sessions_excludes_expired_before_check(manager, clock):
+    """Sessions idle for the session timeout are not active, even if
+    check() did not remove them yet."""
+    manager.ping('alice#k1')
+    clock.advance(SESSION_TIMEOUT / 2)
+    manager.ping('bob#k2')
+    clock.advance(SESSION_TIMEOUT / 2)
+    assert [s for s, _ in manager.active_sessions()] == ['bob#k2']
+
+
+def test_active_sessions_lists_anonymous_sessions(manager):
+    manager.ping('carol#anonymous')
+    manager.ping('dave#anonymous')
+    assert sorted(s for s, _ in manager.active_sessions(exclude_key='k1')) \
+        == ['carol#anonymous', 'dave#anonymous']
+
+
+def test_active_sessions_forgets_inactive_sessions(manager, clock):
+    manager.check('alice#k1')
+    clock.advance(SESSION_TIMEOUT + 1)
+    manager.check()
+    assert manager.active_sessions() == []
+    assert manager._last_seen == {}

@@ -51,15 +51,30 @@ def umount_hint(message, context=None):
            f"('mtda-cli storage umount{name}')"
 
 
+def lock_hint(message):
+    """Hint for a refusal of the target lock by the agent (no session key,
+    or the target used by other sessions), None otherwise."""
+    from mtda.access import KeyRequired
+    if message == KeyRequired.MESSAGE:
+        return "set a session key with -k, $MTDA_SESSION_KEY or the " \
+               "session-key setting of [main]"
+    if message.startswith('target in use by ') and \
+            message.endswith('force the lock to take it over'):
+        return "lock with 'mtda-cli target lock --force' to end their " \
+               "calls and leases"
+    return None
+
+
 def error(message, context=None):
     """Print the message of a failed command to stderr, with a hint when the
-    agent refused it because the storage is mounted by this client."""
+    agent refused it because the storage is mounted by this client or the
+    target lock was refused."""
     context = context or _context()
     output = getattr(context, 'output', None)
     lines = [message]
-    hint = umount_hint(message, context)
-    if hint is not None:
-        lines.append(hint)
+    for hint in (umount_hint(message, context), lock_hint(message)):
+        if hint is not None:
+            lines.append(hint)
     for line in lines:
         if output is not None:
             output.message(line)

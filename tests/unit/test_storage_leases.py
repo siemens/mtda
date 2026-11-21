@@ -214,12 +214,12 @@ def test_power_off_keeps_write(hotplug, fake_nbd):
 
 
 def test_foreign_target_lock_aborts_lease(server, fake_nbd):
-    """A session may lock the target while another one holds a lease: the
-    lease of the other session is ended."""
+    """A session may lock the target by force while another one holds a
+    lease: the lease of the other session is ended."""
     s = server
     s.storage_mount(session='owner#key-owner')
     assert s.storage_service.lease is not None
-    assert s.target_lock(session='other#key-other') is True
+    assert s.target_lock(session='other#key-other', force=True) is True
     for _ in range(50):
         if s.storage_service.lease is None:
             break

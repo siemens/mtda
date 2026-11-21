@@ -121,7 +121,57 @@ def test_target_lock(client):
                     client)
     assert result.exit_code == 0
     assert client.calls == [('target_lock', (),
-                             {'duration': 45, 'reason': 'flashing'})]
+                             {'duration': 45, 'reason': 'flashing',
+                              'force': False})]
+
+
+def test_target_lock_force(client):
+    client.results['target_lock'] = True
+    for flag in ('-f', '--force'):
+        client.calls.clear()
+        assert invoke(['target', 'lock', flag], client).exit_code == 0
+        assert client.calls == [('target_lock', (),
+                                 {'duration': None, 'reason': None,
+                                  'force': True})]
+
+
+def test_target_lock_refused(client):
+    """Refusals of the agent (anonymous session, target in use) are
+    reported as errors."""
+    import grpc
+
+    class Refused(grpc.RpcError):
+        def code(self):
+            return grpc.StatusCode.FAILED_PRECONDITION
+
+        def details(self):
+            return 'target in use by bob@pc2 (active 40s ago); force ' \
+                   'the lock to take it over'
+
+    client.results['target_lock'] = Refused()
+    result = invoke(['target', 'lock'], client)
+    assert result.exit_code == 1
+    assert 'target in use by bob@pc2 (active 40s ago)' in result.stderr
+    assert "mtda-cli target lock --force" in result.stderr
+
+
+def test_target_lock_key_required(client):
+    """The refusal of an anonymous session hints at how to set a key."""
+    import grpc
+    from mtda.access import KeyRequired
+
+    class Refused(grpc.RpcError):
+        def code(self):
+            return grpc.StatusCode.PERMISSION_DENIED
+
+        def details(self):
+            return KeyRequired.MESSAGE
+
+    client.results['target_lock'] = Refused()
+    result = invoke(['target', 'lock'], client)
+    assert result.exit_code == 1
+    assert KeyRequired.MESSAGE in result.stderr
+    assert '$MTDA_SESSION_KEY' in result.stderr
 
 
 @pytest.mark.parametrize('argv', [['-d', '0'], ['-d', '241']])
@@ -152,12 +202,19 @@ def test_target_lock_key_is_global(monkeypatch):
 
 
 def test_target_lock_owned(client):
+    # the agent tells whether the lock is held by the key of the client,
+    # whatever the name of the owner (e.g. the identity of its certificate)
     client.results.update(target_lock=False, session_identity='me@host',
-                          target_owner=('me@host', 60, None))
+                          target_owner=('cert:me', 60, None, True))
     result = invoke(['target', 'lock'], client)
     assert result.exit_code == 0
-    assert 'already locked by this session (me@host, 60s remaining)' in \
+    assert 'already locked by this session (cert:me, 60s remaining)' in \
         result.stdout
+    client.results['target_owner'] = ('me@host', 60, 'flashing', False)
+    result = invoke(['target', 'lock'], client)
+    assert result.exit_code == 1
+    assert result.stderr == 'the target is already locked by me@host (60s ' \
+                            'remaining, reason: flashing)\n'
     client.results['target_owner'] = ('bob@pc', 60, 'flashing')
     result = invoke(['target', 'lock'], client)
     assert result.exit_code == 1

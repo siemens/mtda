@@ -41,12 +41,16 @@ General settings
       Name of this agent on the network (defaults to hostname).
 
   * ``session-key``: string [optional]
-      Default session key for target lock authorization (defaults to ``default``).
-      When configuring a client, sets the session key sent in gRPC metadata
-      unless overridden by ``-k`` / ``--key`` or the ``MTDA_SESSION_KEY``
-      environment variable. When configured on the agent host, provides the
-      default session key used by ``mtda-www`` for browser sessions that do not
-      enter a custom key.
+      Default session key for target lock authorization (defaults to
+      ``default``). The key ``default`` (or an empty key) means no key: such
+      sessions are anonymous and may not lock the target (see the target lock
+      in :doc:`usage`). When configuring a client, sets the session key sent
+      in gRPC metadata unless overridden by ``-k`` / ``--key`` or the
+      ``MTDA_SESSION_KEY`` environment variable. When configured on the agent
+      host, provides the default session key used by ``mtda-www`` for browser
+      sessions that do not enter a custom key: setting it to another value
+      than ``default`` makes all these browser sessions share that key, and
+      therefore the target lock (the agent may not tell them apart).
 
 * **[environment]** section [optional]
     Define environment variables stored in the agent's environment dictionary
@@ -276,11 +280,18 @@ General settings
       reached through a reverse proxy.
 
   * ``trust_proxy_identity``: boolean [optional]
-      When enabled (defaults to ``false``), the session identity used for
-      locking/idle tracking is derived from the reverse proxy's
-      verified TLS-client-certificate header instead of the
+      When enabled (defaults to ``false``), the session name - the identity
+      shown for lock owners, active sessions and events - is taken from the
+      reverse proxy's verified TLS-client-certificate header instead of the
       client-supplied ``mtda-session`` metadata, which cannot otherwise be
       trusted to identify the caller (anyone can send an arbitrary value).
+      Ownership of the target lock is still decided by the session key,
+      taken from the ``mtda-session`` metadata (and hashed by the agent).
+      Callers without a certificate identity (e.g. clients reaching the
+      agent directly or a proxy missing its ``passTLSClientCert``
+      middleware) are named after the name they give, prefixed with
+      ``unverified:`` (so that it may not pass for a certificate identity),
+      and a warning is logged once.
       Only enable this once ``bind`` (or a firewall) guarantees the agent
       cannot be reached other than through that proxy.
 
@@ -958,8 +969,9 @@ the lease are refused rather than ending it, for the session holding it too:
 the storage may neither be used by other sessions nor swapped and, unless it
 is hotplugged, the device may not be powered on (unmount the storage first
 with ``storage umount``). Powering the device off does not affect leases.
-When the target lock is acquired by another session, any active leases held
-by other session keys are automatically ended.
+When the target lock is acquired by another session key, which requires
+``--force`` while leases of other keys are held (see the target lock in
+:doc:`usage`), these leases are automatically ended.
 
 A lease ends when its session releases it, when the target is locked by another
 session, when its session goes inactive (see the ``session`` timeout of the
@@ -1209,8 +1221,10 @@ otherwise.
   Timeout in minutes (defaults to ``5``).
   Specifies the duration of client inactivity before a session is marked
   inactive and removed. Periodic interactions (such as sending console input or
-  remote API calls) keep the session alive; once all sessions expire, any held
-  locks are released and the idle power-off countdown begins.
+  remote API calls) keep the session alive; once all sessions expire, the idle
+  power-off countdown begins (not while the target is locked). A session
+  active within this duration also prevents other keys from locking the
+  target without ``--force``.
 
 * ``storage-release``: number [optional]
   Timeout in **seconds** (defaults to ``60``).

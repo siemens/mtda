@@ -27,7 +27,11 @@ class SessionManager:
     sessions are checked by the periodic timer of the agent (check()), so
     the leases of inactive sessions are never ended by an operation that
     may have reserved resources of the agent state (e.g. a power script
-    using the console). New sessions are announced by the next check."""
+    using the console). New sessions are announced by the next check.
+
+    The sessions that were active within the session timeout are given by
+    active_sessions(): the target lock is refused while sessions of other
+    keys are active (see Server.target_lock())."""
 
     def __init__(self, mtda, session_timeout):
         self.mtda = mtda
@@ -37,6 +41,8 @@ class SessionManager:
         self._monitors = [mtda]
         self._timer = None
         self._sessions = {}
+        # time (time.monotonic()) of the last activity of the sessions
+        self._last_seen = {}
         # sessions not announced yet
         self._new = []
 
@@ -64,6 +70,7 @@ class SessionManager:
             for s in inactive:
                 events.append(f"{CONSTS.SESSION.INACTIVE} {s}")
                 self._sessions.pop(s, "")
+                self._last_seen.pop(s, None)
                 # Check if this was the last session so we tell monitors when
                 # the last session is removed (and do not repeat that event
                 # unlike the RUNNING event that we want to periodically send)
@@ -135,8 +142,33 @@ class SessionManager:
                 self._new.append(session)
                 result = True
             self._sessions[session] = now + self._session_timeout
+            self._last_seen[session] = now
 
         self.mtda.debug(4, f"session._ping: {result}")
+        return result
+
+    def active_sessions(self, exclude_key=None):
+        """(session, idle seconds) of the sessions active within the
+        session timeout (whether or not check() already removed the
+        expired ones), least idle first. The sessions of exclude_key are
+        left out."""
+        from mtda.access import split_session
+
+        now = time.monotonic()
+        result = []
+        with self._lock:
+            for s, deadline in self._sessions.items():
+                if deadline <= now:
+                    continue
+                try:
+                    _, key = split_session(s)
+                except ValueError:
+                    key = s
+                if exclude_key is not None and key == exclude_key:
+                    continue
+                idle = max(0.0, now - self._last_seen.get(s, now))
+                result.append((s, idle))
+        result.sort(key=lambda item: item[1])
         return result
 
     def ping(self, session=None):

@@ -25,6 +25,7 @@ import grpc
 import pytest
 from PIL import Image
 
+import mtda.constants as CONSTS
 from mtda.grpc import mtda_pb2
 from mtda.video import vnc
 
@@ -32,6 +33,8 @@ from conftest import RelayContext, Requests
 
 OWNER = 'owner'
 OTHER = 'other'
+# session of OWNER as resolved by the gate (no key: anonymous)
+GATE_OWNER = f'{OWNER}#{CONSTS.SESSION.ANONYMOUS}'
 
 
 def jpeg(size=(64, 48), color=(255, 0, 0)):
@@ -385,7 +388,10 @@ def test_video_tunnel_locked_out_session(running_server):
     requests = Requests(open_msg())
     responses = None
     try:
-        assert s.target_lock(session='other#key-other') is True
+        assert stub.TargetLock(
+            mtda_pb2.TargetLockRequest(),
+            metadata=[('mtda-session', 'other#key-other')],
+            timeout=5).value is True
         with pytest.raises(grpc.RpcError) as exc:
             next(stub.VideoTunnel(
                 iter([open_msg()]),
@@ -586,11 +592,12 @@ def test_relay_without_video(make_server):
 def agent(make_server):
     """A gRPC server whose video is a FakeVideo."""
     from mtda.grpc import mtda_pb2_grpc
+    from mtda.grpc.gate import GateInterceptor
     from mtda.grpc.servicer import MtdaServicer
     s = make_server()
     s.video = FakeVideo(s)
     server = grpc.server(concurrent.futures.ThreadPoolExecutor(
-        max_workers=8))
+        max_workers=8), interceptors=[GateInterceptor(s)])
     mtda_pb2_grpc.add_MtdaServiceServicer_to_server(MtdaServicer(s), server)
     s.port = server.add_insecure_port('127.0.0.1:0')
     server.start()
@@ -627,9 +634,9 @@ def test_local_proxy(agent, client, monkeypatch):
             viewer.set_encodings(vnc.ENCODING_TIGHT, -26)
             viewer.request()
             assert vnc.jpeg_size(viewer.update()[0][5]) == (64, 48)
-        assert agent.video.sessions == [OWNER, OWNER]
+        assert agent.video.sessions == [GATE_OWNER, GATE_OWNER]
         viewers[0].type(ord('x'))
-        assert pressed.get(timeout=5) == ('x', OWNER)
+        assert pressed.get(timeout=5) == ('x', GATE_OWNER)
         viewers[0].sock.close()
         assert wait_for(lambda: len(agent.video_service._tunnels) == 1)
         # the tunnels are closed when the agent stops
@@ -649,10 +656,11 @@ def test_video_tunnel_refused(make_server, write_config):
     """The error of the agent is reported."""
     from mtda.client import Client
     from mtda.grpc import mtda_pb2_grpc
+    from mtda.grpc.gate import GateInterceptor
     from mtda.grpc.servicer import MtdaServicer
     s = make_server()
     server = grpc.server(concurrent.futures.ThreadPoolExecutor(
-        max_workers=4))
+        max_workers=4), interceptors=[GateInterceptor(s)])
     mtda_pb2_grpc.add_MtdaServiceServicer_to_server(MtdaServicer(s), server)
     port = server.add_insecure_port('127.0.0.1:0')
     server.start()

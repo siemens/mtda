@@ -11,10 +11,11 @@
 #
 # Terminates mutual TLS (mTLS) for MTDA's gRPC control channel and forwards
 # the verified client certificate's identity to the agent, which can then
-# use it (instead of the client-supplied "mtda-session" metadata) as the
-# session identity for locking/idle tracking. See docs/hardening.rst for
-# the full walkthrough, including CA/certificate issuance and the matching
-# [security] settings on the agent side (configs/30-security.conf).
+# use it (instead of the name given in the client-supplied "mtda-session"
+# metadata) as the identity shown for lock owners, sessions and events.
+# See docs/hardening.rst for the full walkthrough, including CA/certificate
+# issuance and the matching [security] settings on the agent side
+# (configs/30-security.conf).
 #
 # Two independent mTLS hops are configured below:
 #   1. client <-> Traefik   (tls.options.mtls, verifies the end user)

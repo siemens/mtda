@@ -6,17 +6,17 @@ Hardening Guide
 By default, MTDA is designed for trusted lab/network environments: the
 gRPC control channel is unauthenticated and unencrypted
 (``grpc.insecure_channel``/``add_insecure_port``), and the "session"
-identifier used for locking and idle-tracking is a client-supplied string
-with no verification behind it (see ``mtda/session.py`` and
+identifier (``<name>#<key>``) is a client-supplied string with no
+verification behind it (see ``mtda/session.py`` and
 ``Client._generate_session()`` in ``mtda/client.py``). Anyone able to reach
-an agent's control port can send any ``mtda-session`` value they like,
-including one already in use, and hijack that session's lock.
+an agent's control port can claim any name, and anyone able to observe the
+traffic can reuse another session's key - and with it its target lock.
 
 This guide describes how to put `Traefik`_ in front of MTDA to add real
 client authentication (mutual TLS) end to end - from ``mtda-cli``/other
-clients through Traefik to the agent - and bind MTDA's session identity to
-a verified client certificate, plus general recommendations for reducing
-the attack surface of an MTDA deployment.
+clients through Traefik to the agent - and show the identity of a verified
+client certificate as the name of MTDA sessions, plus general
+recommendations for reducing the attack surface of an MTDA deployment.
 
 Everything in this guide is **optional and off by default**: an
 unhardened deployment keeps working exactly as before. Enable it when
@@ -33,7 +33,10 @@ Without hardening, assume:
 * Anyone with network access to an agent's gRPC port (``5556`` by default)
   can issue any command the agent exposes, with no authentication.
 * Anyone can claim any session name, including one belonging to another
-  user, and take over their console lock or storage/power ownership.
+  user, so the names shown for lock owners and sessions cannot be trusted.
+* Session keys (which decide who holds the target lock) travel in clear
+  text: anyone able to observe the traffic can reuse them and take over
+  another user's lock.
 * Traffic (console output, storage images, credentials embedded in scripts,
   etc.) is sent in clear text over the network.
 
@@ -41,8 +44,8 @@ Hardening addresses these by:
 
 1. Terminating mutual TLS (mTLS) at a reverse proxy (Traefik), so only
    clients presenting a certificate signed by a trusted CA can connect.
-2. Deriving the MTDA session identity from that verified certificate
-   instead of trusting the client-supplied session name.
+2. Showing the identity of that verified certificate as the session name
+   instead of trusting the client-supplied one.
 3. Restricting network exposure of the agent itself (bind address, TLS on
    its own listener, and a firewall) so the proxy cannot be bypassed.
 
@@ -240,8 +243,8 @@ handshake before any application code runs. Exact steps vary by browser
 and OS - consult their documentation for importing PKCS#12 client
 certificates and trusting a custom CA.
 
-Binding session identity to the verified certificate
------------------------------------------------------
+Naming sessions after the verified certificate
+----------------------------------------------
 
 Once mTLS is enforced, enable the agent-side ``[security]`` settings (see
 ``configs/30-security.conf`` and :ref:`config`)::
@@ -251,17 +254,27 @@ Once mTLS is enforced, enable the agent-side ``[security]`` settings (see
     trust_proxy_identity = true
     # identity_header = x-forwarded-tls-client-cert-info
 
-With ``trust_proxy_identity`` enabled, the agent ignores any
-``mtda-session`` metadata sent by the client and instead reads the Subject
-CN forwarded by Traefik's ``passTLSClientCert`` middleware (configured in
-``dynamic-mtls.yml``), using it as the session name (prefixed with
-``cert:``, e.g. ``cert:alice``). Session locking and idle-tracking then
-reflect a cryptographically verified identity: a client cannot claim
-another user's session, since doing so would require that user's private
-key.
-
+With ``trust_proxy_identity`` enabled, the agent ignores the name given in
+the ``mtda-session`` metadata sent by the client and instead uses the
+Subject CN forwarded by Traefik's ``passTLSClientCert`` middleware
+(configured in ``dynamic-mtls.yml``) as the session name (prefixed with
+``cert:``, e.g. ``cert:alice``). Lock owners, active sessions and events
+then show a cryptographically verified identity: a client cannot claim
+another user's name, since doing so would require that user's private key.
+Callers for which Traefik forwarded no identity keep the name they give,
+prefixed with ``unverified:`` (e.g. ``unverified:alice@laptop``), and the
+agent logs a warning once.
 This guarantee only holds while the header truly originates from your
 Traefik instance - see the next two sections.
+
+The session key is still taken from the ``mtda-session`` metadata and
+alone decides who holds the target lock: the certificate identity is about
+*who* a session is, not about *what* it may do (``mtda-cli target locked``
+asks the agent whether the lock is held by its key, so it is recognized as
+its own whatever the name of the owner). Calls without a certificate
+identity (e.g. ``mtda-www``/``mtda-tv`` reaching the agent directly, or a
+Traefik router missing the middleware) keep the name the client gives, and
+the agent logs a warning once.
 
 Securing the Traefik-to-agent hop
 -----------------------------------
@@ -417,7 +430,7 @@ Summary checklist
       ``[security] tls_*`` settings instead of an unauthenticated channel.
 * [ ] ``[security] bind`` restricts each agent's gRPC port to a
       loopback/private address.
-* [ ] ``[security] trust_proxy_identity`` is enabled, binding sessions to
+* [ ] ``[security] trust_proxy_identity`` is enabled, naming sessions after
       verified client certificates instead of client-supplied names.
 * [ ] When Traefik and the agent are on separate nodes,
       ``[security] server_tls``/``server_client_ca`` secure that hop too.

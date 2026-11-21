@@ -142,6 +142,7 @@ def agent(make_server, tmp_path, monkeypatch):
         if shutil.which(tool) is None:
             pytest.skip(f'{tool} not found')
     from mtda.grpc import mtda_pb2_grpc
+    from mtda.grpc.gate import GateInterceptor
     from mtda.grpc.servicer import MtdaServicer
     from conftest import FakeStorage
 
@@ -162,7 +163,7 @@ def agent(make_server, tmp_path, monkeypatch):
     assert s.start() is True
 
     server = grpc.server(concurrent.futures.ThreadPoolExecutor(
-        max_workers=8))
+        max_workers=8), interceptors=[GateInterceptor(s)])
     mtda_pb2_grpc.add_MtdaServiceServicer_to_server(MtdaServicer(s), server)
     port = server.add_insecure_port('127.0.0.1:0')
     server.start()

@@ -359,9 +359,9 @@ SPDX-License-Identifier: MIT
               <div id="lock-flyout-status" style="margin-bottom: 8px; font-size: 12px; color: #666;">Unlocked</div>
               <div>
                 <label style="font-size: 11px; display: block; margin-bottom: 2px;">Session Key:</label>
-                <input type="text" id="lock-key-input" placeholder="Default key" style="width: 100%; box-sizing: border-box; margin-bottom: 6px; font-size: 12px; padding: 4px; border: 1px solid #ccc; border-radius: 3px;" />
+                <input type="text" id="lock-key-input" placeholder="Key required to lock" style="width: 100%; box-sizing: border-box; margin-bottom: 6px; font-size: 12px; padding: 4px; border: 1px solid #ccc; border-radius: 3px;" />
                 <label style="font-size: 11px; display: block; margin-bottom: 2px;">Duration (min, 1-240):</label>
-                <input type="number" id="lock-duration-input" value="30" min="1" max="240" style="width: 100%; box-sizing: border-box; margin-bottom: 6px; font-size: 12px; padding: 4px; border: 1px solid #ccc; border-radius: 3px;" />
+                <input type="number" id="lock-duration-input" placeholder="Default" min="1" max="240" style="width: 100%; box-sizing: border-box; margin-bottom: 6px; font-size: 12px; padding: 4px; border: 1px solid #ccc; border-radius: 3px;" />
                 <label style="font-size: 11px; display: block; margin-bottom: 2px;">Reason (optional):</label>
                 <input type="text" id="lock-reason-input" placeholder="e.g. firmware flash" style="width: 100%; box-sizing: border-box; margin-bottom: 10px; font-size: 12px; padding: 4px; border: 1px solid #ccc; border-radius: 3px;" />
                 <div style="display: flex; gap: 6px;">
@@ -1343,7 +1343,12 @@ SPDX-License-Identifier: MIT
         if (connectedOnce) {
           status.innerHTML = '<span style="color: #FEBC2E;"><b>Reconnecting...</b></span>';
         }
-        socket = new WebSocket(wsUrl);
+        let url = wsUrl;
+        const savedKey = localStorage.getItem('session_key');
+        if (savedKey) {
+          url += '?key=' + encodeURIComponent(savedKey);
+        }
+        socket = new WebSocket(url);
         socket.addEventListener("open", socket_open);
         socket.addEventListener("close", socket_close);
         socket.addEventListener("message", socket_message);
@@ -1440,13 +1445,13 @@ SPDX-License-Identifier: MIT
       let defaultSessionKey = 'default';
       let targetLockedReason = null;
 
-      function update_lock_ui(locked, owner, reason) {
+      function update_lock_ui(locked, owner, reason, mine) {
         targetLocked = !!locked;
         targetLockedOwner = owner || null;
         targetLockedReason = reason || null;
-        const sid = localStorage.getItem('session') || '';
-        const ourIdentity = sid.split('#')[0];
-        targetLockedByUs = targetLocked && (ourIdentity === targetLockedOwner);
+        // held by the key of this browser (told by the agent: the owner is
+        // not necessarily named after this browser)
+        targetLockedByUs = targetLocked && !!mine;
         vnc_view_only(targetLocked && !targetLockedByUs);
         if (!isInputBlocked()) {
           hideInputLockedNotice();
@@ -1491,18 +1496,12 @@ SPDX-License-Identifier: MIT
       }
 
       function session_event(data) {
-        const parts = (data.event || "").split(" ");
-        if (parts[0] === "LOCKED") {
-          const owner = parts[1] || "";
-          const reason = parts.slice(2).join(" ") || null;
-          update_lock_ui(true, owner, reason);
-        } else if (parts[0] === "UNLOCKED") {
-          update_lock_ui(false, null, null);
-        }
+        // SESSION LOCKED / UNLOCKED events are sent as target-lock
+        // messages by the web server (see target_lock_event())
       }
 
       function target_lock_event(data) {
-        update_lock_ui(data.locked, data.owner, data.reason);
+        update_lock_ui(data.locked, data.owner, data.reason, data.mine);
       }
 
       function session_set_id(data) {
@@ -1511,7 +1510,8 @@ SPDX-License-Identifier: MIT
         }
         const keyInput = document.getElementById("lock-key-input");
         if (keyInput) {
-          keyInput.placeholder = defaultSessionKey;
+          keyInput.placeholder = (defaultSessionKey && defaultSessionKey !== 'default')
+            ? defaultSessionKey : "Key required to lock";
           const savedKey = localStorage.getItem('session_key') || '';
           keyInput.value = savedKey;
         }
@@ -1522,7 +1522,13 @@ SPDX-License-Identifier: MIT
           sid = base + '#' + savedKey;
         }
         localStorage.setItem('session', sid);
-        update_lock_ui(targetLocked, targetLockedOwner);
+        const currentServerKey = (data.id || '').split('#')[1] || '';
+        if (savedKey && currentServerKey !== savedKey && socket && socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({"session-key": savedKey}));
+        }
+        // the web server sends the lock again once the key changed
+        update_lock_ui(targetLocked, targetLockedOwner, targetLockedReason,
+                       targetLockedByUs);
       }
 
       function session_get_id(data) {
@@ -1554,19 +1560,23 @@ SPDX-License-Identifier: MIT
         }
       });
 
+      function update_session_key(newKey) {
+        localStorage.setItem('session_key', newKey);
+        const sid = localStorage.getItem('session') || '';
+        const base = sid.split('#')[0] || ('web@' + window.location.hostname);
+        const finalKey = newKey || defaultSessionKey;
+        const newSid = base + '#' + finalKey;
+        localStorage.setItem('session', newSid);
+        if (socket && socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({"session-key": finalKey}));
+        }
+        return newSid;
+      }
+
       const lockKeyInput = document.getElementById("lock-key-input");
       if (lockKeyInput) {
         lockKeyInput.addEventListener("change", function() {
-          const newKey = lockKeyInput.value.trim();
-          localStorage.setItem('session_key', newKey);
-          const sid = localStorage.getItem('session') || '';
-          const base = sid.split('#')[0] || ('web@' + window.location.hostname);
-          const finalKey = newKey || defaultSessionKey;
-          const newSid = base + '#' + finalKey;
-          localStorage.setItem('session', newSid);
-          if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({"session-key": finalKey}));
-          }
+          update_session_key(lockKeyInput.value.trim());
         });
       }
 
@@ -1574,23 +1584,50 @@ SPDX-License-Identifier: MIT
       if (lockBtn) {
         lockBtn.addEventListener("click", async function(e) {
           e.preventDefault();
+          if (lockKeyInput) {
+            const currentInputKey = lockKeyInput.value.trim();
+            if (currentInputKey !== (localStorage.getItem('session_key') || '')) {
+              update_session_key(currentInputKey);
+            }
+          }
+          const savedKey = localStorage.getItem('session_key') || '';
+          const activeKey = savedKey || defaultSessionKey;
+          if (!activeKey || activeKey === 'default') {
+            alert("A session key is required to lock the target");
+            if (lockKeyInput) {
+              lockKeyInput.focus();
+            }
+            return;
+          }
           const sid = localStorage.getItem('session');
           const durInput = document.getElementById("lock-duration-input");
-          const duration = (durInput && durInput.value) ? parseInt(durInput.value, 10) : 30;
+          const durationVal = durInput ? durInput.value.trim() : "";
           const reasonInput = document.getElementById("lock-reason-input");
           const reason = (reasonInput && reasonInput.value) ? reasonInput.value.trim() : "";
-          let url = './target-lock?session=' + encodeURIComponent(sid) + '&duration=' + encodeURIComponent(duration);
+          let url = './target-lock?session=' + encodeURIComponent(sid);
+          if (durationVal) {
+            url += '&duration=' + encodeURIComponent(durationVal);
+          }
           if (reason) {
             url += '&reason=' + encodeURIComponent(reason);
           }
           try {
-            const resp = await fetch(url);
-            const data = await resp.json().catch(() => ({}));
+            let resp = await fetch(url);
+            let data = await resp.json().catch(() => ({}));
+            let res = (data && data.result) ? data.result : data;
+            if (resp.status === 409 && res.in_use &&
+                confirm(res.error + "\n\nLock anyway?")) {
+              resp = await fetch(url + '&force=1');
+              data = await resp.json().catch(() => ({}));
+              res = (data && data.result) ? data.result : data;
+            } else if (resp.status === 409 && res.in_use) {
+              return;
+            }
             if (!resp.ok) {
-              alert(data.error || "Lock failed");
+              alert(res.error || "Lock failed");
             } else {
               const ourIdentity = (sid || '').split('#')[0];
-              update_lock_ui(true, ourIdentity, reason || null);
+              update_lock_ui(true, ourIdentity, reason || null, true);
             }
           } catch (err) {
             alert("target-lock request failed: " + err);
@@ -1602,12 +1639,19 @@ SPDX-License-Identifier: MIT
       if (unlockBtn) {
         unlockBtn.addEventListener("click", async function(e) {
           e.preventDefault();
+          if (lockKeyInput) {
+            const currentInputKey = lockKeyInput.value.trim();
+            if (currentInputKey !== (localStorage.getItem('session_key') || '')) {
+              update_session_key(currentInputKey);
+            }
+          }
           const sid = localStorage.getItem('session');
           try {
             const resp = await fetch('./target-unlock?session=' + encodeURIComponent(sid));
             const data = await resp.json().catch(() => ({}));
+            const res = (data && data.result) ? data.result : data;
             if (!resp.ok) {
-              alert(data.error || "Unlock failed");
+              alert(res.error || "Unlock failed");
             } else {
               update_lock_ui(false, null, null);
             }
