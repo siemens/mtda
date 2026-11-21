@@ -89,11 +89,38 @@ def test_explicit_host_overrides_config(make_client):
     assert c.remote() == HOST
 
 
-def test_env_overrides_argument(make_client, monkeypatch):
+def test_argument_overrides_env(make_client, monkeypatch):
     monkeypatch.setenv('MTDA_REMOTE', '192.0.2.9:6001')
     c = make_client(HOST)
+    assert c.remote() == HOST
+    assert c.ctrlport() == 5556
+
+
+def test_env_without_argument(make_client, monkeypatch):
+    monkeypatch.setenv('MTDA_REMOTE', '192.0.2.9:6001')
+    c = make_client(None, '[remote]\nhost = 192.0.2.7\n')
     assert c.remote() == '192.0.2.9'
     assert c.ctrlport() == 6001
+
+
+def test_video_url_host(make_client, monkeypatch):
+    monkeypatch.setenv('MTDA_REMOTE', '192.0.2.9')
+    c = make_client(HOST)
+    calls = []
+    monkeypatch.setattr(c._impl, 'video_url',
+                        lambda host, opts: calls.append(host))
+    c.video_url()
+    c.video_url('other')
+    assert calls == [HOST, 'other']
+
+
+def test_video_url_host_tunnelled(make_client, tunnels, monkeypatch):
+    c = make_client(None, ssh='lab1')
+    calls = []
+    monkeypatch.setattr(c._impl, 'video_url',
+                        lambda host, opts: calls.append(host))
+    c.video_url()
+    assert calls == ['']
 
 
 def test_mtda_config_env(monkeypatch, write_config):
@@ -254,6 +281,15 @@ def test_cli_respects_config_remote(monkeypatch, write_config):
         assert remotes == ['192.0.2.42']
 
         # Explicit -r on CLI overrides config file
+        result = invoke(['-c', cfg, '-r', '192.0.2.99', 'target', 'on'])
+        assert result.exit_code == 0
+        assert remotes[-1] == '192.0.2.99'
+
+        # ... and $MTDA_REMOTE, which overrides the config file
+        monkeypatch.setenv('MTDA_REMOTE', '192.0.2.77')
+        result = invoke(['-c', cfg, 'target', 'on'])
+        assert result.exit_code == 0
+        assert remotes[-1] == '192.0.2.77'
         result = invoke(['-c', cfg, '-r', '192.0.2.99', 'target', 'on'])
         assert result.exit_code == 0
         assert remotes[-1] == '192.0.2.99'
