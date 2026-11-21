@@ -647,18 +647,19 @@ class ClientConfig:
         print_debug(self.debug_level, level, msg)
 
     def load(self, remote=None, config_files=None, ssh=None):
-        """Load settings; an explicit remote (or $MTDA_REMOTE, which takes
-        precedence) may carry a port and/or the mtdas:// scheme, both
-        overriding the configuration files. ssh selects the SSH tunnel: a
-        host ([user@]hostname or an alias of ~/.ssh/config), True (or '')
-        for the [remote] ssh-host setting or None for $MTDA_SSH (no tunnel
-        if unset)."""
+        """Load settings; an explicit remote (or else $MTDA_REMOTE) may
+        carry a port and/or the mtdas:// scheme, both overriding the
+        configuration files. ssh selects the SSH tunnel: a host
+        ([user@]hostname or an alias of ~/.ssh/config), True (or '') for
+        the [remote] ssh-host setting or None for $MTDA_SSH (no tunnel if
+        unset)."""
         loaded = load_config_files(config_files, self.config_files)
         self.loaded = loaded
         self.debug(2, f"ClientConfig.load(): config_files={loaded.files}, "
                       f"read={loaded.read}")
 
-        remote = os.getenv('MTDA_REMOTE', remote)
+        if remote is None:
+            remote = os.getenv('MTDA_REMOTE')
         host, port, tls = mtda.tls.parse_remote(remote)
 
         parser = loaded.parser
@@ -1192,8 +1193,11 @@ class Client:
         return __version__
 
     def video_url(self, host="", opts=None):
-        if host == "":
-            host = os.getenv("MTDA_REMOTE", "")
+        """URL of the video of the target, on host (the agent this client
+        connects to by default; when tunnelling, the agent picks the host
+        name since the client may not reach its address)."""
+        if host == "" and not self._config.ssh_host:
+            host = self._config.remote
         return self._impl.video_url(host, opts)
 
     def video_snapshot(self):
