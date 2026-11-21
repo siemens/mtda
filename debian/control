@@ -78,6 +78,7 @@ Depends: mtda-common,
          ${misc:Depends}
 Replaces: mtda-service (<< 0.49-0)
 Breaks: mtda-service (<< 0.49-0)
+Recommends: openssh-client
 Suggests: nbd-client,
           tigervnc-viewer
 Description: CLI for Multi-Tenant Device Access

@@ -260,3 +260,198 @@ def test_cli_respects_config_remote(monkeypatch, write_config):
     finally:
         for c in created_clients:
             c.stop()
+
+
+class FakeTunnel:
+    """SshTunnel recording its arguments, "forwarding" port 40000."""
+    instances = []
+
+    def __init__(self, host, dest_host, dest_port, **kwargs):
+        self.args = (host, dest_host, dest_port)
+        self.closed = 0
+        FakeTunnel.instances.append(self)
+
+    def open(self):
+        return 40000
+
+    def close(self):
+        self.closed += 1
+
+
+@pytest.fixture
+def tunnels(monkeypatch):
+    import mtda.ssh
+    FakeTunnel.instances = []
+    monkeypatch.setattr(mtda.ssh, 'SshTunnel', FakeTunnel)
+    return FakeTunnel.instances
+
+
+def test_ssh_tunnel(make_client, tunnels):
+    c = make_client(None, ssh='lab1')
+    assert c.config.endpoint == ('127.0.0.1', 40000)
+    assert c.remote() == 'localhost'
+    assert c.ctrlport() == 5556
+    assert c.ssh_host() == 'lab1'
+    assert tunnels[-1].args == ('lab1', 'localhost', 5556)
+
+
+def test_no_ssh_tunnel(make_client, tunnels):
+    c = make_client()
+    assert c.ssh_host() is None
+    assert c.config.endpoint == (HOST, 5556)
+    assert c.agent_name() == HOST
+    assert tunnels == []
+
+
+def test_ssh_host_from_config(make_client, tunnels):
+    c = make_client(None, '[remote]\nssh-host = lab2\n', ssh=True)
+    assert c.ssh_host() == 'lab2'
+    assert tunnels[-1].args == ('lab2', 'localhost', 5556)
+
+
+def test_ssh_host_from_config_empty_value(make_client, tunnels):
+    c = make_client(None, '[remote]\nssh-host = lab2\n', ssh='')
+    assert c.ssh_host() == 'lab2'
+
+
+def test_ssh_without_host(make_client, tunnels):
+    with pytest.raises(ValueError, match='no ssh host given'):
+        make_client(None, ssh=True)
+    assert tunnels == []
+
+
+def test_ssh_config_alone_does_not_tunnel(make_client, tunnels):
+    c = make_client(None, '[remote]\nssh-host = lab2\n')
+    assert c.ssh_host() is None
+    assert tunnels == []
+
+
+def test_ssh_host_from_env(make_client, tunnels, monkeypatch):
+    monkeypatch.setenv('MTDA_SSH', 'lab3')
+    c = make_client(None)
+    assert c.ssh_host() == 'lab3'
+    assert tunnels[-1].args == ('lab3', 'localhost', 5556)
+
+
+def test_ssh_argument_overrides_env(make_client, tunnels, monkeypatch):
+    monkeypatch.setenv('MTDA_SSH', 'lab3')
+    c = make_client(None, ssh='lab1')
+    assert c.ssh_host() == 'lab1'
+
+
+def test_ssh_does_not_resolve_locally(make_client, tunnels, monkeypatch):
+    from mtda.client import ClientConfig
+
+    def fail(self, host):
+        raise AssertionError(f'{host} resolved locally')
+
+    monkeypatch.setattr(ClientConfig, '_resolve', fail)
+    c = make_client('agent.lab.invalid', ssh='lab1')
+    assert c.remote() == 'agent.lab.invalid'
+    assert tunnels[-1].args == ('lab1', 'agent.lab.invalid', 5556)
+
+
+def test_ssh_remote_with_port(make_client, tunnels):
+    c = make_client('10.0.0.5:7000', ssh='lab1')
+    assert tunnels[-1].args == ('lab1', '10.0.0.5', 7000)
+    assert c.config.endpoint == ('127.0.0.1', 40000)
+
+
+@pytest.mark.parametrize('remote,name', [
+    (None, 'lab1'),
+    ('127.0.0.1', 'lab1'),
+    ('[::1]', 'lab1'),
+    ('10.0.0.5', 'lab1:10.0.0.5'),
+])
+def test_agent_name_with_ssh(make_client, tunnels, remote, name):
+    assert make_client(remote, ssh='lab1').agent_name() == name
+
+
+def test_ssh_tls_target_name(make_client, tunnels, tmp_path):
+    import mtda.tls
+    ca = tmp_path / 'ca.pem'
+    ca.write_bytes(b'')
+    c = make_client('mtdas://agent.example:8443',
+                    f'[security]\ntls_ca = {ca}\n', ssh='lab1')
+    assert c.config.tls_target_name == 'agent.example'
+    options = dict(mtda.tls.channel_options(c.config))
+    assert options['grpc.ssl_target_name_override'] == 'agent.example'
+
+
+def test_ssh_tls_server_name_wins(make_client, tunnels, tmp_path):
+    import mtda.tls
+    ca = tmp_path / 'ca.pem'
+    ca.write_bytes(b'')
+    c = make_client('mtdas://agent.example',
+                    f'[security]\ntls_ca = {ca}\n'
+                    'tls_server_name = proxy.example\n', ssh='lab1')
+    options = dict(mtda.tls.channel_options(c.config))
+    assert options['grpc.ssl_target_name_override'] == 'proxy.example'
+
+
+def test_ssh_without_tls_has_no_target_name(make_client, tunnels):
+    import mtda.tls
+    c = make_client(None, ssh='lab1')
+    assert c.config.tls_target_name is None
+    assert 'grpc.ssl_target_name_override' not in \
+        dict(mtda.tls.channel_options(c.config))
+
+
+def test_ssh_console_remote_uses_tunnel(make_client, tunnels, monkeypatch):
+    import mtda.console.remote as remote
+    consoles = []
+
+    class FakeOutput:
+        def __init__(self, host, port, screen, **kwargs):
+            consoles.append((host, port))
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(remote, 'RemoteConsole', FakeOutput)
+    c = make_client(None, ssh='lab1')
+    c.console_remote(c.remote(), 'screen')
+    c.console_remote('192.0.2.3', 'screen')
+    assert consoles == [('127.0.0.1', 40000), ('192.0.2.3', 5556)]
+
+
+def test_ssh_console_remote_other_agent_tls_name(make_client, tunnels,
+                                                 monkeypatch, tmp_path):
+    """The console of another agent than the tunnelled one is not checked
+    against the name of the tunnelled agent."""
+    import mtda.console.remote as remote
+    agents = []
+
+    class FakeOutput:
+        def __init__(self, host, port, screen, agent=None, **kwargs):
+            agents.append(agent)
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(remote, 'RemoteConsole', FakeOutput)
+    ca = tmp_path / 'ca.pem'
+    ca.write_bytes(b'')
+    c = make_client('mtdas://agent.example', f'[security]\ntls_ca = {ca}\n',
+                    ssh='lab1')
+    c.console_remote(c.remote(), 'screen')
+    c.console_remote('192.0.2.3', 'screen')
+    assert agents[0] is c.config
+    assert agents[1].tls_target_name is None
+    assert agents[1].tls_enabled is True
+    assert c.config.tls_target_name == 'agent.example'
+
+
+def test_stop_closes_tunnel(write_config, tunnels):
+    c = Client(None, session='unit', config_files=write_config(''),
+               ssh='lab1')
+    c.stop()
+    assert tunnels[-1].closed == 1
+    c.stop()
+    assert tunnels[-1].closed == 1

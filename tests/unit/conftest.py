@@ -37,6 +37,7 @@ def isolated_env(tmp_path, monkeypatch):
     monkeypatch.delenv('MTDA_CONFIG', raising=False)
     monkeypatch.delenv('MTDA_REMOTE', raising=False)
     monkeypatch.delenv('MTDA_SESSION', raising=False)
+    monkeypatch.delenv('MTDA_SSH', raising=False)
     monkeypatch.setenv('HOME', str(tmp_path / 'home'))
     monkeypatch.chdir(tmp_path)
     yield tmp_path

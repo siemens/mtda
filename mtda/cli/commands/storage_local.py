@@ -38,7 +38,7 @@ def mount_targets(part, mountpoint):
 
 def print_mount(ctx, storage, device, mountpoints):
     out = ctx.output
-    out.text(f"storage '{storage}' of {ctx.agent} attached to {device}")
+    out.text(f"storage '{storage}' of {ctx.agent_id} attached to {device}")
     for path in mountpoints:
         out.text(f"mounted on {path}")
     if not mountpoints:
@@ -47,7 +47,7 @@ def print_mount(ctx, storage, device, mountpoints):
 
 def print_connect(ctx, storage, device, partitions=None):
     out = ctx.output
-    out.text(f"storage '{storage}' of {ctx.agent} connected to {device}")
+    out.text(f"storage '{storage}' of {ctx.agent_id} connected to {device}")
     for p in partitions or []:
         fstype = p.get('fstype') or '-'
         label = p.get('label') or ''
@@ -60,7 +60,7 @@ def serve_in_background(ctx, storage, task, params, timeout=180):
     reports the result of the mount on a pipe and then keeps serving it."""
     from mtda.tunnel import LocalMount
     result = background.run_detached(
-        ctx, LocalMount.log_file(ctx.agent, storage), 'the mount failed',
+        ctx, LocalMount.log_file(ctx.agent_id, storage), 'the mount failed',
         timeout, task, params)
     if 'error' in result:
         raise CliError(result['error'])
@@ -113,13 +113,13 @@ def serve(ctx, storage, mount, ready_fd, mount_fs=True):
 def run_mount(ctx, storage, part=None, mountpoint=None, ro=False,
               ready_fd=None):
     from mtda.tunnel import LocalMount
-    mount = LocalMount(ctx.client, ctx.agent, storage, part, mountpoint, ro)
+    mount = LocalMount(ctx.client, ctx.agent_id, storage, part, mountpoint, ro)
     return serve(ctx, storage, mount, ready_fd, mount_fs=True)
 
 
 def run_connect(ctx, storage, ro=False, user=None, ready_fd=None):
     from mtda.tunnel import LocalMount
-    mount = LocalMount(ctx.client, ctx.agent, storage, readonly=ro,
+    mount = LocalMount(ctx.client, ctx.agent_id, storage, readonly=ro,
                        mount=False, owner=user)
     return serve(ctx, storage, mount, ready_fd, mount_fs=False)
 
@@ -199,8 +199,8 @@ def release(ctx, name, force, verb):
     client = ctx.client
     storage = client.storage_name(name)
     released = False
-    if LocalMount.load(ctx.agent, storage) is not None:
-        released = LocalMount.unmount(ctx.agent, storage, force=force)
+    if LocalMount.load(ctx.agent_id, storage) is not None:
+        released = LocalMount.unmount(ctx.agent_id, storage, force=force)
     if released is False or force:
         try:
             released = client.storage_release(force=force,

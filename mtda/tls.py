@@ -44,9 +44,12 @@ KEEPALIVE_OPTIONS = (
 
 def channel_options(agent=None):
     """Options of the channels opened by the clients: keepalive and, when
-    configured, the name used to verify the certificate of the server."""
+    configured, the name used to verify the certificate of the server
+    (tls_server_name, else tls_target_name: the agent's host when it is
+    reached through a tunnel)."""
     options = KEEPALIVE_OPTIONS
-    server_name = getattr(agent, 'tls_server_name', None)
+    server_name = (getattr(agent, 'tls_server_name', None) or
+                   getattr(agent, 'tls_target_name', None))
     if getattr(agent, 'tls_enabled', False) and server_name:
         options += (('grpc.ssl_target_name_override', server_name),)
     return options
