@@ -100,8 +100,8 @@ class TargetHooks:
 class MachinePower:
     """Power of the target: runs its lifecycle (the hooks of the
     registered listeners, see TargetHooks, the backend of virtual
-    machines and the power scripts), powers idle targets off and tracks
-    their uptime.
+    machines and the power scripts), powers idle targets off (not while
+    the target is locked) and tracks their uptime.
 
     The backend of virtual machines (qemu, docker) switches the target.
     The listeners may power it as well (e.g. the power outlets of physical
@@ -619,7 +619,8 @@ class MachinePower:
 
     def sessions_changed(self, event):
         """Arm the auto power-off timer when the last session is gone and
-        disarm it when sessions are active again."""
+        disarm it when sessions are active again. The timer is postponed
+        while the target is locked (see check_idle())."""
         if event == CONSTS.SESSION.NONE:
             if self.timeout > 0:
                 self._expiry = time.monotonic() + self.timeout
@@ -631,8 +632,18 @@ class MachinePower:
     def check_idle(self):
         """Power the target off when the auto power-off timer expired
         (retried later if a power operation is in progress or it failed).
-        Outlets not following the target are left as they are."""
-        if self._expiry is not None and time.monotonic() > self._expiry:
+        Outlets not following the target are left as they are.
+
+        While the target is locked an armed timer is pushed to the full
+        timeout from now: the target is powered off once the timeout
+        elapsed after the lock ended (unless sessions became active)."""
+        if self._expiry is None:
+            return
+        if self.server.state.snapshot().owner is not None:
+            # locked: postpone, the countdown restarts once the lock ends
+            self._expiry = time.monotonic() + self.timeout
+            return
+        if time.monotonic() > self._expiry:
             expiry = self._expiry
             try:
                 result = self._system_off('powering off (idle)', timeout=0)

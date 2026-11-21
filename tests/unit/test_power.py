@@ -10,6 +10,7 @@
 # ---------------------------------------------------------------------------
 
 import re
+import time
 
 import pytest
 from conftest import FakeContext, fake_backend
@@ -890,13 +891,81 @@ def test_idle_power_off_retried_when_busy(outlets):
     assert s.machine.power._expiry is None
 
 
-def test_idle_power_off_ignores_lock(outlets):
+def test_idle_power_off_postponed_while_locked(outlets):
     s = outlets
+    power = s.machine.power
     s.target_on()
-    s.target_lock(session=OWNER)
-    s.machine.power._expiry = 0
-    s.machine.power.check_idle()
+    assert s.target_lock(session=OWNER) is True
+    power._expiry = 0
+    before = time.monotonic()
+    power.check_idle()
+    assert s.machine.backend.state == CONSTS.POWER.ON
+    # restarted with the full timeout
+    assert power._expiry >= before + power.timeout
+
+
+def test_idle_power_off_after_unlock(outlets):
+    s = outlets
+    power = s.machine.power
+    s.target_on()
+    assert s.target_lock(session=OWNER) is True
+    power._expiry = 0
+    power.check_idle()
+    assert s.machine.backend.state == CONSTS.POWER.ON
+    assert s.target_unlock(session=OWNER) is True
+    # the countdown is still armed after the lock ended
+    assert power._expiry is not None
+    power.check_idle()
+    assert s.machine.backend.state == CONSTS.POWER.ON
+    # the timeout elapsed after the unlock
+    power._expiry = 0
+    power.check_idle()
     assert s.machine.backend.state == CONSTS.POWER.OFF
+    assert power._expiry is None
+
+
+def test_idle_power_off_after_lock_expiry(outlets):
+    s = outlets
+    power = s.machine.power
+    s.target_on()
+    # deadline already in the past, not released yet
+    assert s.state.lock(OWNER, duration=1, now=time.time() - 120) is True
+    power._expiry = 0
+    power.check_idle()
+    assert s.machine.backend.state == CONSTS.POWER.ON
+    assert power._expiry > 0
+    s.state.expire_owner()
+    assert s.state.snapshot().owner is None
+    power._expiry = 0
+    power.check_idle()
+    assert s.machine.backend.state == CONSTS.POWER.OFF
+
+
+def test_idle_power_off_unlocked_unchanged(outlets):
+    s = outlets
+    power = s.machine.power
+    s.target_on()
+    power.sessions_changed(CONSTS.SESSION.NONE)
+    assert power._expiry is not None
+    power.check_idle()
+    assert s.machine.backend.state == CONSTS.POWER.ON
+    power._expiry = 0
+    power.check_idle()
+    assert s.machine.backend.state == CONSTS.POWER.OFF
+    assert power._expiry is None
+
+
+def test_idle_power_off_disabled_while_locked(outlets):
+    s = outlets
+    power = s.machine.power
+    s.target_on()
+    power.set_timeout(0)
+    assert s.target_lock(session=OWNER) is True
+    power.sessions_changed(CONSTS.SESSION.NONE)
+    assert power._expiry is None
+    power.check_idle()
+    assert power._expiry is None
+    assert s.machine.backend.state == CONSTS.POWER.ON
 
 
 def test_power_state_recorded(outlets):
