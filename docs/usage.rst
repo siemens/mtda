@@ -51,7 +51,7 @@ Command syntax
 
 The MTDA CLI follows a structured noun and verb hierarchy::
 
-    mtda-cli [-r HOST] [-c CONFIG] [-k KEY] [--json] [--ssh[=HOST]] [-V] <noun> <verb> [arguments] [options]
+    mtda-cli [-r HOST] [-c CONFIG] [-k KEY] [--json] [--ssh[=HOST]] [--debug[=LEVEL]] [-V] <noun> <verb> [arguments] [options]
     mtda-cli                      # no command -> console interactive
 
 Invoking ``mtda-cli`` without any command or options enters interactive mode on
@@ -80,8 +80,48 @@ Global options:
     Connect to the agent through an SSH tunnel to ``HOST`` (see `SSH
     tunnel`_). Without ``HOST``, the ``ssh-host`` setting of the ``[remote]``
     section of the configuration is used.
+* ``--debug[=LEVEL]``:
+    Print what the client does to stderr (see `Debug messages`_): ``LEVEL``
+    ``1`` (the default), ``2`` for details or ``0`` for nothing.
 * ``-V``, ``--version``:
     Show version information and exit.
+
+Environment variables
+^^^^^^^^^^^^^^^^^^^^^
+
+The following variables set what the global options set when these are not
+given (the options take precedence):
+
+* ``MTDA_CONFIG``: configuration file to read instead of the default ones
+  (``-c``), see :ref:`config`.
+* ``MTDA_REMOTE``: agent to connect to (``-r``), overriding the ``host`` (and
+  ``control``) settings of ``[remote]``.
+* ``MTDA_SESSION_KEY``: session key (``-k``), overriding the ``session-key``
+  setting of ``[main]``.
+* ``MTDA_SSH``: SSH host to tunnel through (``--ssh``).
+* ``MTDA_DEBUG``: debug level (``--debug``).
+
+``MTDA_SESSION`` names the session of the client (``<name>#<key>``, see
+above): it takes precedence over the session key.
+
+Debug messages
+^^^^^^^^^^^^^^
+
+``mtda-cli`` only prints the warnings and errors of the client to stderr unless
+asked for more with ``--debug`` (or ``MTDA_DEBUG``):
+
+* ``1`` (``--debug``): what the client does, such as the SSH tunnel it opened
+  or the agent it found with Zeroconf.
+* ``2`` (``--debug=2``): details, such as the configuration files read, the
+  ``ssh`` command and the output of ``ssh``.
+
+The level must be attached to the option with ``=``: ``mtda-cli --debug target
+on`` runs ``target on`` at level 1. The ``debug`` setting of ``[main]`` only
+applies to the agent. Commands serving data in the background (see `SSH
+tunnel`_) write these messages to their log file.
+
+Python programs using ``mtda.client.Client`` get these messages with the
+standard ``logging`` module (``mtda.*`` loggers).
 
 SSH tunnel
 ^^^^^^^^^^
@@ -136,9 +176,9 @@ The tunnel is set up with ``ssh -f``: ``mtda-cli`` fails with the error of
 unreachable host, authentication refused). The ``ssh`` running in the
 background is controlled through a control socket of its own (connection
 sharing set up in ``~/.ssh/config`` with ``ControlMaster`` / ``ControlPath``
-is not used) and stopped when ``mtda-cli`` exits. With a ``debug`` level of 2
-or more (``[main]`` section of the configuration), the output of ``ssh`` is
-shown.
+is not used) and stopped when ``mtda-cli`` exits. With ``--debug=2``, the
+``ssh`` command and its output are shown
+(see `Debug messages`_); run ``ssh`` yourself to debug the SSH connection.
 
 Target commands
 ~~~~~~~~~~~~~~~

@@ -10,6 +10,7 @@
 # ---------------------------------------------------------------------------
 
 import json
+import logging
 import os
 import shutil
 import socket
@@ -235,11 +236,62 @@ def test_timeout(fake_ssh, tunnels, monkeypatch, tmp_path):
     assert tunnel._dir is None
 
 
-def test_debug(fake_ssh, tunnels):
-    messages = []
-    tunnel = make(tunnels, fake_ssh, debug=lambda level, msg: messages.append((level, msg)))
+def test_debug(fake_ssh, tunnels, caplog):
+    caplog.set_level(logging.DEBUG, logger='mtda.ssh')
+    tunnel = make(tunnels, fake_ssh)
+    port = tunnel.open()
+    records = [(r.levelno, r.getMessage()) for r in caplog.records]
+    assert any(level == logging.DEBUG and '-L' in msg for level, msg in records)
+    assert (logging.INFO, f'ssh tunnel: 127.0.0.1:{port} -> localhost:5556 '
+                          'via lab1') in records
+
+
+def test_output_logged(fake_ssh, tunnels, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG, logger='mtda.ssh')
+    monkeypatch.setenv('FAKE_SSH_MODE', 'fail')
+    monkeypatch.setenv('FAKE_SSH_STDERR', 'ssh: Could not resolve hostname lab1')
+    tunnel = make(tunnels, fake_ssh)
+    with pytest.raises(SshError, match='Could not resolve hostname lab1'):
+        tunnel.open()
+    assert (logging.DEBUG, 'ssh: ssh: Could not resolve hostname lab1') in \
+        [(r.levelno, r.getMessage()) for r in caplog.records]
+
+
+def test_port_in_use_retried_when_debugging(fake_ssh, tunnels, tmp_path,
+                                            monkeypatch, caplog):
+    """The output of ssh is still checked when shown."""
+    caplog.set_level(logging.DEBUG, logger='mtda.ssh')
+    monkeypatch.setenv('FAKE_SSH_MODE', 'inuse')
+    monkeypatch.setenv('FAKE_SSH_STATE', str(tmp_path / 'state'))
+    tunnel = make(tunnels, fake_ssh)
     tunnel.open()
-    assert any('-L' in msg for _, msg in messages)
+    assert tunnel.alive
+    assert any('taken' in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize('level,shown,hidden', [
+    (0, [], ['ssh tunnel']),
+    (1, ['mtda-cli: ssh tunnel: 127.0.0.1:'], ['ExitOnForwardFailure']),
+    (2, ['mtda-cli: ssh tunnel: 127.0.0.1:', 'ExitOnForwardFailure'], []),
+])
+def test_client_messages(fake_ssh, monkeypatch, write_config, capfd, level,
+                         shown, hidden):
+    """What the client prints depends on the debug level of mtda-cli, not
+    on the debug setting of [main] (for the agent)."""
+    from mtda.cli import logs
+    from mtda.client import Client
+    logs.setup(level)
+    monkeypatch.setattr(CONSTS.SSH, 'COMMAND', fake_ssh)
+    c = Client(None, session='unit', ssh='lab1',
+               config_files=write_config('[main]\ndebug = 2\n'))
+    c.stop()
+    err = capfd.readouterr().err
+    for text in shown:
+        assert text in err
+    for text in hidden:
+        assert text not in err
+    if not shown:
+        assert err == ''
 
 
 def test_probe_reaches_destination(fake_ssh, tunnels):
@@ -275,6 +327,18 @@ def test_probe_port_not_forwarded():
     with pytest.raises(SshError, match='not forwarded') as exc:
         tunnel._probe(mtda.ssh._free_port())
     assert isinstance(exc.value.__cause__, ConnectionRefusedError)
+
+
+def test_unknown_sudo_user(fake_ssh, tunnels, monkeypatch, caplog):
+    """An unknown SUDO_USER is warned about, ssh then running as root."""
+    monkeypatch.setattr(os, 'geteuid', lambda: 0)
+    monkeypatch.setenv('SUDO_USER', 'mtda-no-such-user')
+    tunnel = make(tunnels, fake_ssh)
+    assert tunnel._user == {}
+    assert any(r.levelno == logging.WARNING and 'mtda-no-such-user' in r.getMessage()
+               for r in caplog.records)
+    tunnel.open()
+    assert tunnel.alive
 
 
 def test_no_probe(fake_ssh, tunnels, monkeypatch):

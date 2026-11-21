@@ -17,6 +17,7 @@
 import click
 
 from mtda import __version__
+from mtda.cli import logs
 from mtda.cli.context import Context
 from mtda.cli.errors import MtdaGroup, check_json
 from mtda.cli.options import OptionalValueOption
@@ -47,10 +48,18 @@ COMPLETE_VAR = '_MTDA_CLI_COMPLETE'
                    'without HOST, to the ssh-host setting of [remote]')
 @click.option('--ssh-host', 'ssh_host', metavar='HOST', default=None,
               hidden=True)
+@click.option('--debug', 'debug_flag', cls=OptionalValueOption,
+              is_flag=True, default=False, metavar='LEVEL',
+              help='Print what the client does to stderr: LEVEL 1 (default), '
+                   '2 for details and the output of ssh or 0 for nothing '
+                   '(attached with =; defaults to $MTDA_DEBUG)')
+@click.option('--debug-level', 'debug_value', metavar='LEVEL', default=None,
+              hidden=True)
 @click.version_option(__version__, '-V', '--version',
                       message='MTDA version: %(version)s')
 @click.pass_context
-def cli(ctx, remote, config, key, json_output, ssh_flag, ssh_host):
+def cli(ctx, remote, config, key, json_output, ssh_flag, ssh_host,
+        debug_flag, debug_value):
     """Command line interface for MTDA (Multi-Tenant Device Access).
 
     Without a command, the console of the target is opened for interactive
@@ -63,6 +72,8 @@ def cli(ctx, remote, config, key, json_output, ssh_flag, ssh_host):
                             ('key', key), ('ssh', ssh)):
             if value is not None:
                 setattr(ctx.obj, name, value)
+    ctx.obj.debug = logs.debug_level(debug_value, debug_flag)
+    logs.setup(ctx.obj.debug)
     if json_output:
         ctx.obj.output.json = True
     if ctx.invoked_subcommand is None:

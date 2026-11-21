@@ -26,6 +26,8 @@ class Context:
     # SSH host to tunnel through, True for the [remote] ssh-host setting
     # (None for $MTDA_SSH); the SSH host (or None) once the client exists
     ssh: Any = None
+    # debug level (see mtda.cli.logs)
+    debug: int = 0
     output: Output = field(default_factory=Output)
     _client: Any = field(default=None, repr=False)
 

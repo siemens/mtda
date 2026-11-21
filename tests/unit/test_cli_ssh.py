@@ -18,7 +18,7 @@ import pytest
 from cli_fakes import FakeClient, invoke, runner
 from mtda.cli import background, cli
 from mtda.cli.context import Context
-from mtda.cli.errors import rewrite_ssh
+from mtda.cli.errors import rewrite_optional_values
 
 
 @pytest.fixture
@@ -82,9 +82,14 @@ def test_ssh_flag_keeps_command(clients):
     (['-c', 'cfg', '--ssh=lab1', 'console', 'send', '--ssh=lab2'],
      ['-c', 'cfg', '--ssh-host', 'lab1', 'console', 'send', '--ssh=lab2']),
     (['--json', '--', '--ssh=lab1'], ['--json', '--', '--ssh=lab1']),
+    (['--debug=2', 'x'], ['--debug-level', '2', 'x']),
+    (['--debug=', 'x'], ['--debug', 'x']),
+    (['--debug', 'x'], ['--debug', 'x']),
+    (['--ssh=lab1', '--debug=1', 'x', '--debug=2'],
+     ['--ssh-host', 'lab1', '--debug-level', '1', 'x', '--debug=2']),
 ])
-def test_rewrite_ssh(args, expected):
-    assert rewrite_ssh(cli, args) == expected
+def test_rewrite_optional_values(args, expected):
+    assert rewrite_optional_values(cli, args) == expected
 
 
 def test_help_shows_ssh_value():
@@ -92,6 +97,8 @@ def test_help_shows_ssh_value():
     assert result.exit_code == 0
     assert '--ssh[=HOST]' in result.stdout
     assert '--ssh-host' not in result.stdout
+    assert '--debug[=LEVEL]' in result.stdout
+    assert '--debug-level' not in result.stdout
 
 
 def test_ssh_without_host_fails(write_config):

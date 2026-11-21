@@ -99,11 +99,17 @@ def describe(exc):
     return None
 
 
-def rewrite_ssh(group, args):
-    """Arguments of the root group with --ssh=HOST given as the hidden
-    --ssh-host HOST option (--ssh= as the --ssh flag): --ssh is a flag so
-    that 'mtda-cli --ssh target on' runs 'target on'. Only the options
-    before the command are rewritten."""
+# flags of the root group that may be given a value attached with '=' and
+# the hidden option taking it
+OPTIONAL_VALUES = {'--ssh': '--ssh-host', '--debug': '--debug-level'}
+
+
+def rewrite_optional_values(group, args):
+    """Arguments of the root group with --ssh=HOST and --debug=LEVEL given
+    as the hidden --ssh-host HOST and --debug-level LEVEL options (--ssh=
+    and --debug= as the flags): --ssh and --debug are flags so that
+    'mtda-cli --ssh target on' runs 'target on'. Only the options before
+    the command are rewritten."""
     takes_value = {opt for param in group.params
                    if isinstance(param, click.Option) and
                    not param.is_flag and not param.count
@@ -115,9 +121,9 @@ def rewrite_ssh(group, args):
             value = False
         elif arg == '--' or not arg.startswith('-'):
             return result + list(args[i:])
-        elif arg.startswith('--ssh='):
-            host = arg[len('--ssh='):]
-            result += ['--ssh-host', host] if host else ['--ssh']
+        elif '=' in arg and arg.partition('=')[0] in OPTIONAL_VALUES:
+            name, _, attached = arg.partition('=')
+            result += [OPTIONAL_VALUES[name], attached] if attached else [name]
             continue
         else:
             value = arg in takes_value
@@ -159,7 +165,7 @@ class MtdaGroup(click.Group):
 
     def parse_args(self, ctx, args):
         if ctx.parent is None:
-            args = rewrite_ssh(self, args)
+            args = rewrite_optional_values(self, args)
         return super().parse_args(ctx, args)
 
     def invoke(self, ctx):

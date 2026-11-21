@@ -15,6 +15,7 @@ import copy
 import getpass
 import ipaddress
 import json
+import logging
 import os
 import queue
 import re
@@ -25,11 +26,13 @@ import time
 import zstandard as zstd
 
 from mtda import __version__
-from mtda.config import default_config_files, load_config_files, print_debug
+from mtda.config import default_config_files, load_config_files
 from mtda.grpc import mtda_pb2, mtda_pb2_grpc
 from mtda.utils import Compression, BmapUtils, SafeXml
 import mtda.constants as CONSTS
 import mtda.tls
+
+log = logging.getLogger(__name__)
 
 
 def _storage_file(name, part, path):
@@ -603,9 +606,9 @@ def prefix_key_code(prefix_key):
 class ClientConfig:
     """Client-side configuration: where the agent is and how to reach it.
 
-    Reads [main] debug, [remote], the client TLS settings of [security]
-    (tls, tls_ca, tls_cert, tls_key, tls_server_name), [ui] and
-    [pastebin]. Server-only settings are ignored.
+    Reads [main] session-key, [remote], the client TLS settings of
+    [security] (tls, tls_ca, tls_cert, tls_key, tls_server_name), [ui] and
+    [pastebin]. Server-only settings (such as [main] debug) are ignored.
 
     Instances are handed to mtda.tls.build_channel() and to RemoteConsole
     (as their "agent" argument) so every channel opened on behalf of a
@@ -618,7 +621,6 @@ class ClientConfig:
 
     def __init__(self, remote=None, config_files=None, ssh=None):
         self.config_files = default_config_files()
-        self.debug_level = 0
         self.remote = None
         self.ctrlport = CONSTS.DEFAULTS.CTRL_PORT
         # SSH destination of the tunnel to the agent (None to connect
@@ -643,9 +645,6 @@ class ClientConfig:
         self.loaded = None
         self.load(remote, config_files, ssh)
 
-    def debug(self, level, msg):
-        print_debug(self.debug_level, level, msg)
-
     def load(self, remote=None, config_files=None, ssh=None):
         """Load settings; an explicit remote (or else $MTDA_REMOTE) may
         carry a port and/or the mtdas:// scheme, both overriding the
@@ -655,8 +654,8 @@ class ClientConfig:
         unset)."""
         loaded = load_config_files(config_files, self.config_files)
         self.loaded = loaded
-        self.debug(2, f"ClientConfig.load(): config_files={loaded.files}, "
-                      f"read={loaded.read}")
+        log.debug("configuration files: %s, read: %s", loaded.files,
+                  loaded.read)
 
         if remote is None:
             remote = os.getenv('MTDA_REMOTE')
@@ -664,8 +663,6 @@ class ClientConfig:
 
         parser = loaded.parser
 
-        self.debug_level = int(parser.get(
-            'main', 'debug', fallback=self.debug_level))
         self.session_key = parser.get(
             'main', 'session-key', fallback=CONSTS.SESSION.DEFAULT_KEY)
 
@@ -748,7 +745,7 @@ class ClientConfig:
         watcher = mtda.discovery.Watcher(CONSTS.MDNS.TYPE)
         ip = watcher.lookup(host)
         if ip is not None:
-            self.debug(2, f"resolved '{host}' ({ip}) using Zeroconf")
+            log.info("resolved '%s' (%s) using Zeroconf", host, ip)
             return ip
         return host
 
@@ -836,8 +833,7 @@ class Client:
             from mtda.ssh import SshTunnel
             self._tunnel = SshTunnel(
                 self._config.ssh_host, self._config.remote,
-                self._config.ctrlport, debug=self._config.debug,
-                verbose=self._config.debug_level >= 2,
+                self._config.ctrlport,
                 # an agent without TLS talks first (HTTP/2 settings)
                 probe=not self._config.tls_enabled)
             port = self._tunnel.open()
@@ -884,13 +880,11 @@ class Client:
         self._console_input.start()
 
     def console_getkey(self):
-        self.debug(3, "client.console_getkey()")
         result = None
         try:
             result = self._console_input.getkey()
         except AttributeError:
             print("Initialize the console using console_init first")
-        self.debug(3, f"client.console_getkey(): {str(result)}")
         return result
 
     def console_prefix_key(self):
@@ -903,7 +897,6 @@ class Client:
         the other consoles is buffered until it gets selected with
         console_select(); names limits the stream to these consoles (all
         if None)."""
-        self.debug(3, "client.console_remote()")
         if self._console_output is not None:
             self._console_output.stop()
             self._console_output = None
@@ -927,12 +920,9 @@ class Client:
     def console_select(self, name):
         """Show the output of the name console (buffered output first)
         instead of the one of the console shown so far."""
-        self.debug(3, f"client.console_select({name})")
+        log.debug("console %s selected", name)
         if self._console_output is not None:
             self._console_output.select(name)
-
-    def debug(self, level, msg):
-        self._config.debug(level, msg)
 
     def pastebin_api_key(self):
         return self._config.pastebin_api_key

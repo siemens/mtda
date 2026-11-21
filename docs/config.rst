@@ -34,8 +34,9 @@ General settings
     settings.
 
   * ``debug``: integer [optional]
-      Level of debug messages to print out while running (set to 0 to turn all
-      debug messages off).
+      Level of debug messages printed by the agent while running (set to 0 to
+      turn all debug messages off). Ignored by clients: see the ``--debug``
+      option of ``mtda-cli`` in :doc:`usage`.
 
   * ``name``: string [optional]
       Name of this agent on the network (defaults to hostname).

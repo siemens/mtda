@@ -12,6 +12,7 @@
 # Unit tests run in-process without Docker or hardware: drivers are
 # replaced with small fakes defined here.
 
+import logging
 import os
 import queue
 import socket
@@ -38,9 +39,21 @@ def isolated_env(tmp_path, monkeypatch):
     monkeypatch.delenv('MTDA_REMOTE', raising=False)
     monkeypatch.delenv('MTDA_SESSION', raising=False)
     monkeypatch.delenv('MTDA_SSH', raising=False)
+    monkeypatch.delenv('MTDA_DEBUG', raising=False)
     monkeypatch.setenv('HOME', str(tmp_path / 'home'))
     monkeypatch.chdir(tmp_path)
     yield tmp_path
+
+
+@pytest.fixture(autouse=True)
+def mtda_logger():
+    """Restore the level and handlers of the mtda loggers (set up by
+    mtda-cli, see mtda.cli.logs)."""
+    logger = logging.getLogger('mtda')
+    level, handlers = logger.level, list(logger.handlers)
+    yield logger
+    logger.setLevel(level)
+    logger.handlers[:] = handlers
 
 
 @pytest.fixture
