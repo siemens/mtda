@@ -69,11 +69,17 @@ class TargetInUse(Denied):
                          "it over")
 
 
+# RPCs permitted to every key while the target is locked: unlocking (the
+# handler verifies the ownership) and querying the lock owner (read-only).
+_ALWAYS_ALLOWED = frozenset({'TargetUnlock', 'TargetOwner'})
+
+
 def check(state, session, rpc):
     """Check whether session is permitted to invoke rpc in state.
 
     Raises LockDenied if the target is locked, the caller's key does
-    not match the owner key, and the rpc is not TargetUnlock.
+    not match the owner key, and the rpc is neither TargetUnlock nor
+    TargetOwner.
     """
     name, key = split_session(session)
     if hasattr(state, 'snapshot'):
@@ -82,7 +88,7 @@ def check(state, session, rpc):
         return
     if state.owner == key:
         return
-    if rpc == 'TargetUnlock':
+    if rpc in _ALWAYS_ALLOWED:
         return
     raise LockDenied(state.owner_name, state.owner_deadline,
                      reason=getattr(state, 'owner_reason', None))

@@ -190,7 +190,8 @@ class GateInterceptor(grpc.ServerInterceptor):
             name = self._identity(context, name)
             return derive_session(name, key, self.agent.session_secret)
 
-        skip_registry = rpc_name in ('TargetLock', 'TargetUnlock')
+        skip_registry = rpc_name in ('TargetLock', 'TargetUnlock',
+                                     'TargetOwner')
 
         def _enter(context):
             """Resolve the session of the call, apply the lock gate and
