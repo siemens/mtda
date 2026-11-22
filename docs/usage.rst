@@ -237,7 +237,12 @@ Target lock
 Exclusive access to the target is acquired with the target lock, owned by the
 session key. When the target is locked, all operations from sessions with a
 different session key are rejected at the server boundary with
-``PERMISSION_DENIED: target is locked by <name> until <time>``.
+``PERMISSION_DENIED: target is locked by <name> until <time>``. Only querying
+the lock owner (``target locked``) and ``target unlock`` (which fails unless
+the key owns the lock) are permitted to every key::
+
+    $ mtda-cli -k other-key target locked
+    locked by user@mtda (1798s remaining, reason: debugging kernel crash)
 
 Locking requires a session key (see `Command line`_): anonymous sessions are
 refused, with or without ``--force``::

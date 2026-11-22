@@ -89,6 +89,13 @@ def test_check_unlock_exemption():
     check(state, 'bob@host#other-key', 'TargetUnlock')
 
 
+def test_check_owner_exemption():
+    state = State(owner='owner-key', owner_name='alice', owner_deadline=1800000000)
+    # Querying the lock owner is read-only and permitted to every key
+    check(state, 'bob@host#other-key', 'TargetOwner')
+    check(state, 'carol@host#default', 'TargetOwner')
+
+
 def test_check_missing_token_raises_value_error():
     state = State(owner='owner-key', owner_name='alice', owner_deadline=1800000000)
     with pytest.raises(ValueError, match="missing session token"):

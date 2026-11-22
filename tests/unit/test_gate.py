@@ -358,6 +358,30 @@ def test_gate_lock_with_reason(grpc_gate):
     assert "(reason: debugging test)" in exc.value.details()
 
 
+def test_gate_owner_allowed_for_other_key(grpc_gate):
+    """Querying the lock owner is permitted to every key while the target
+    is locked."""
+    s, stub, _ = grpc_gate
+    alice_meta = [('mtda-session', 'alice#key-alice')]
+    bob_meta = [('mtda-session', 'bob#key-bob')]
+
+    assert stub.TargetLock(
+        mtda_pb2.TargetLockRequest(duration=10, reason='debugging test'),
+        metadata=alice_meta, timeout=5).value is True
+
+    resp = stub.TargetOwner(mtda_pb2.Empty(), metadata=bob_meta, timeout=5)
+    assert resp.has_owner is True
+    assert resp.owner == 'alice'
+    assert resp.mine is False
+    assert resp.reason == 'debugging test'
+    assert 590 <= resp.remaining <= 600
+
+    # Other operations stay rejected
+    with pytest.raises(grpc.RpcError) as exc:
+        stub.TargetLocked(mtda_pb2.Empty(), metadata=bob_meta, timeout=5)
+    assert exc.value.code() == grpc.StatusCode.PERMISSION_DENIED
+
+
 def test_gate_unlock_behavior(grpc_gate):
     s, stub, _ = grpc_gate
     alice_meta = [('mtda-session', 'alice#key-alice')]
