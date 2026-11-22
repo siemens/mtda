@@ -16,9 +16,10 @@ from conftest import FakeStorage, attach_storage
 
 import mtda.constants as CONSTS
 from mtda.access import KeyRequired, TargetInUse
+from mtda.session_id import Session
 
-OWNER = 'alice#key-alice'
-OTHER = 'bob#key-bob'
+OWNER = Session('alice', 'key-alice')
+OTHER = Session('bob', 'key-bob')
 
 
 def test_unlocked_target_accepts_everyone(running_server):
@@ -150,8 +151,8 @@ def test_operations_do_not_check_sessions(running_server, monkeypatch):
 
 def test_session_secret_key_isolation(running_server):
     s = running_server
-    owner = 'alice@host#11223344'
-    other = 'bob@host#55667788'
+    owner = Session('alice@host', '11223344')
+    other = Session('bob@host', '55667788')
     assert s.target_lock(session=owner) is True
     assert s.target_locked() is True
     # target_owner returns only public identity
@@ -162,13 +163,13 @@ def test_session_secret_key_isolation(running_server):
     assert name == 'alice@host' and is_owner is True
     _, name, is_owner = s.state.lock_state(other)
     assert name == 'alice@host' and is_owner is False
-    _, name, is_owner = s.state.lock_state('alice@host')
+    _, name, is_owner = s.state.lock_state(Session('alice@host'))
     assert name == 'alice@host' and is_owner is False
 
     # whether the caller holds the lock is decided by its key, not its name
     assert s.target_owned(session=owner) is True
-    assert s.target_owned(session='cert:alice#11223344') is True
-    assert s.target_owned(session='alice@host#55667788') is False
+    assert s.target_owned(session=Session('cert:alice', '11223344', True)) is True
+    assert s.target_owned(session=Session('alice@host', '55667788')) is False
     assert s.target_owned(session=other) is False
     assert s.target_owned() is False
 
@@ -178,7 +179,7 @@ def test_session_secret_key_isolation(running_server):
     assert s.target_lock_info(session=other)[3] is False
 
     # unlocking without matching secret key fails
-    assert s.target_unlock(session='alice@host') is False
+    assert s.target_unlock(session=Session('alice@host')) is False
     assert s.target_unlock(session=other) is False
     assert s.target_locked() is True
 
@@ -202,7 +203,7 @@ def test_session_ping_returns_bool(make_server):
         s.stop()
 
 
-ANONYMOUS = f'carol#{CONSTS.SESSION.ANONYMOUS}'
+ANONYMOUS = Session('carol')
 
 
 def _write_lease(s, session):
@@ -253,8 +254,8 @@ def test_lock_refused_while_anonymous_session_active(running_server):
 
 def test_lock_deduplicates_active_sessions_by_name(running_server):
     s = running_server
-    s.session_ping('bob@pc#key1')
-    s.session_ping('bob@pc#key2')
+    s.session_ping(Session('bob@pc', 'key1'))
+    s.session_ping(Session('bob@pc', 'key2'))
     with pytest.raises(TargetInUse) as exc:
         s.target_lock(session=OWNER)
     assert exc.value.users == [('bob@pc', 'active 0s ago')]
@@ -262,7 +263,7 @@ def test_lock_deduplicates_active_sessions_by_name(running_server):
 
 def test_lock_not_refused_by_own_key(running_server):
     s = running_server
-    s.session_ping('alice@pc2#key-alice')
+    s.session_ping(Session('alice@pc2', 'key-alice'))
     assert s.target_lock(session=OWNER) is True
 
 

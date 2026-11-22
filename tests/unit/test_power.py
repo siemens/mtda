@@ -17,13 +17,14 @@ from conftest import FakeContext, fake_backend
 
 import mtda.constants as CONSTS
 from mtda.exceptions import PowerError
+from mtda.session_id import Session
 from mtda.state import LeaseInfo, Op
 from mtda.subsystem import Subsystem
 
-OWNER = 'alice'
-OTHER = 'bob'
+OWNER = Session('alice')
+OTHER = Session('bob')
 # sessions without a key are anonymous, they may not lock the target
-LOCKER = 'alice#key-alice'
+LOCKER = Session('alice', 'key-alice')
 
 # outlets of a virtual machine (its backend powers the target): external
 # equipment following the target ("hub" and "probe") and one switched by

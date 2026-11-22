@@ -19,7 +19,6 @@ import grpc
 
 import mtda.constants as CONSTS
 from mtda.access import check, LockDenied
-from mtda.session_id import Session
 
 
 # Matches the CN= component of the Subject DN in Traefik's
@@ -43,14 +42,6 @@ def _proxy_identity(context, header):
             if match:
                 return f"cert:{match.group(1)}"
     return None
-
-
-def derive_session(name, key, secret):
-    """Session seen by the agent for a caller named name using key: the
-    key is replaced by a hash keyed by the secret of the agent, so the
-    session can be published (SESSION events) without revealing the key.
-    Callers without a key (or with the default one) are anonymous."""
-    return str(Session(name, Session.hash_key(key, secret)))
 
 
 class _SessionContext:

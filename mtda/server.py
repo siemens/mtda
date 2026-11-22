@@ -28,7 +28,7 @@ from mtda.services.input import InputService
 from mtda.services.power import PowerService
 from mtda.services.storage import StorageService
 from mtda.services.video import VideoService
-from mtda.session_id import Session, as_session
+from mtda.session_id import Session
 from mtda.state import AgentState
 from mtda.subsystem import SUBSYSTEMS, is_subsystem_section
 
@@ -591,7 +591,7 @@ class Server:
         """Whether session may use the target: it is not locked or locked
         by the owner of session (see Session.same_owner())."""
         owner = self.state.snapshot().owner
-        return owner is None or owner.same_owner(as_session(session))
+        return owner is None or owner.same_owner(session)
 
     def power_is_owner(self, session=None):
         return self.machine.power.is_owner(session)
@@ -665,7 +665,6 @@ class Server:
 
         self.debug(3, f"server.target_lock(force={force})")
 
-        session = as_session(session)
         result = False
         if self.session_ping(session):
             if session is None or session.anonymous:

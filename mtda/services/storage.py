@@ -21,7 +21,6 @@ from mtda.machine.power import TargetHooks
 from mtda.exceptions import MissingCowDeviceError, PowerError
 from mtda.blockdev import part_number
 from mtda.services import InstanceService
-from mtda.session_id import as_session
 from mtda.state import (FOREVER, Denied, LeaseInfo, Op, same_owner,
                         storage_locked)
 from mtda.storage import files
@@ -38,7 +37,7 @@ class LeaseResources:
 
     def __init__(self, kind, session):
         self.kind = kind
-        self.session = as_session(session)
+        self.session = session
         self.cleanup_fn = None
         self.request_fn = None
         self.attachment = None

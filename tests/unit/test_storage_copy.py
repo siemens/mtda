@@ -17,13 +17,14 @@ import pytest
 import mtda.constants as CONSTS
 from mtda.blockdev import Layout
 from mtda.constants import LEASE
+from mtda.session_id import Session
 from mtda.storage import files
 
 from conftest import (FakeAttachment, FakeContext, make_storage_server,
                       run_with_timeout)
 
-OWNER = 'owner'
-OTHER = 'other'
+OWNER = Session('owner')
+OTHER = Session('other')
 
 
 # -- files --------------------------------------------------------------------
@@ -262,7 +263,7 @@ def test_copy_from(server, tmp_path):
     s = server
     fs(tmp_path, 'data', 'p2').mkdir(parents=True)
     (fs(tmp_path, 'data', 'p2') / 'fstab').write_bytes(b'0123456789')
-    with s.storage_copy_from('p2', 'fstab', session=OWNER,
+    with s.storage_copy_from('p2', 'fstab', session=OWNER.name,
                              name='data') as source:
         assert source.size == 10
         assert s.storage_services['data'].lease.kind == LEASE.COPY
@@ -291,7 +292,7 @@ def test_copy_from_needing_recovery(server, tmp_path, monkeypatch):
         return mount(device, mountpoint, readonly)
 
     monkeypatch.setattr(mtda.blockdev, 'mount', recovering_mount)
-    with s.storage_copy_from('p2', 'fstab', session=OWNER,
+    with s.storage_copy_from('p2', 'fstab', session=OWNER.name,
                              name='data') as source:
         assert b''.join(source) == b'data'
     assert mounts == [(True, True), (False, True)]
@@ -450,7 +451,7 @@ class FakeImpl:
 @pytest.fixture
 def client(write_config):
     from mtda.client import Client
-    c = Client('192.0.2.1', session=OWNER, config_files=write_config(''))
+    c = Client('192.0.2.1', session=OWNER.name, config_files=write_config(''))
     c._impl = FakeImpl()
     yield c
 
@@ -546,7 +547,7 @@ def test_copy_over_grpc(server, write_config, tmp_path):
                                                     grpc_server)
     port = grpc_server.add_insecure_port('127.0.0.1:0')
     grpc_server.start()
-    client = Client(f'127.0.0.1:{port}', session=OWNER,
+    client = Client(f'127.0.0.1:{port}', session=OWNER.name,
                     config_files=write_config(''))
     try:
         src = tmp_path / 'big'

@@ -14,7 +14,7 @@ import time
 import threading
 
 import mtda.constants as CONSTS
-from mtda.session_id import Session, as_session
+from mtda.session_id import Session
 
 
 class SessionManager:
@@ -152,7 +152,6 @@ class SessionManager:
         result = False
 
         # Register new session
-        session = as_session(session)
         if session is not None:
             if session not in self._sessions:
                 self._new.append(session)
@@ -168,7 +167,6 @@ class SessionManager:
         session timeout (whether or not check() already removed the
         expired ones), least idle first. The sessions of the owner of
         exclude (see Session.same_owner()) are left out."""
-        exclude = as_session(exclude)
         now = time.monotonic()
         result = []
         with self._lock:

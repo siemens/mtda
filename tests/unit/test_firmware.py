@@ -14,6 +14,7 @@ import pytest
 import mtda.constants as CONSTS
 from conftest import FakeBackend as PoweredBackend
 from mtda.machine.power import TargetHooks
+from mtda.session_id import Session
 
 
 class FakeBackend(PoweredBackend):
@@ -135,12 +136,12 @@ def test_firmware_refused_while_storage_leased(firmware_server):
     from mtda.state import Denied, LeaseInfo
     s, events = firmware_server
     s.state.register_storage('storage', hotplug=False)
-    s.state.set_storage('storage', lease=LeaseInfo('mount', 'alice'))
+    s.state.set_storage('storage', lease=LeaseInfo('mount', Session('alice')))
     # the target is off: it is not powered on
     assert s.target_firmware('legacy') == 'legacy'
     s.state.set_storage('storage', lease=None)
     assert s.target_on() is True
-    s.state.set_storage('storage', lease=LeaseInfo('mount', 'alice'))
+    s.state.set_storage('storage', lease=LeaseInfo('mount', Session('alice')))
     events.clear()
     with pytest.raises(Denied, match=r'cannot change firmware: shared '
                                      r'storage in use \(mounted by alice#anonymous\)'):

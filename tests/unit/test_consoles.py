@@ -13,9 +13,10 @@ import pytest
 from conftest import FakeContext, attach_console
 
 import mtda.constants as CONSTS
+from mtda.session_id import Session
 
-OWNER = 'alice'
-OTHER = 'bob'
+OWNER = Session('alice')
+OTHER = Session('bob')
 
 TWO_CONSOLES = ('[console]\ndriver = serial\nport = /dev/ttyS0\n'
                 '[console.debug]\ndriver = serial\nport = /dev/ttyS1\n'
@@ -126,7 +127,7 @@ def test_unknown_console(running_server):
 def test_console_service_has_no_lock_checks(running_server):
     s = running_server
     debug = attach_console(s, 'debug').logger
-    s.target_lock(session='alice#key-alice')
+    s.target_lock(session=Session('alice', 'key-alice'))
     # Services no longer check target lock; enforcement is at the gRPC gate
     assert s.console_send('x', session=OTHER, name='debug') == 1
     assert debug.written == [b'x']

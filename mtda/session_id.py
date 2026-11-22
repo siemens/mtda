@@ -180,13 +180,3 @@ class Session:
 
     def __str__(self):
         return f'{self.name}{SEPARATOR}{self.key_id}'
-
-
-def as_session(session) -> Optional[Session]:
-    """Session from a Session, a published session string or None
-    (transitional, until all callers pass Session objects)."""
-    if session is None or isinstance(session, Session):
-        return session
-    if isinstance(session, str):
-        return Session.parse(session)
-    raise TypeError(f"not a session: {session!r}")

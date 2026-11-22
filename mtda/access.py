@@ -10,22 +10,7 @@
 # ---------------------------------------------------------------------------
 
 import time
-from mtda.session_id import as_session, split_raw
 from mtda.state import Denied
-
-
-def split_session(session):
-    """Split a raw session identifier (<name>#<key>) into (name, key).
-
-    Raises ValueError("missing session token") if session is None, empty,
-    has no '#' separator, or has an empty token.
-    """
-    if not session or not isinstance(session, str):
-        raise ValueError("missing session token")
-    name, key = split_raw(session)
-    if not key:
-        raise ValueError("missing session token")
-    return name, key
 
 
 class LockDenied(Denied):
@@ -80,7 +65,6 @@ def check(state, session, rpc):
     owner of the lock (see Session.same_owner()) and the rpc is neither
     TargetUnlock nor TargetOwner.
     """
-    session = as_session(session)
     if session is None:
         raise ValueError("missing session token")
     if hasattr(state, 'snapshot'):

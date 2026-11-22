@@ -23,10 +23,10 @@ from mtda.state import Denied
 from conftest import FakeAttachment, FakeContext, make_storage_server, run_with_timeout
 from conftest import lease as make_lease
 
-OWNER = 'owner'
-OTHER = 'other'
+OWNER = Session('owner')
+OTHER = Session('other')
 # OWNER as seen by the agent (no key: anonymous)
-OWNER_SESSION = Session.parse(OWNER)
+OWNER_SESSION = OWNER
 
 
 @pytest.fixture
@@ -112,7 +112,7 @@ def test_mount_conflicts(server, fake_nbd):
 def test_mount_refused_when_target_locked(server, fake_nbd):
     from mtda.access import check, LockDenied
     s = server
-    assert s.target_lock(session='other#key-other') is True
+    assert s.target_lock(session=Session('other', 'key-other')) is True
     with pytest.raises(LockDenied, match='target is locked'):
         check(s.state, 'owner#key-owner', 'StorageMount')
     assert s.storage_service.lease is None
@@ -166,7 +166,7 @@ def test_anonymous_sessions_do_not_share_leases(server, fake_nbd):
     """Anonymous sessions only own the leases taken under their name, unlike
     sessions sharing a key."""
     s = server
-    alice, bob = 'alice@pc#anonymous', 'bob@pc2#anonymous'
+    alice, bob = Session('alice@pc'), Session('bob@pc2')
     s.storage_mount('p1', session=alice)
     with pytest.raises(RuntimeError, match='in use'):
         s.storage_mount('p2', session=bob)
@@ -237,9 +237,9 @@ def test_foreign_target_lock_aborts_lease(server, fake_nbd):
     """A session may lock the target by force while another one holds a
     lease: the lease of the other session is ended."""
     s = server
-    s.storage_mount(session='owner#key-owner')
+    s.storage_mount(session=Session('owner', 'key-owner'))
     assert s.storage_service.lease is not None
-    assert s.target_lock(session='other#key-other', force=True) is True
+    assert s.target_lock(session=Session('other', 'key-other'), force=True) is True
     for _ in range(50):
         if s.storage_service.lease is None:
             break

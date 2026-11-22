@@ -22,8 +22,8 @@ from mtda.state import (Busy, Denied, LeaseInfo, Op,
 
 ON, OFF, UNSURE = CONSTS.POWER.ON, CONSTS.POWER.OFF, CONSTS.POWER.UNSURE
 HOST, TARGET = CONSTS.STORAGE.ON_HOST, CONSTS.STORAGE.ON_TARGET
-ALICE = 'alice'
-BOB = 'bob'
+ALICE = Session('alice')
+BOB = Session('bob')
 
 
 def make(power=OFF, location=HOST, hotplug=False, lease=None, owner=None,
@@ -31,7 +31,7 @@ def make(power=OFF, location=HOST, hotplug=False, lease=None, owner=None,
     """State with the power of the target and a single storage."""
     return State(power=PowerState(power),
                  storages={name: StorageState(location, hotplug, lease)},
-                 owner=None if owner is None else Session.parse(owner),
+                 owner=owner,
                  stopping=stopping)
 
 
@@ -224,12 +224,12 @@ def test_target_lock_not_checked_by_deny_reason():
 
 def test_holder_by_key():
     # Sessions with the same key share lease ownership
-    lease = LeaseInfo(LEASE.MOUNT, 'user1@host1#shared-key')
+    lease = LeaseInfo(LEASE.MOUNT, Session('user1@host1', 'shared-key'))
     state = make(lease=lease)
-    assert deny_reason(state, Op.MOUNT, 'user2@host2#shared-key', 'storage') is None
-    assert deny_reason(state, Op.MOUNT, 'user3@host3#other-key', 'storage') == in_use(lease)
-    assert deny_reason(state, Op.RELEASE, 'user2@host2#shared-key', 'storage') is None
-    assert deny_reason(state, Op.RELEASE, 'user3@host3#other-key', 'storage') == in_use(lease)
+    assert deny_reason(state, Op.MOUNT, Session('user2@host2', 'shared-key'), 'storage') is None
+    assert deny_reason(state, Op.MOUNT, Session('user3@host3', 'other-key'), 'storage') == in_use(lease)
+    assert deny_reason(state, Op.RELEASE, Session('user2@host2', 'shared-key'), 'storage') is None
+    assert deny_reason(state, Op.RELEASE, Session('user3@host3', 'other-key'), 'storage') == in_use(lease)
 
 
 def test_anonymous_holder_by_name():
@@ -287,14 +287,14 @@ def test_diff_events_lock_reason_changed():
 
 
 def test_diff_events_session_lock():
-    alice, bob = Session(ALICE, 'k1'), Session(BOB, 'k2')
+    alice, bob = Session(ALICE.name, 'k1'), Session(BOB.name, 'k2')
     assert diff_events(State(), State(owner=alice)) == [
-        ('SESSION', f'LOCKED {ALICE}')]
+        ('SESSION', f'LOCKED {ALICE.name}')]
     assert diff_events(State(owner=alice), State(owner=bob)) == [
-        ('SESSION', f'UNLOCKED {ALICE}'), ('SESSION', f'LOCKED {BOB}')]
+        ('SESSION', f'UNLOCKED {ALICE.name}'), ('SESSION', f'LOCKED {BOB.name}')]
     # the owner renewing the lock under another name
-    assert diff_events(State(owner=alice), State(owner=Session(BOB, 'k1'))) \
-        == [('SESSION', f'UNLOCKED {ALICE}'), ('SESSION', f'LOCKED {BOB}')]
+    assert diff_events(State(owner=alice), State(owner=Session(BOB.name, 'k1'))) \
+        == [('SESSION', f'UNLOCKED {ALICE.name}'), ('SESSION', f'LOCKED {BOB.name}')]
     assert diff_events(State(owner=alice), State(owner=alice)) == []
 
 
@@ -496,21 +496,22 @@ def test_target_lock(agent):
     assert agent.lock(BOB, duration=1, now=100) is False
     # locking again with same key re-arms the deadline
     assert agent.lock(ALICE, duration=1, now=100) is True
-    assert agent.owner_of() == ALICE
-    assert agent.lock_state(ALICE) == (True, ALICE, True)
-    assert agent.lock_state(BOB) == (True, ALICE, False)
+    assert agent.owner_of() == ALICE.name
+    assert agent.lock_state(ALICE) == (True, ALICE.name, True)
+    assert agent.lock_state(BOB) == (True, ALICE.name, False)
     # locking by the owner re-arms the deadline
     agent.lock(ALICE, duration=1, now=150)
     agent.expire_owner(now=209)
-    assert agent.owner_of() == ALICE
+    assert agent.owner_of() == ALICE.name
     agent.expire_owner(now=210)
     assert agent.owner_of() is None
     assert agent.lock(BOB, duration=1) is True
     assert agent.unlock(ALICE) is False
     assert agent.unlock(BOB) is True
     assert [e[:2] for e in agent.server.events] == [
-        ('SESSION', f'LOCKED {ALICE}'), ('SESSION', f'UNLOCKED {ALICE}'),
-        ('SESSION', f'LOCKED {BOB}'), ('SESSION', f'UNLOCKED {BOB}')]
+        ('SESSION', f'LOCKED {ALICE.name}'),
+        ('SESSION', f'UNLOCKED {ALICE.name}'),
+        ('SESSION', f'LOCKED {BOB.name}'), ('SESSION', f'UNLOCKED {BOB.name}')]
 
 
 def test_target_lock_duration_bounds(agent):
@@ -534,7 +535,7 @@ def test_target_lock_duration_bounds(agent):
 def test_target_lock_with_reason(agent):
     agent.lock_timeout = 60
     assert agent.lock(ALICE, duration=10, reason="flashing firmware", now=100) is True
-    assert agent.owner_of() == ALICE
+    assert agent.owner_of() == ALICE.name
     assert agent.owner_reason() == "flashing firmware"
 
     # Re-arming preserves reason if reason is None
@@ -551,19 +552,19 @@ def test_target_lock_with_reason(agent):
 
 
 def test_target_lock_with_secret_key(agent):
-    alice_full = 'alice@laptop#11223344'
-    bob_full = 'bob@laptop#55667788'
+    alice_full = Session('alice@laptop', '11223344')
+    bob_full = Session('bob@laptop', '55667788')
     agent.lock_timeout = 60
     assert agent.lock(alice_full, now=100) is True
     # owner_of returns only the public identity
     assert agent.owner_of() == 'alice@laptop'
     assert agent.lock_state(alice_full) == (True, 'alice@laptop', True)
     # matching public identity without secret key is NOT owner
-    assert agent.lock_state('alice@laptop') == (True, 'alice@laptop', False)
+    assert agent.lock_state(Session('alice@laptop')) == (True, 'alice@laptop', False)
     assert agent.lock_state(bob_full) == (True, 'alice@laptop', False)
 
     # cannot unlock without secret key or with wrong key
-    assert agent.unlock('alice@laptop') is False
+    assert agent.unlock(Session('alice@laptop')) is False
     assert agent.unlock(bob_full) is False
     assert agent.owner_of() == 'alice@laptop'
 

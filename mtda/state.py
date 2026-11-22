@@ -36,7 +36,7 @@ from typing import Dict, List, Optional, Tuple
 # Local imports
 import mtda.constants as CONSTS
 from mtda.constants import LEASE
-from mtda.session_id import Session, as_session
+from mtda.session_id import Session
 
 TARGET_LOCKED = 'target is locked'
 
@@ -54,10 +54,6 @@ class LeaseInfo:
 
     kind: str
     session: Optional[Session] = None
-
-    def __post_init__(self):
-        # transitional: session strings are still accepted
-        object.__setattr__(self, 'session', as_session(self.session))
 
     def describe(self):
         return f'{self.VERBS[self.kind]} {self.session}'
@@ -186,7 +182,6 @@ def _power_reason(state, storage):
 def same_owner(s1, s2):
     """Whether sessions s1 and s2 belong to the same owner (see
     Session.same_owner()), None (the agent itself) only matching None."""
-    s1, s2 = as_session(s1), as_session(s2)
     if s1 is None:
         return s2 is None
     return s1.same_owner(s2)
@@ -196,7 +191,6 @@ def deny_reason(state, op, session=None, name=None, force=False):
     """Why op may not be run by session (on the name storage or outlet) in
     state, None if it may. Force only applies to RELEASE (the lease of
     another session or a copy is released)."""
-    session = as_session(session)
     if op == Op.POWER_ON:
         return _power_on_reason(state)
     if op == Op.POWER_TOGGLE:
@@ -838,7 +832,6 @@ class AgentState:
         is already locked by another owner, see Session.same_owner()).
         Re-arms the deadline if called again by the owner, the session
         then replaces the owner one (its name may differ)."""
-        session = as_session(session)
         if session is None:
             return False
 
@@ -872,7 +865,6 @@ class AgentState:
     def unlock(self, session):
         """Unlock the target if locked by the owner of session, returns
         whether it was."""
-        session = as_session(session)
         if session is None:
             return False
         unlocked = []
@@ -914,7 +906,7 @@ class AgentState:
         lock for session, read from a single snapshot."""
         s = self.snapshot()
         owner = s.owner
-        is_owner = owner is not None and owner.same_owner(as_session(session))
+        is_owner = owner is not None and owner.same_owner(session)
         remaining = 0
         if s.owner_deadline is not None:
             remaining = max(0, int(round(s.owner_deadline - self._now(now))))
