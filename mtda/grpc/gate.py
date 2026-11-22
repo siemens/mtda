@@ -10,8 +10,6 @@
 # SPDX-License-Identifier: MIT
 # ---------------------------------------------------------------------------
 
-import hashlib
-import hmac
 import re
 import threading
 import urllib.parse
@@ -20,6 +18,7 @@ import grpc
 
 import mtda.constants as CONSTS
 from mtda.access import split_session, check, LockDenied
+from mtda.session_id import Session, split_raw
 
 
 # Matches the CN= component of the Subject DN in Traefik's
@@ -50,10 +49,7 @@ def derive_session(name, key, secret):
     key is replaced by a hash keyed by the secret of the agent, so the
     session can be published (SESSION events) without revealing the key.
     Callers without a key (or with the default one) are anonymous."""
-    if not key or key == CONSTS.SESSION.DEFAULT_KEY:
-        return f"{name}#{CONSTS.SESSION.ANONYMOUS}"
-    digest = hmac.new(secret, key.encode(), hashlib.sha256).hexdigest()
-    return f"{name}#{digest[:16]}"
+    return str(Session(name, Session.hash_key(key, secret)))
 
 
 class _SessionContext:
@@ -183,10 +179,7 @@ class GateInterceptor(grpc.ServerInterceptor):
             if raw is None:
                 context.abort(grpc.StatusCode.INVALID_ARGUMENT,
                               "missing session token")
-            if '#' in raw:
-                name, key = raw.split('#', 1)
-            else:
-                name, key = raw, None
+            name, key = split_raw(raw)
             name = self._identity(context, name)
             return derive_session(name, key, self.agent.session_secret)
 

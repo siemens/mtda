@@ -12,7 +12,7 @@
 
 import codecs
 import copy
-import getpass
+import getpass  # noqa: F401 (patched by tests)
 import ipaddress
 import json
 import logging
@@ -31,6 +31,8 @@ from mtda.grpc import mtda_pb2, mtda_pb2_grpc
 from mtda.utils import Compression, BmapUtils, SafeXml
 import mtda.constants as CONSTS
 import mtda.tls
+from mtda.session_id import (Credentials, default_name, local_user,
+                             split_raw)
 
 log = logging.getLogger(__name__)
 
@@ -762,34 +764,20 @@ class Client:
     def _user():
         """User running the client: the user who invoked sudo rather than
         root when run with sudo."""
-        user = os.getenv('SUDO_USER') or os.getenv('USER')
-        if not user:
-            try:
-                user = getpass.getuser()
-            except Exception:
-                user = None
-        return user or 'mtda'
+        return local_user()
 
     @staticmethod
     def session_owner(session):
         """Public identity of a session (<user>@<host>), stripping #<key>."""
-        return session.split('#')[0] if session else None
+        return split_raw(session)[0] if session else None
 
     @staticmethod
     def _generate_session(key=None):
         """Return $MTDA_SESSION or a session name stable for the user on
         this machine: "<user>@<host>#<key>"."""
-        session = os.getenv('MTDA_SESSION')
-        if session:
-            return session
-
-        if key is None:
-            key = os.getenv('MTDA_SESSION_KEY') or CONSTS.SESSION.DEFAULT_KEY
-
-        name = f'{Client._user()}@{socket.gethostname()}'
-        name = ''.join(c for c in name if c.isascii() and c.isprintable())
-        name = name.replace(' ', '') or 'mtda'
-        return f'{name}#{key}'
+        if key is None or os.getenv('MTDA_SESSION'):
+            return Credentials.resolve().to_wire()
+        return Credentials(default_name(), key).to_wire()
 
     def __init__(self, host=None, session=None, config_files=None,
                  timeout=CONSTS.RPC.TIMEOUT, session_key=None, ssh=None):

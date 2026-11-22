@@ -10,6 +10,7 @@
 # ---------------------------------------------------------------------------
 
 import time
+from mtda.session_id import split_raw
 from mtda.state import Denied
 
 
@@ -21,9 +22,7 @@ def split_session(session):
     """
     if not session or not isinstance(session, str):
         raise ValueError("missing session token")
-    if '#' not in session:
-        raise ValueError("missing session token")
-    name, key = session.split('#', 1)
+    name, key = split_raw(session)
     if not key:
         raise ValueError("missing session token")
     return name, key
