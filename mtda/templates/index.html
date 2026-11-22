@@ -366,7 +366,8 @@ SPDX-License-Identifier: MIT
                 <input type="text" id="lock-reason-input" placeholder="e.g. firmware flash" style="width: 100%; box-sizing: border-box; margin-bottom: 10px; font-size: 12px; padding: 4px; border: 1px solid #ccc; border-radius: 3px;" />
                 <div style="display: flex; gap: 6px;">
                   <button type="button" id="lock-action-btn" style="flex: 1; padding: 5px; font-size: 12px; cursor: pointer; background: #007AFF; color: #fff; border: none; border-radius: 3px;">Lock</button>
-                  <button type="button" id="unlock-action-btn" style="flex: 1; padding: 5px; font-size: 12px; cursor: pointer; background: #eee; color: #333; border: 1px solid #ccc; border-radius: 3px;">Unlock</button>
+                  <button type="button" id="unlock-action-btn" style="flex: 1; padding: 5px; font-size: 12px; cursor: pointer; background: #eee; color: #333; border: 1px solid #ccc; border-radius: 3px; display: none;">Unlock</button>
+                  <button type="button" id="join-action-btn" title="Use the key of the lock to work with the target" style="flex: 1; padding: 5px; font-size: 12px; cursor: pointer; background: #28C840; color: #fff; border: none; border-radius: 3px; display: none;">Join</button>
                 </div>
               </div>
             </div>
@@ -1065,6 +1066,9 @@ SPDX-License-Identifier: MIT
             showInputLockedNotice();
             return;
           }
+          if (!socket || socket.readyState !== WebSocket.OPEN) {
+            return;
+          }
           socket.send(JSON.stringify({
             "console-input": { name: name, input: data }
           }));
@@ -1355,7 +1359,10 @@ SPDX-License-Identifier: MIT
         socket.addEventListener("message", socket_message);
       }
 
-      function socket_open() {
+      function socket_open(event) {
+        if (event.target !== socket) {
+          return;
+        }
         reconnectDelay = 1000;
         if (connectedOnce) {
           // the server sends the whole output of the consoles again
@@ -1373,6 +1380,20 @@ SPDX-License-Identifier: MIT
         status.innerHTML = '<span style="color: #ff8383;"><b>Disconnected</b></span>';
         reconnectTimer = setTimeout(connect, reconnectDelay);
         reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX);
+      }
+
+      // Connect again with the key of this browser: the server then sends
+      // the whole state for that key (the events of the old socket are
+      // ignored since it is no longer the current one)
+      function reconnect_with_key() {
+        const old = socket;
+        socket = null;
+        maySend = false;
+        if (old) {
+          old.close();
+        }
+        reconnectDelay = 1000;
+        connect();
       }
 
       // Reconnect right away when the page becomes usable again (instead
@@ -1400,6 +1421,9 @@ SPDX-License-Identifier: MIT
       }, 20000);
 
       function socket_message(event) {
+        if (event.target !== socket) {
+          return;
+        }
         try {
           const data = JSON.parse(event.data);
           for (const key in data) {
@@ -1418,6 +1442,9 @@ SPDX-License-Identifier: MIT
               case 'storage-list': storage_list(message); break;
               case 'target-lock': target_lock_event(message); break;
               case 'target-lock-blocked':
+                // input was denied: the local lock state may be stale
+                update_lock_ui(true, (message && message.owner) || targetLockedOwner,
+                               targetLockedReason, false);
                 showInputLockedNotice();
                 break;
               case 'storage-default':
@@ -1444,10 +1471,12 @@ SPDX-License-Identifier: MIT
       }
 
       let defaultSessionKey = 'default';
-                // input was denied: the local lock state may be stale
-                update_lock_ui(true, (message && message.owner) || targetLockedOwner,
-                               targetLockedReason, false);
       let targetLockedReason = null;
+      // a join of the lock waits for the lock state of the new key
+      let pendingJoin = false;
+      // outcome of the last join shown in the lock flyout ({mine, text, color})
+      let joinStatus = null;
+      let joinStatusTimer = null;
 
       function update_lock_ui(locked, owner, reason, mine) {
         targetLocked = !!locked;
@@ -1457,6 +1486,8 @@ SPDX-License-Identifier: MIT
         // not necessarily named after this browser)
         targetLockedByUs = targetLocked && !!mine;
         vnc_view_only(targetLocked && !targetLockedByUs);
+        // the video is denied to other keys: stop retrying until unlocked
+        vnc_suspend(targetLocked && !targetLockedByUs);
         if (!isInputBlocked()) {
           hideInputLockedNotice();
         }
@@ -1476,6 +1507,31 @@ SPDX-License-Identifier: MIT
               lockFlyoutStatus.style.color = "#FF5F57";
             }
           }
+          // the outcome of a join is shown as long as it still applies
+          if (pendingJoin) {
+            lockFlyoutStatus.textContent = "Joining...";
+            lockFlyoutStatus.style.color = "#666";
+          } else if (joinStatus && joinStatus.mine === targetLockedByUs && targetLocked) {
+            lockFlyoutStatus.textContent = joinStatus.text;
+            lockFlyoutStatus.style.color = joinStatus.color;
+          } else {
+            joinStatus = null;
+          }
+        }
+
+        // locked by another key: the target may only be joined with its key
+        const lockedByOther = targetLocked && !targetLockedByUs;
+        const lockActionBtn = document.getElementById("lock-action-btn");
+        if (lockActionBtn) {
+          lockActionBtn.style.display = lockedByOther ? "none" : "";
+        }
+        const unlockActionBtn = document.getElementById("unlock-action-btn");
+        if (unlockActionBtn) {
+          unlockActionBtn.style.display = targetLockedByUs ? "" : "none";
+        }
+        const joinActionBtn = document.getElementById("join-action-btn");
+        if (joinActionBtn) {
+          joinActionBtn.style.display = lockedByOther ? "" : "none";
         }
 
         const lockIcon = document.getElementById("lock-status-icon");
@@ -1486,8 +1542,6 @@ SPDX-License-Identifier: MIT
           lockIcon.style.color = "";
           lockIcon.title = "Target is unlocked (click for lock options)";
         } else {
-        // the video is denied to other keys: stop retrying until unlocked
-        vnc_suspend(targetLocked && !targetLockedByUs);
           const reasonText = targetLockedReason ? (" [" + targetLockedReason + "]") : "";
           if (targetLockedByUs) {
             lockIcon.innerHTML = "lock";
@@ -1507,6 +1561,25 @@ SPDX-License-Identifier: MIT
       }
 
       function target_lock_event(data) {
+        if (pendingJoin) {
+          pendingJoin = false;
+          clearTimeout(joinStatusTimer);
+          if (!data.locked) {
+            joinStatus = null;
+          } else if (data.mine) {
+            joinStatus = { mine: true, text: "Joined", color: "#28C840" };
+            toggle_lock_flyout(false);
+            // only shown for a short time
+            joinStatusTimer = setTimeout(() => {
+              joinStatus = null;
+              update_lock_ui(targetLocked, targetLockedOwner, targetLockedReason,
+                             targetLockedByUs);
+            }, 3000);
+          } else {
+            joinStatus = { mine: false, text: "Key does not match the lock",
+                           color: "#FF5F57" };
+          }
+        }
         update_lock_ui(data.locked, data.owner, data.reason, data.mine);
       }
 
@@ -1566,23 +1639,67 @@ SPDX-License-Identifier: MIT
         }
       });
 
-      function update_session_key(newKey) {
+      // Store the key of this browser (used by the next connections)
+      function store_session_key(newKey) {
         localStorage.setItem('session_key', newKey);
         const sid = localStorage.getItem('session') || '';
         const base = sid.split('#')[0] || ('web@' + window.location.hostname);
         const finalKey = newKey || defaultSessionKey;
         const newSid = base + '#' + finalKey;
         localStorage.setItem('session', newSid);
+        return finalKey;
+      }
+
+      function update_session_key(newKey) {
+        const finalKey = store_session_key(newKey);
         if (socket && socket.readyState === WebSocket.OPEN) {
           socket.send(JSON.stringify({"session-key": finalKey}));
         }
-        return newSid;
+        return localStorage.getItem('session');
+      }
+
+      // Join the lock held by another key: connect again with its key so
+      // the whole state is loaded for it (the lock itself is not renewed)
+      function join_lock() {
+        const key = lockKeyInput ? lockKeyInput.value.trim() : '';
+        if (!key) {
+          alert("Enter the key of the lock to join it");
+          if (lockKeyInput) {
+            lockKeyInput.focus();
+          }
+          return;
+        }
+        store_session_key(key);
+        clearTimeout(joinStatusTimer);
+        joinStatus = null;
+        pendingJoin = true;
+        update_lock_ui(targetLocked, targetLockedOwner, targetLockedReason,
+                       targetLockedByUs);
+        reconnect_with_key();
       }
 
       const lockKeyInput = document.getElementById("lock-key-input");
       if (lockKeyInput) {
         lockKeyInput.addEventListener("change", function() {
+          // locked by another key: the key is used once joined
+          if (targetLocked && !targetLockedByUs) {
+            return;
+          }
           update_session_key(lockKeyInput.value.trim());
+        });
+        lockKeyInput.addEventListener("keydown", function(e) {
+          if (e.key === "Enter" && targetLocked && !targetLockedByUs) {
+            e.preventDefault();
+            join_lock();
+          }
+        });
+      }
+
+      const joinBtn = document.getElementById("join-action-btn");
+      if (joinBtn) {
+        joinBtn.addEventListener("click", function(e) {
+          e.preventDefault();
+          join_lock();
         });
       }
 

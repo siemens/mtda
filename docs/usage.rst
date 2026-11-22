@@ -271,6 +271,8 @@ video stream does not count. The refusal lists the sessions in use and why::
 storage leases of the other keys are then ended. ``--force`` never takes over a
 lock held by another key, and renewing one's own lock never requires it. The
 lock button of the web UI asks for a confirmation before locking with force.
+The web UI behavior while the target is locked by another key is described in
+`Target lock in the web UI`_.
 
 .. code-block:: bash
 
@@ -1005,3 +1007,40 @@ Usage
     * 4] Opens a virtual keyboard to control the device under test
     * 5] Opens a python terminal for quick prototyping test scripts with MTDA
     * 6] Opens a window of MTDA REST API documentation
+
+Target lock in the web UI
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The lock icon of the panel shows the state of the target lock (see
+`Target lock`_) and opens the lock options when clicked. The key entered there
+is the session key of the browser; it is stored in the browser and used for the
+next connections. The buttons offered depend on the lock:
+
+.. list-table::
+   :header-rows: 1
+
+   * - State
+     - Buttons
+   * - Unlocked
+     - ``Lock``
+   * - Locked by the key of the browser
+     - ``Lock`` (renews the lock) and ``Unlock``
+   * - Locked by another key
+     - ``Join``
+
+While the target is locked by another key, the lock icon turns red and its
+tooltip shows the owner and the reason of the lock. The consoles, power and
+storage controls do not work: an attempt to type into a console (or to use the
+virtual keyboard or the python terminal) shows ``Target is locked!``. The video
+stream is paused (``Video: target locked``) and resumes once the target is
+unlocked or joined.
+
+To work with a target locked by another session (e.g. locked with
+``mtda-cli -k <key> target lock``), enter the key of the lock in the lock
+options and press ``Join`` (or Enter). The browser then connects again with
+that key and loads the consoles, power and storage state. On success the lock
+options close, the lock icon turns blue and the target may be used as by the
+owner of the lock (the lock options briefly show ``Joined``). If the key is not
+the one of the lock, the lock options show ``Key does not match the lock`` and
+the target remains locked out. Joining does not renew the lock: its deadline is
+left unchanged.
