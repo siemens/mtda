@@ -36,6 +36,7 @@ from typing import Dict, List, Optional, Tuple
 # Local imports
 import mtda.constants as CONSTS
 from mtda.constants import LEASE
+from mtda.session_id import split_raw
 
 TARGET_LOCKED = 'target is locked'
 
@@ -182,7 +183,8 @@ def _power_reason(state, storage):
 def _session_key(session):
     if not session:
         return session
-    return session.split('#', 1)[1] if '#' in session else session
+    _, key = split_raw(session)
+    return session if key is None else key
 
 
 def _session_matches(s1, s2):
@@ -190,12 +192,10 @@ def _session_matches(s1, s2):
         return True
     if not s1 or not s2:
         return False
-    k1 = s1.split('#', 1)[1] if '#' in s1 else None
-    k2 = s2.split('#', 1)[1] if '#' in s2 else None
+    n1, k1 = split_raw(s1)
+    n2, k2 = split_raw(s2)
     if k1 is not None and k2 is not None:
         return k1 == k2
-    n1 = s1.split('#', 1)[0]
-    n2 = s2.split('#', 1)[0]
     return n1 == n2
 
 
@@ -346,7 +346,7 @@ def _derive(state):
 
 
 def _session_owner(session):
-    return session.split('#')[0] if session else None
+    return split_raw(session)[0] if session else None
 
 
 def diff_events(old, new):
