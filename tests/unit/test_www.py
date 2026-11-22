@@ -19,6 +19,8 @@ from types import SimpleNamespace
 import grpc
 import pytest
 
+import mtda.constants as CONSTS
+
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 
 
@@ -249,6 +251,29 @@ def test_websocket_initializes_storage_list(mtda_www, make_handler):
                                         'owner': 'alice@laptop',
                                         'mine': False,
                                         'remaining': 60}}
+
+
+def test_websocket_session_key_change(mtda_www, make_handler, monkeypatch):
+    """A new key from the browser makes a new session "web@<ip>#<key>"."""
+    ws = make_handler(mtda_www.WebSocketHandler)
+    ws.request = SimpleNamespace(remote_ip='10.0.0.7')
+    ws._default_key = CONSTS.SESSION.DEFAULT_KEY
+    ws._subscribe_task = None
+    ws.session_id = 'web@10.0.0.7#default'
+    sent = []
+    ws._write = sent.append
+    monkeypatch.setattr(mtda_www.asyncio, 'create_task',
+                        lambda coro: coro.close())
+
+    ws.on_message('{"session-key": "s3cret"}')
+    assert ws.session_id == 'web@10.0.0.7#s3cret'
+    assert ws.credentials.name == 'web@10.0.0.7'
+    assert 's3cret' not in repr(ws.credentials)
+    assert sent == [{'session': {'id': 'web@10.0.0.7#s3cret',
+                                 'default_key': CONSTS.SESSION.DEFAULT_KEY}}]
+
+    ws.on_message('{"session-key": ""}')
+    assert ws.session_id == f'web@10.0.0.7#{CONSTS.SESSION.DEFAULT_KEY}'
 
 
 def test_websocket_initialize_locked_out(mtda_www, www_client, make_handler):

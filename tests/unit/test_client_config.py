@@ -254,8 +254,37 @@ def test_default_session_used_by_client(machine, write_config):
     c = Client(HOST, config_files=write_config(''))
     try:
         assert c.session() == Client._generate_session()
+        assert c.session_identity() == 'alice@laptop'
     finally:
         c.stop()
+
+
+def test_client_session_key_precedence(machine, monkeypatch, write_config):
+    path = write_config('[main]\nsession-key = fromcfg\n')
+    monkeypatch.delenv('MTDA_SESSION_KEY')
+    for kwargs, expected in (({}, 'alice@laptop#fromcfg'),
+                             ({'session_key': 'arg'}, 'alice@laptop#arg')):
+        c = Client(HOST, config_files=path, **kwargs)
+        try:
+            assert c.session() == expected
+        finally:
+            c.stop()
+
+
+def test_client_explicit_session(machine, write_config):
+    path = write_config('')
+    for kwargs, expected in (
+            ({'session': 'ci#secret'}, 'ci#secret'),
+            ({'session': 'ci-job-42'}, 'ci-job-42'),
+            ({'session': 'ci#old', 'session_key': 'new'}, 'ci#new'),
+            ({'session': 'ci-job-42', 'session_key': 'new'},
+             'ci-job-42#new')):
+        c = Client(HOST, config_files=path, **kwargs)
+        try:
+            assert c.session() == expected
+            assert c.session_identity() == expected.split('#', 1)[0]
+        finally:
+            c.stop()
 
 
 def test_cli_respects_config_remote(monkeypatch, write_config):

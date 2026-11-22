@@ -25,6 +25,7 @@ import logging
 import threading
 
 from mtda.client import Client
+from mtda.session_id import Credentials
 from mtda.utils import BmapUtils, Compression, SafeXml
 import mtda.constants as CONSTS
 import mtda.tls
@@ -309,16 +310,16 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
             if _rpc_code(e) == grpc.StatusCode.PERMISSION_DENIED:
                 # locked by another key: tell the browser instead
                 logger.debug("initialization of session "
-                             f"{self.session_id} denied: {e.details()}")
+                             f"{self.credentials.name} denied: {e.details()}")
                 await self._send_lock(self._write)
             else:
                 logger.warning("timeout during WebSocket for session "
-                               f"{self.session_id}.")
+                               f"{self.credentials.name}.")
                 self._write({"error": "timeout during WebSocket "
                              "initialization"})
         except Exception as e:
             logger.exception("Error during WebSocket initialization "
-                             f"for session {self.session_id}: {e}")
+                             f"for session {self.credentials.name}: {e}")
             self._write({"error": "Failed to initialize WebSocket: "
                          f"{e}"})
         finally:
@@ -331,7 +332,7 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
         try:
             self.write_message(message)
         except tornado.websocket.WebSocketClosedError:
-            logger.debug(f"www.ws: session {self.session_id} is closed")
+            logger.debug(f"www.ws: session {self.credentials.name} is closed")
 
     def send(self, message):
         """Send message to the browser, queued until it got the initial
@@ -350,17 +351,17 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
             write({"target-lock": info})
         except Exception as e:
             logger.debug("lock query failed for session "
-                         f"{self.session_id}: {e}")
+                         f"{self.credentials.name}: {e}")
 
     async def _remote(self, func, *args):
         try:
             await self.blocking_call(func, *args)
         except grpc.RpcError:
             logger.warning(f"timeout for {func.__name__} "
-                           f"for session {self.session_id}.")
+                           f"for session {self.credentials.name}.")
         except Exception as e:
             logger.exception(f"Error in {func.__name__} "
-                             f"for session {self.session_id}: {e}")
+                             f"for session {self.credentials.name}: {e}")
 
     async def _console_input(self, func, *args):
         # keep the order of the input (one call at a time)
@@ -371,20 +372,31 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
                     self._write({"target-lock-blocked": {"owner": locked_owner}})
             except grpc.RpcError:
                 logger.warning(f"timeout for {func.__name__} "
-                               f"for session {self.session_id}.")
+                               f"for session {self.credentials.name}.")
             except Exception as e:
                 logger.exception(f"Error in {func.__name__} "
-                                 f"for session {self.session_id}: {e}")
+                                 f"for session {self.credentials.name}: {e}")
+
+    @property
+    def session_id(self):
+        """Session of this browser as sent to the agent (<name>#<key>)."""
+        return self.credentials.to_wire()
+
+    @session_id.setter
+    def session_id(self, session):
+        self.credentials = Credentials.from_wire(session)
+
+    def _set_credentials(self, key):
+        remote_ip = self.request.remote_ip or 'unknown'
+        self.credentials = Credentials(f"web@{remote_ip}", key)
 
     def open(self):
-        remote_ip = self.request.remote_ip or 'unknown'
         default_key = self.application.settings.get('default_key') or CONSTS.SESSION.DEFAULT_KEY
-        key = self.get_argument('key', None) or default_key
-        self.session_id = f"web@{remote_ip}#{key}"
+        self._set_credentials(self.get_argument('key', None) or default_key)
         self._default_key = default_key
         self._closed = False
         self._subscribe_task = None
-        logger.debug(f"www.ws.open(sid={self.session_id})")
+        logger.debug(f"www.ws.open(sid={self.credentials.name})")
         self.set_nodelay(True)
         self._pending = []
         self._input_lock = asyncio.Lock()
@@ -441,7 +453,7 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
                 if e.code() == grpc.StatusCode.PERMISSION_DENIED:
                     # locked by another key: report the lock (the browser
                     # blocks its input) and retry less often until released
-                    logger.debug(f"subscription of session {self.session_id} "
+                    logger.debug(f"subscription of session {self.credentials.name} "
                                  f"denied: {e.details()}")
                     # the stream is denied once read (lock already sent)
                     if not lock_sent:
@@ -460,7 +472,7 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
             self._on_message(message)
         except Exception as e:
             logger.exception("Error handling message for session "
-                             f"{self.session_id}: {e}")
+                             f"{self.credentials.name}: {e}")
 
     def _on_message(self, message):
         @remote_call
@@ -479,20 +491,19 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
         loop = tornado.ioloop.IOLoop.current()
         if isinstance(message, bytes):
             logger.debug(f"www.ws.on_message({len(message)} bytes, "
-                         f"session={sid})")
+                         f"session={self.credentials.name})")
             sockets = self.application.settings['sockets']
             if sid in sockets:
                 sockets[sid].send(message)
             else:
-                logger.debug(f'no data socket for session {sid}!')
+                logger.debug('no data socket for session '
+                             f'{self.credentials.name}!')
         else:
             logger.debug(f"www.ws.on_message(message={message})")
             data = tornado.escape.json_decode(message)
             logger.debug(f"www.ws.on_message(data={data})")
             if 'session-key' in data:
-                key = data['session-key'] or self._default_key
-                remote_ip = self.request.remote_ip or 'unknown'
-                self.session_id = f"web@{remote_ip}#{key}"
+                self._set_credentials(data['session-key'] or self._default_key)
                 self._write({"session": {"id": self.session_id, "default_key": self._default_key}})
                 if self._subscribe_task:
                     self._subscribe_task.cancel()
@@ -1969,7 +1980,8 @@ class Service:
                         try:
                             await client.blocking_call(ping, session=sid)
                         except Exception as e:
-                            logger.debug(f"Keepalive ping failed for session {sid}: {e}")
+                            logger.debug("Keepalive ping failed for session "
+                                         f"{client.credentials.name}: {e}")
 
         asyncio.create_task(session_keepalive_loop())
 
