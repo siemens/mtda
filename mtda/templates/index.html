@@ -1009,8 +1009,7 @@ SPDX-License-Identifier: MIT
         const msg = document.getElementById("input-lock-message");
         if (!toast || !msg) return;
 
-        const owner = targetLockedOwner ? " by " + targetLockedOwner : "";
-        msg.textContent = `Target is locked${owner}. Input does not work currently.`;
+        msg.textContent = "Target is locked!";
 
         toast.classList.add("show");
 
@@ -1443,6 +1442,9 @@ SPDX-License-Identifier: MIT
       }
 
       let defaultSessionKey = 'default';
+                // input was denied: the local lock state may be stale
+                update_lock_ui(true, (message && message.owner) || targetLockedOwner,
+                               targetLockedReason, false);
       let targetLockedReason = null;
 
       function update_lock_ui(locked, owner, reason, mine) {

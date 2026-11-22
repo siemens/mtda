@@ -251,6 +251,78 @@ def test_websocket_initializes_storage_list(mtda_www, make_handler):
                                         'remaining': 60}}
 
 
+def test_websocket_initialize_locked_out(mtda_www, www_client, make_handler):
+    """A browser whose key is locked out gets the lock, not an error."""
+    def agent_version(**kwargs):
+        raise _RpcError(grpc.StatusCode.PERMISSION_DENIED,
+                        'target is locked by alice@laptop')
+
+    www_client.agent_version = agent_version
+    ws = make_handler(mtda_www.WebSocketHandler)
+    ws.session_id = 'web@127.0.0.1#other'
+    ws._pending = []
+    sent = []
+    ws._write = sent.append
+
+    asyncio.run(ws._initialize())
+
+    assert sent == [{'target-lock': {'locked': True,
+                                     'owner': 'alice@laptop',
+                                     'mine': False,
+                                     'remaining': 60}}]
+
+
+class _FakeChannel:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+
+class _DeniedStream:
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        raise grpc.aio.AioRpcError(grpc.StatusCode.PERMISSION_DENIED,
+                                   grpc.aio.Metadata(), grpc.aio.Metadata(),
+                                   details='target is locked by alice@laptop')
+
+
+def test_websocket_subscribe_locked_out(mtda_www, www_client, make_handler,
+                                        monkeypatch):
+    """A refused subscription reports the lock to the browser (no
+    "target-lock-blocked", kept for input) and is retried less often."""
+    www_client._config = SimpleNamespace(remote='localhost', ctrlport=5556)
+    monkeypatch.setattr(mtda_www.mtda.tls, 'build_aio_channel',
+                        lambda target, agent: _FakeChannel())
+    stub = SimpleNamespace(Subscribe=lambda request, metadata: _DeniedStream())
+    monkeypatch.setattr(mtda_www.mtda_pb2_grpc, 'MtdaServiceStub',
+                        lambda channel: stub)
+
+    ws = make_handler(mtda_www.WebSocketHandler)
+    ws.session_id = 'web@127.0.0.1#other'
+    ws._closed = False
+    ws._pending = None
+    sent = []
+    ws._write = sent.append
+
+    delays = []
+
+    async def sleep(delay):
+        delays.append(delay)
+        ws._closed = True
+
+    monkeypatch.setattr(mtda_www.asyncio, 'sleep', sleep)
+    asyncio.run(ws._subscribe_reader())
+
+    lock = {'target-lock': {'locked': True, 'owner': 'alice@laptop',
+                            'mine': False, 'remaining': 60}}
+    assert sent == [lock]
+    assert delays == [mtda_www.SUBSCRIBE_LOCKED_RETRY]
+
+
 def test_target_lock_and_unlock_handlers(mtda_www, www_client, call_handler):
     code, resp = call_handler(mtda_www.TargetLockHandler, {
         'session': 'web@127.0.0.1#abc',
