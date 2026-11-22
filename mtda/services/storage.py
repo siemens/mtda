@@ -21,8 +21,9 @@ from mtda.machine.power import TargetHooks
 from mtda.exceptions import MissingCowDeviceError, PowerError
 from mtda.blockdev import part_number
 from mtda.services import InstanceService
-from mtda.state import (FOREVER, Denied, LeaseInfo, Op,
-                        _session_matches, storage_locked)
+from mtda.session_id import as_session
+from mtda.state import (FOREVER, Denied, LeaseInfo, Op, same_owner,
+                        storage_locked)
 from mtda.storage import files
 from mtda.storage.mounts import copy_mounts, storage_mounts
 from mtda.storage.nbd import NbdAttachment, NbdExport
@@ -37,7 +38,7 @@ class LeaseResources:
 
     def __init__(self, kind, session):
         self.kind = kind
-        self.session = session
+        self.session = as_session(session)
         self.cleanup_fn = None
         self.request_fn = None
         self.attachment = None
@@ -265,7 +266,7 @@ class StorageService(InstanceService, TargetHooks):
     def session_ended(self, session, reason=None):
         """End the lease of session."""
         lease = self._lease
-        if lease is None or not _session_matches(lease.session, session):
+        if lease is None or not same_owner(lease.session, session):
             return
         if lease.kind == LEASE.WRITE:
             # If a session was writing to the shared storage device but
@@ -573,7 +574,7 @@ class StorageService(InstanceService, TargetHooks):
         with self._reserve(Op.MOUNT, session, 'mounting') as r:
             lease = self._lease
             if (lease is not None and lease.kind == LEASE.MOUNT and
-                    lease.session == session):
+                    same_owner(lease.session, session)):
                 # mount other partitions
                 if readonly is False and lease.attachment.readonly:
                     raise RuntimeError('shared storage mounted read-only')
@@ -637,12 +638,12 @@ class StorageService(InstanceService, TargetHooks):
         state = self._state()
         lease = state.lease if state is not None else None
         own = (lease is not None and lease.kind == LEASE.MOUNT and
-               lease.session == session)
+               same_owner(lease.session, session))
         with self._reserve(Op.MOUNT if own else Op.LEASE_COPY, session,
                            'copying') as r:
             lease = self._lease
             if (lease is not None and lease.kind == LEASE.MOUNT and
-                    lease.session == session):
+                    same_owner(lease.session, session)):
                 # copy to/from the partitions mounted by the session
                 if readonly is False and lease.attachment.readonly:
                     raise RuntimeError('shared storage mounted read-only')

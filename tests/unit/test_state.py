@@ -14,6 +14,7 @@ import pytest
 
 import mtda.constants as CONSTS
 from mtda.constants import LEASE
+from mtda.session_id import Session
 from mtda.state import (Busy, Denied, LeaseInfo, Op,
                         OutletState, PowerState, State, StorageState,
                         deny_reason, diff_events,
@@ -30,7 +31,8 @@ def make(power=OFF, location=HOST, hotplug=False, lease=None, owner=None,
     """State with the power of the target and a single storage."""
     return State(power=PowerState(power),
                  storages={name: StorageState(location, hotplug, lease)},
-                 owner=owner, stopping=stopping)
+                 owner=None if owner is None else Session.parse(owner),
+                 stopping=stopping)
 
 
 def mount(session=ALICE):
@@ -230,6 +232,24 @@ def test_holder_by_key():
     assert deny_reason(state, Op.RELEASE, 'user3@host3#other-key', 'storage') == in_use(lease)
 
 
+def test_anonymous_holder_by_name():
+    # Anonymous sessions only share lease ownership with the same name
+    lease = LeaseInfo(LEASE.MOUNT, Session('alice@pc'))
+    state = make(lease=lease)
+    assert deny_reason(state, Op.MOUNT, Session('alice@pc'), 'storage') is None
+    assert deny_reason(state, Op.MOUNT, Session('bob@pc2'), 'storage') == in_use(lease)
+    assert deny_reason(state, Op.RELEASE, Session('alice@pc'), 'storage') is None
+    assert deny_reason(state, Op.RELEASE, Session('bob@pc2'), 'storage') == in_use(lease)
+
+
+def test_lease_of_the_agent():
+    # leases taken by the agent itself (no session) are only its own
+    lease = LeaseInfo(LEASE.MOUNT)
+    state = make(lease=lease)
+    assert deny_reason(state, Op.RELEASE, None, 'storage') is None
+    assert deny_reason(state, Op.RELEASE, Session('alice', 'k1'), 'storage') == in_use(lease)
+
+
 def test_storage_locked():
     assert storage_locked(make(), 'storage') is None
     assert storage_locked(make(power=ON, location=TARGET),
@@ -267,10 +287,15 @@ def test_diff_events_lock_reason_changed():
 
 
 def test_diff_events_session_lock():
-    assert diff_events(State(), State(owner=ALICE)) == [
+    alice, bob = Session(ALICE, 'k1'), Session(BOB, 'k2')
+    assert diff_events(State(), State(owner=alice)) == [
         ('SESSION', f'LOCKED {ALICE}')]
-    assert diff_events(State(owner=ALICE), State(owner=BOB)) == [
+    assert diff_events(State(owner=alice), State(owner=bob)) == [
         ('SESSION', f'UNLOCKED {ALICE}'), ('SESSION', f'LOCKED {BOB}')]
+    # the owner renewing the lock under another name
+    assert diff_events(State(owner=alice), State(owner=Session(BOB, 'k1'))) \
+        == [('SESSION', f'UNLOCKED {ALICE}'), ('SESSION', f'LOCKED {BOB}')]
+    assert diff_events(State(owner=alice), State(owner=alice)) == []
 
 
 def test_diff_events_ignore_transitions_and_new_resources():

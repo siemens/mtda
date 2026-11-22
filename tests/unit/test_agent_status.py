@@ -72,7 +72,7 @@ def test_storage_lease_in_state(server):
 
     lease(LeaseInfo(CONSTS.LEASE.MOUNT, 'alice'))
     state = _components(server)[('storage', 'primary')]['state']
-    assert state == 'HOST (mounted by alice)'
+    assert state == 'HOST (mounted by alice#anonymous)'
     lease(None)
 
 

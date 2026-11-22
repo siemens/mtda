@@ -193,7 +193,7 @@ class GateInterceptor(grpc.ServerInterceptor):
             register the call: (context for the servicer, registry handle)."""
             session = _resolve_session(context)
             try:
-                check(self.agent.state, str(session), rpc_name)
+                check(self.agent.state, session, rpc_name)
             except LockDenied as e:
                 context.abort(grpc.StatusCode.PERMISSION_DENIED, str(e))
             context = _SessionContext(context, session)

@@ -126,7 +126,7 @@ def test_unknown_console(running_server):
 def test_console_service_has_no_lock_checks(running_server):
     s = running_server
     debug = attach_console(s, 'debug').logger
-    s.target_lock(session=OWNER)
+    s.target_lock(session='alice#key-alice')
     # Services no longer check target lock; enforcement is at the gRPC gate
     assert s.console_send('x', session=OTHER, name='debug') == 1
     assert debug.written == [b'x']

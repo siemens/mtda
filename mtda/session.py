@@ -14,7 +14,7 @@ import time
 import threading
 
 import mtda.constants as CONSTS
-from mtda.session_id import Session
+from mtda.session_id import Session, as_session
 
 
 class SessionManager:
@@ -33,7 +33,8 @@ class SessionManager:
 
     The sessions that were active within the session timeout are given by
     active_sessions(): the target lock is refused while sessions of other
-    keys are active (see Server.target_lock()).
+    owners are active (see Server.target_lock()). Sessions are tracked as
+    Session objects (see resolve()).
 
     The sessions of the callers are resolved by resolve(): their keys are
     hashed with a secret of the manager, new for each start of the agent
@@ -151,6 +152,7 @@ class SessionManager:
         result = False
 
         # Register new session
+        session = as_session(session)
         if session is not None:
             if session not in self._sessions:
                 self._new.append(session)
@@ -161,24 +163,19 @@ class SessionManager:
         self.mtda.debug(4, f"session._ping: {result}")
         return result
 
-    def active_sessions(self, exclude_key=None):
+    def active_sessions(self, exclude=None):
         """(session, idle seconds) of the sessions active within the
         session timeout (whether or not check() already removed the
-        expired ones), least idle first. The sessions of exclude_key are
-        left out."""
-        from mtda.access import split_session
-
+        expired ones), least idle first. The sessions of the owner of
+        exclude (see Session.same_owner()) are left out."""
+        exclude = as_session(exclude)
         now = time.monotonic()
         result = []
         with self._lock:
             for s, deadline in self._sessions.items():
                 if deadline <= now:
                     continue
-                try:
-                    _, key = split_session(s)
-                except ValueError:
-                    key = s
-                if exclude_key is not None and key == exclude_key:
+                if exclude is not None and exclude.same_owner(s):
                     continue
                 idle = max(0.0, now - self._last_seen.get(s, now))
                 result.append((s, idle))

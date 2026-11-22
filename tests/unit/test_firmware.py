@@ -143,7 +143,7 @@ def test_firmware_refused_while_storage_leased(firmware_server):
     s.state.set_storage('storage', lease=LeaseInfo('mount', 'alice'))
     events.clear()
     with pytest.raises(Denied, match=r'cannot change firmware: shared '
-                                     r'storage in use \(mounted by alice\)'):
+                                     r'storage in use \(mounted by alice#anonymous\)'):
         s.target_firmware('efi')
     # refused before anything was done
     assert events == []

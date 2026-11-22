@@ -17,6 +17,7 @@ import pytest
 import mtda.constants as CONSTS
 from mtda.constants import LEASE
 
+from mtda.session_id import Session
 from mtda.state import Denied
 
 from conftest import FakeAttachment, FakeContext, make_storage_server, run_with_timeout
@@ -24,6 +25,8 @@ from conftest import lease as make_lease
 
 OWNER = 'owner'
 OTHER = 'other'
+# OWNER as seen by the agent (no key: anonymous)
+OWNER_SESSION = Session.parse(OWNER)
 
 
 @pytest.fixture
@@ -60,7 +63,7 @@ def test_mount_attaches_to_host(server, fake_nbd):
     assert fake_nbd == [('/dev/nbd0p1', paths[0], False),
                         ('/dev/nbd0p2', paths[1], False)]
     lease = s.storage_service.lease
-    assert (lease.kind, lease.session) == (LEASE.MOUNT, OWNER)
+    assert (lease.kind, lease.session) == (LEASE.MOUNT, OWNER_SESSION)
     assert FakeAttachment.attached[0].medium.path == '/dev/fake-primary'
 
 
@@ -137,7 +140,7 @@ def test_lock_events_name_lease(server, fake_nbd):
     s.notify = lambda what, info: events.append(info)
     s.storage_mount('p1', session=OWNER)
     assert f'primary {CONSTS.STORAGE.LOCKED} shared storage in use ' \
-           f'(mounted by {OWNER})' in events
+           f'(mounted by {OWNER_SESSION})' in events
 
 
 def test_release_by_owner(server, fake_nbd):
@@ -159,13 +162,30 @@ def test_release_by_other_session(server, fake_nbd):
     assert s.storage_service.lease is None
 
 
+def test_anonymous_sessions_do_not_share_leases(server, fake_nbd):
+    """Anonymous sessions only own the leases taken under their name, unlike
+    sessions sharing a key."""
+    s = server
+    alice, bob = 'alice@pc#anonymous', 'bob@pc2#anonymous'
+    s.storage_mount('p1', session=alice)
+    with pytest.raises(RuntimeError, match='in use'):
+        s.storage_mount('p2', session=bob)
+    with pytest.raises(RuntimeError, match=f'mounted by {alice}'):
+        s.storage_service.release(session=bob)
+    assert s.storage_service.lease is not None
+    # alice may still mount more partitions and release her own mount
+    assert s.storage_mount('p2', session=alice)[0].endswith('/p2')
+    assert s.storage_service.release(session=alice) is True
+    assert s.storage_service.lease is None
+
+
 def test_to_target_refused_while_mounted(server, fake_nbd):
     s = server
     s.storage_mount(session=OWNER)
     with pytest.raises(Denied, match=f'mounted by {OWNER}'):
         s.storage_to_target(session=OTHER)
     # refused to the owner too
-    with pytest.raises(Denied, match=f"mounted by {OWNER}\\), run 'storage "
+    with pytest.raises(Denied, match=f"mounted by {OWNER_SESSION}\\), run 'storage "
                                      "umount' first"):
         s.storage_to_target(session=OWNER)
     with pytest.raises(Denied, match=f'mounted by {OWNER}'):
@@ -188,7 +208,7 @@ def test_power_on_refused_while_mounted(server, fake_nbd):
     assert s.target_status() == CONSTS.POWER.OFF
     # nothing was released
     lease = s.storage_service.lease
-    assert (lease.kind, lease.session) == (LEASE.MOUNT, OWNER)
+    assert (lease.kind, lease.session) == (LEASE.MOUNT, OWNER_SESSION)
     assert len(fake_nbd) == 2
     assert s.storage.calls == calls
     assert s.storage_status()[0] == CONSTS.STORAGE.ON_HOST
@@ -421,7 +441,7 @@ def test_inactive_session_ends_mount(server, fake_nbd):
     assert s.storage_service.lease is None
     assert fake_nbd == []
     assert events == [f'primary {CONSTS.STORAGE.RELEASED} mount session '
-                      f'{OWNER} inactive',
+                      f'{OWNER_SESSION} inactive',
                       f'primary {CONSTS.STORAGE.UNLOCKED} '
                       f'{CONSTS.STORAGE.ON_HOST}']
 
@@ -436,7 +456,7 @@ def test_inactive_session_ends_export(hotplug):
     lease.request_fn = lambda reason: calls.append(reason)
     lease.cleanup_fn = lambda: calls.append('cleanup')
     s.session_event(f'{CONSTS.SESSION.INACTIVE} {OWNER}')
-    assert calls == [f'session {OWNER} inactive', 'cleanup']
+    assert calls == [f'session {OWNER_SESSION} inactive', 'cleanup']
     assert service.lease is None
 
 
@@ -525,7 +545,7 @@ def test_events_derived_from_state(server, fake_nbd):
     s.target_off(session=OWNER)
     assert events == [
         'STORAGE primary HOST',
-        f'STORAGE primary LOCKED shared storage in use (mounted by {OWNER})',
+        f'STORAGE primary LOCKED shared storage in use (mounted by {OWNER_SESSION})',
         f'STORAGE primary RELEASED mount released by {OWNER}',
         'STORAGE primary UNLOCKED HOST',
         'STORAGE primary TARGET',

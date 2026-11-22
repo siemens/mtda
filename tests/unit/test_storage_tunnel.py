@@ -22,6 +22,7 @@ import pytest
 import mtda.constants as CONSTS
 from mtda.constants import LEASE
 from mtda.grpc import mtda_pb2
+from mtda.session_id import Session
 from mtda.storage.medium import Medium
 
 from conftest import (FakeTunnel, RelayContext, Requests, lease,
@@ -90,7 +91,7 @@ def test_export(server, tmp_path):
     assert export.path == str(tmp_path / 'run' / 'nbd' / 'storage.sock')
     assert s.storage_status()[0] == CONSTS.STORAGE.ON_HOST
     lease = s.storage_service.lease
-    assert (lease.kind, lease.session) == (LEASE.EXPORT, OWNER)
+    assert (lease.kind, lease.session) == (LEASE.EXPORT, Session.parse(OWNER))
     assert s.storage_locked(session=OTHER) is True
     with pytest.raises(RuntimeError, match=f'exported to {OWNER}'):
         s.storage_mount(session=OTHER)

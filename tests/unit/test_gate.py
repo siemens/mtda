@@ -69,13 +69,15 @@ def test_gate_rejects_missing_metadata(grpc_gate):
 
 @pytest.fixture
 def seen_sessions(running_server, monkeypatch):
-    """Sessions TargetStatus is called with by the servicer."""
+    """Sessions TargetStatus is called with by the servicer (in their
+    published form)."""
     s = running_server
     seen = []
     status = s.target_status
 
     def target_status(session=None, **kwargs):
-        seen.append(session)
+        assert isinstance(session, Session)
+        seen.append(str(session))
         return status(session=session, **kwargs)
 
     monkeypatch.setattr(s, 'target_status', target_status)

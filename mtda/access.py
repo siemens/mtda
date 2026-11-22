@@ -10,7 +10,7 @@
 # ---------------------------------------------------------------------------
 
 import time
-from mtda.session_id import split_raw
+from mtda.session_id import as_session, split_raw
 from mtda.state import Denied
 
 
@@ -76,18 +76,21 @@ _ALWAYS_ALLOWED = frozenset({'TargetUnlock', 'TargetOwner'})
 def check(state, session, rpc):
     """Check whether session is permitted to invoke rpc in state.
 
-    Raises LockDenied if the target is locked, the caller's key does
-    not match the owner key, and the rpc is neither TargetUnlock nor
-    TargetOwner.
+    Raises LockDenied if the target is locked, the caller is not the
+    owner of the lock (see Session.same_owner()) and the rpc is neither
+    TargetUnlock nor TargetOwner.
     """
-    name, key = split_session(session)
+    session = as_session(session)
+    if session is None:
+        raise ValueError("missing session token")
     if hasattr(state, 'snapshot'):
         state = state.snapshot()
-    if state.owner is None:
+    owner = state.owner
+    if owner is None:
         return
-    if state.owner == key:
+    if owner.same_owner(session):
         return
     if rpc in _ALWAYS_ALLOWED:
         return
-    raise LockDenied(state.owner_name, state.owner_deadline,
+    raise LockDenied(owner.name, state.owner_deadline,
                      reason=getattr(state, 'owner_reason', None))

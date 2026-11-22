@@ -25,8 +25,8 @@ import grpc
 import pytest
 from PIL import Image
 
-import mtda.constants as CONSTS
 from mtda.grpc import mtda_pb2
+from mtda.session_id import Session
 from mtda.video import vnc
 
 from conftest import RelayContext, Requests
@@ -34,7 +34,7 @@ from conftest import RelayContext, Requests
 OWNER = 'owner'
 OTHER = 'other'
 # session of OWNER as resolved by the gate (no key: anonymous)
-GATE_OWNER = f'{OWNER}#{CONSTS.SESSION.ANONYMOUS}'
+GATE_OWNER = Session(OWNER)
 
 
 def jpeg(size=(64, 48), color=(255, 0, 0)):
