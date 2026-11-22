@@ -287,7 +287,7 @@ class StorageService(InstanceService, TargetHooks):
     def event(self, status, reason=""):
         """Publish an event describing an action on the storage."""
         if reason:
-            status = status + " " + reason
+            status = f'{status} {reason}'
         self.server.notify(CONSTS.EVENTS.STORAGE, f'{self.name} {status}')
 
     def notify_write(self, size=0, seek=0, mapped=0):
