@@ -589,12 +589,12 @@ def test_relay_without_video(make_server):
 # -- end to end ---------------------------------------------------------------
 
 @pytest.fixture
-def agent(make_server):
+def agent(running_server):
     """A gRPC server whose video is a FakeVideo."""
     from mtda.grpc import mtda_pb2_grpc
     from mtda.grpc.gate import GateInterceptor
     from mtda.grpc.servicer import MtdaServicer
-    s = make_server()
+    s = running_server
     s.video = FakeVideo(s)
     server = grpc.server(concurrent.futures.ThreadPoolExecutor(
         max_workers=8), interceptors=[GateInterceptor(s)])
@@ -603,6 +603,7 @@ def agent(make_server):
     server.start()
     yield s
     server.stop(grace=1)
+    s.video = None
 
 
 @pytest.fixture
@@ -652,13 +653,13 @@ def test_local_proxy(agent, client, monkeypatch):
 
 
 @pytest.mark.slow
-def test_video_tunnel_refused(make_server, write_config):
+def test_video_tunnel_refused(running_server, write_config):
     """The error of the agent is reported."""
     from mtda.client import Client
     from mtda.grpc import mtda_pb2_grpc
     from mtda.grpc.gate import GateInterceptor
     from mtda.grpc.servicer import MtdaServicer
-    s = make_server()
+    s = running_server
     server = grpc.server(concurrent.futures.ThreadPoolExecutor(
         max_workers=4), interceptors=[GateInterceptor(s)])
     mtda_pb2_grpc.add_MtdaServiceServicer_to_server(MtdaServicer(s), server)

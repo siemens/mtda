@@ -224,3 +224,33 @@ def test_active_sessions_forgets_inactive_sessions(manager, clock):
     manager.check()
     assert manager.active_sessions() == []
     assert manager._last_seen == {}
+
+
+def test_resolve_hashes_key(manager):
+    alice = manager.resolve('alice@pc#key-alice')
+    assert alice.name == 'alice@pc'
+    assert len(alice.key_id) == 16 and 'key-alice' not in str(alice)
+    assert not alice.verified
+    assert manager.resolve('bob@pc#key-alice').key_id == alice.key_id
+    assert manager.resolve('alice@pc#key-bob').key_id != alice.key_id
+
+
+@pytest.mark.parametrize('raw', ['alice', 'alice#', 'alice#default'])
+def test_resolve_anonymous(manager, raw):
+    session = manager.resolve(raw)
+    assert session.name == 'alice'
+    assert session.anonymous
+
+
+def test_resolve_identity(manager):
+    session = manager.resolve('alice@pc#key-alice', identity='cert:alice')
+    assert session.name == 'cert:alice'
+    assert session.verified
+    assert session.key_id == manager.resolve('alice@pc#key-alice').key_id
+
+
+def test_resolve_secret_per_manager(recorder, clock):
+    a = SessionManager(recorder, SESSION_TIMEOUT)
+    b = SessionManager(recorder, SESSION_TIMEOUT)
+    assert (a.resolve('alice#key-alice').key_id
+            != b.resolve('alice#key-alice').key_id)

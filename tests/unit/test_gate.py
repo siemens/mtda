@@ -21,6 +21,7 @@ from mtda.grpc import mtda_pb2, mtda_pb2_grpc
 from mtda.grpc.gate import (CallRegistry, GateInterceptor,
                             _SessionContext, derive_session)
 from mtda.grpc.servicer import MtdaServicer
+from mtda.session_id import Session
 
 
 @contextlib.contextmanager
@@ -97,7 +98,7 @@ def test_gate_hashes_session_key(grpc_gate, seen_sessions):
         stub.TargetStatus(mtda_pb2.Empty(), metadata=[('mtda-session', raw)],
                           timeout=5)
     alice, admin, bob = seen_sessions
-    assert alice == derive_session('alice', 'key-alice', s.session_secret)
+    assert alice == str(s.sessions.resolve('alice#key-alice'))
     name, key = alice.split('#')
     assert name == 'alice'
     assert len(key) == 16 and int(key, 16) >= 0
@@ -132,7 +133,7 @@ def test_gate_events_do_not_reveal_keys(grpc_gate):
             events.append(q.get()[1].decode('utf-8'))
     finally:
         s.unsubscribe(q)
-    session = derive_session('alice', 'key-alice', s.session_secret)
+    session = s.sessions.resolve('alice#key-alice')
     assert f'SESSION ACTIVE {session}' in events
     assert 'SESSION LOCKED alice' in events
     assert not [e for e in events if 'key-alice' in e]
@@ -150,7 +151,7 @@ def test_gate_proxy_identity(proxy_gate, seen_sessions):
                       metadata=[('mtda-session', 'alice#key-alice'),
                                 CAROL_CERT],
                       timeout=5)
-    key = derive_session('alice', 'key-alice', s.session_secret).split('#')[1]
+    key = s.sessions.resolve('alice#key-alice').key_id
     assert seen_sessions == [f'cert:carol#{key}']
     assert s.warnings == []
 
@@ -164,11 +165,51 @@ def test_gate_proxy_identity_missing(proxy_gate, seen_sessions):
         stub.TargetStatus(mtda_pb2.Empty(),
                           metadata=[('mtda-session', 'alice#key-alice')],
                           timeout=5)
-    key = derive_session('alice', 'key-alice', s.session_secret).split('#')[1]
+    key = s.sessions.resolve('alice#key-alice').key_id
     assert seen_sessions == [f'unverified:alice#{key}'] * 2
     assert len(s.warnings) == 1
     assert 'x-forwarded-tls-client-cert-info' in s.warnings[0]
     assert "'unverified:alice'" in s.warnings[0]
+
+
+@pytest.fixture
+def registered(running_server, monkeypatch):
+    """Sessions the gate registers the calls with."""
+    registry = running_server.call_registry
+    seen = []
+    register = registry.register
+
+    def record(session, context):
+        seen.append(session)
+        return register(session, context)
+
+    monkeypatch.setattr(registry, 'register', record)
+    return seen
+
+
+def test_gate_registers_session(grpc_gate, registered):
+    s, stub, _ = grpc_gate
+    stub.TargetStatus(mtda_pb2.Empty(),
+                      metadata=[('mtda-session', 'alice#key-alice')],
+                      timeout=5)
+    assert registered == [s.sessions.resolve('alice#key-alice')]
+    assert registered[0].verified is False
+
+
+def test_gate_proxy_identity_verified(proxy_gate, registered):
+    """Only sessions named after a forwarded identity are verified."""
+    s, stub, _ = proxy_gate
+    stub.TargetStatus(mtda_pb2.Empty(),
+                      metadata=[('mtda-session', 'alice#key-alice'),
+                                CAROL_CERT],
+                      timeout=5)
+    stub.TargetStatus(mtda_pb2.Empty(),
+                      metadata=[('mtda-session', 'alice#key-alice')],
+                      timeout=5)
+    carol, alice = registered
+    assert carol.name == 'cert:carol' and carol.verified is True
+    assert alice.name == 'unverified:alice' and alice.verified is False
+    assert carol.key_id == alice.key_id
 
 
 def test_gate_proxy_identity_not_forgeable(proxy_gate, seen_sessions):
@@ -237,8 +278,9 @@ def test_session_context_delegates():
             return (('mtda-session', 'alice#key-alice'),)
 
     inner = Context()
-    context = _SessionContext(inner, 'alice#0123456789abcdef')
-    assert context.mtda_session == 'alice#0123456789abcdef'
+    session = Session('alice', '0123456789abcdef')
+    context = _SessionContext(inner, session)
+    assert context.mtda_session is session
     assert context.is_active() is True
     assert context.invocation_metadata() == inner.invocation_metadata()
     context.abort(grpc.StatusCode.INTERNAL, 'boom')
@@ -482,9 +524,9 @@ def test_call_registry_cancel_and_clean():
     c2 = FakeContext()
     c3 = FakeContext()
 
-    registry.register('alice#k1', c1)
-    registry.register('bob#k1', c2)
-    registry.register('charlie#k2', c3)
+    registry.register(Session('alice', 'k1'), c1)
+    registry.register(Session('bob', 'k1'), c2)
+    registry.register(Session('charlie', 'k2'), c3)
 
     # Cancel key != k1
     cancelled = registry.cancel(lambda k: k != 'k1')

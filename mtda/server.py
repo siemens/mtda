@@ -11,7 +11,6 @@
 
 # System imports
 import os
-import secrets
 import socket
 import sys
 import threading
@@ -107,10 +106,6 @@ class Server:
         # mtda.state), shared by the machine and the services
         self.state = AgentState(self)
         self.call_registry = CallRegistry()
-        # secret keying the hash of the session keys (see
-        # mtda.grpc.gate.derive_session): new on each start, sessions and
-        # locks are not kept across restarts
-        self.session_secret = secrets.token_bytes(32)
         self.state.add_lock_listener(self._on_lock_change)
 
         # drivers and the services built on top of them: services register
@@ -1031,6 +1026,11 @@ class Server:
             self._subscribers.clear()
 
     # -- sessions ------------------------------------------------------------
+
+    @property
+    def sessions(self):
+        """SessionManager of the agent (None until started)."""
+        return self._session_manager
 
     def session_check(self):
         self.debug(4, "server.session_check()")

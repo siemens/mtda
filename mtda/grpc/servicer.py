@@ -28,8 +28,10 @@ import mtda.tls
 
 def _session(context):
     """Session of the call, as resolved by the gate (see
-    mtda.grpc.gate.GateInterceptor)."""
-    return getattr(context, 'mtda_session', None)
+    mtda.grpc.gate.GateInterceptor), in its published form
+    "<name>#<key_id>"."""
+    session = getattr(context, 'mtda_session', None)
+    return None if session is None else str(session)
 
 
 def _name(request):
