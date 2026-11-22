@@ -19,6 +19,7 @@ from cli_fakes import FakeClient, invoke
 from conftest import FakeStorage, attach_storage
 from mtda.client import _GrpcImpl
 from mtda.grpc import mtda_pb2
+from mtda.session_id import Session
 from mtda.state import LeaseInfo
 
 
@@ -70,7 +71,7 @@ def test_storage_lease_in_state(server):
             return dataclasses.replace(state, storages=storages)
         server.state.update(change)
 
-    lease(LeaseInfo(CONSTS.LEASE.MOUNT, 'alice'))
+    lease(LeaseInfo(CONSTS.LEASE.MOUNT, Session('alice')))
     state = _components(server)[('storage', 'primary')]['state']
     assert state == 'HOST (mounted by alice#anonymous)'
     lease(None)

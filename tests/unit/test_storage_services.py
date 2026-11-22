@@ -18,9 +18,10 @@ from conftest import (FakeBackend, FakeContext, Function, _fake_gadget,
                       make_storage_server, run_with_timeout)
 
 import mtda.constants as CONSTS
+from mtda.session_id import Session
 
-OWNER = 'alice'
-OTHER = 'bob'
+OWNER = Session('alice')
+OTHER = Session('bob')
 
 
 @pytest.fixture
@@ -179,7 +180,6 @@ def test_storage_attached_on_power_on(storage_server):
 
 
 def test_opened_storage_refuses_power_on(storage_server, monkeypatch):
-    from mtda.session_id import Session
     from mtda.state import Denied
     s = storage_server
     log = []
@@ -189,7 +189,7 @@ def test_opened_storage_refuses_power_on(storage_server, monkeypatch):
     # refused to the session writing it as well
     for session in (OWNER, OTHER):
         with pytest.raises(Denied, match=r'shared storage in use \(written '
-                                         f'by {Session.parse(OWNER)}\\)'):
+                                         f'by {OWNER}\\)'):
             s.target_on(session=session)
     assert log == []
     assert s.target_status() == CONSTS.POWER.OFF

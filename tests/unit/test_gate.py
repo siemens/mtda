@@ -18,8 +18,7 @@ import pytest
 import mtda.constants as CONSTS
 from mtda.access import KeyRequired
 from mtda.grpc import mtda_pb2, mtda_pb2_grpc
-from mtda.grpc.gate import (CallRegistry, GateInterceptor,
-                            _SessionContext, derive_session)
+from mtda.grpc.gate import CallRegistry, GateInterceptor, _SessionContext
 from mtda.grpc.servicer import MtdaServicer
 from mtda.session_id import Session
 
@@ -108,16 +107,6 @@ def test_gate_hashes_session_key(grpc_gate, seen_sessions):
     # the same key from another name yields the same key, other keys not
     assert admin == f'admin@host#{key}'
     assert bob.split('#')[1] != key
-
-
-def test_derive_session():
-    secret = b'1' * 32
-    assert derive_session('alice', None, secret) == 'alice#anonymous'
-    assert derive_session('alice', '', secret) == 'alice#anonymous'
-    assert derive_session('alice', 'default', secret) == 'alice#anonymous'
-    key = derive_session('alice', 'k', secret).split('#')[1]
-    assert derive_session('bob', 'k', secret) == f'bob#{key}'
-    assert derive_session('alice', 'k', b'2' * 32) != f'alice#{key}'
 
 
 def test_gate_events_do_not_reveal_keys(grpc_gate):

@@ -137,7 +137,7 @@ class SESSION:
     LOCKED = "LOCKED"
     UNLOCKED = "UNLOCKED"
     # session key of the clients that did not configure one: these
-    # sessions are anonymous (see mtda.grpc.gate.derive_session)
+    # sessions are anonymous (see mtda.session_id.Session.hash_key)
     DEFAULT_KEY = "default"
     # key the agent gives to anonymous sessions
     ANONYMOUS = "anonymous"

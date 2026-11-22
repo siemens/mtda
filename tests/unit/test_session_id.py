@@ -10,13 +10,14 @@
 # ---------------------------------------------------------------------------
 
 import dataclasses
+import hashlib
+import hmac
 
 import pytest
 
 import mtda.constants as CONSTS
-from mtda.grpc.gate import derive_session
-from mtda.session_id import (Credentials, Session, as_session,
-                             default_name, sanitize_name, split_raw, to_wire)
+from mtda.session_id import (Credentials, Session, default_name,
+                             sanitize_name, split_raw, to_wire)
 
 SECRET = b'0123456789abcdef0123456789abcdef'
 ANONYMOUS = CONSTS.SESSION.ANONYMOUS
@@ -101,10 +102,11 @@ def test_default_name(machine, monkeypatch):
 
 # Session
 
-def test_session_hash_matches_derive_session():
+def test_session_hash_is_hmac_of_key():
     for key in ('secret', 'k#ey', 'x'):
         session = Session.from_wire(f'alice@pc#{key}', SECRET)
-        assert str(session) == derive_session('alice@pc', key, SECRET)
+        digest = hmac.new(SECRET, key.encode(), hashlib.sha256).hexdigest()
+        assert str(session) == f'alice@pc#{digest[:16]}'
         assert len(session.key_id) == 16
         assert session.key_id != key
 
@@ -191,13 +193,3 @@ def test_same_owner_anonymous():
     assert alice.same_owner(alice2)
     assert not alice.same_owner(bob)
     assert not bob.same_owner(alice)
-
-
-def test_as_session():
-    session = Session('alice@pc', 'abc')
-    assert as_session(None) is None
-    assert as_session(session) is session
-    assert as_session('alice@pc#abc') == session
-    assert as_session('ci-job-42') == Session('ci-job-42', ANONYMOUS)
-    with pytest.raises(TypeError):
-        as_session(42)

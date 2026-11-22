@@ -28,8 +28,8 @@ from mtda.storage.medium import Medium
 from conftest import (FakeTunnel, RelayContext, Requests, lease,
                       make_storage_server, run_with_timeout)
 
-OWNER = 'owner'
-OTHER = 'other'
+OWNER = Session('owner')
+OTHER = Session('other')
 
 
 def open_msg(name='', readonly=False):
@@ -91,7 +91,7 @@ def test_export(server, tmp_path):
     assert export.path == str(tmp_path / 'run' / 'nbd' / 'storage.sock')
     assert s.storage_status()[0] == CONSTS.STORAGE.ON_HOST
     lease = s.storage_service.lease
-    assert (lease.kind, lease.session) == (LEASE.EXPORT, Session.parse(OWNER))
+    assert (lease.kind, lease.session) == (LEASE.EXPORT, OWNER)
     assert s.storage_locked(session=OTHER) is True
     with pytest.raises(RuntimeError, match=f'exported to {OWNER}'):
         s.storage_mount(session=OTHER)
@@ -179,7 +179,7 @@ def agent(make_server, tmp_path, monkeypatch):
 @pytest.mark.slow
 def test_tunnel_end_to_end(agent, write_config, tmp_path):
     from mtda.client import Client
-    client = Client(f'127.0.0.1:{agent.port}', session=OWNER,
+    client = Client(f'127.0.0.1:{agent.port}', session=OWNER.name,
                     config_files=write_config(''))
     path = str(tmp_path / 'client' / 'nbd.sock')
     tunnel = client.storage_tunnel(path)
@@ -211,7 +211,7 @@ def test_tunnel_end_to_end(agent, write_config, tmp_path):
 def test_tunnel_refused(agent, write_config, tmp_path):
     from mtda.client import Client
     lease(agent.storage_service, session=OTHER)
-    client = Client(f'127.0.0.1:{agent.port}', session=OWNER,
+    client = Client(f'127.0.0.1:{agent.port}', session=OWNER.name,
                     config_files=write_config(''))
     try:
         with pytest.raises(RuntimeError, match=f'written by {OTHER}'):
@@ -223,7 +223,7 @@ def test_tunnel_refused(agent, write_config, tmp_path):
 @pytest.mark.slow
 def test_tunnel_release_requested(agent, write_config, tmp_path):
     from mtda.client import Client
-    client = Client(f'127.0.0.1:{agent.port}', session=OWNER,
+    client = Client(f'127.0.0.1:{agent.port}', session=OWNER.name,
                     config_files=write_config(''))
     path = str(tmp_path / 'nbd.sock')
     tunnel = client.storage_tunnel(path)
@@ -258,7 +258,7 @@ def test_agent_stop_releases_tunnel(agent, write_config, tmp_path):
     """Before the agent stops, the clients are asked to release their
     exports while their data may still be written."""
     from mtda.client import Client
-    client = Client(f'127.0.0.1:{agent.port}', session=OWNER,
+    client = Client(f'127.0.0.1:{agent.port}', session=OWNER.name,
                     config_files=write_config(''))
     path = str(tmp_path / 'nbd.sock')
     tunnel = client.storage_tunnel(path)
@@ -290,7 +290,7 @@ def test_tunnel_forced_release(agent, write_config, tmp_path):
     """A storage released by force by another session: its client is told
     why before the tunnel closes."""
     from mtda.client import Client
-    client = Client(f'127.0.0.1:{agent.port}', session=OWNER,
+    client = Client(f'127.0.0.1:{agent.port}', session=OWNER.name,
                     config_files=write_config(''))
     path = str(tmp_path / 'nbd.sock')
     tunnel = client.storage_tunnel(path)
