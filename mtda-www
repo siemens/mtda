@@ -52,6 +52,11 @@ logger = logging.getLogger(__name__)
 _shared_client = None
 _client_lock = threading.Lock()
 
+# seconds before subscribing again to the events of the agent after a
+# failure, or while the target is locked by another key
+SUBSCRIBE_RETRY = 1
+SUBSCRIBE_LOCKED_RETRY = 5
+
 
 def get_shared_client():
     global _shared_client
@@ -99,6 +104,11 @@ def foreign_owner(mtda, session):
     session, None otherwise."""
     owner, _, _, mine = mtda.target_owner(details=True, session=session)
     return owner if owner and not mine else None
+
+
+def _rpc_code(error):
+    return error.code() if hasattr(error, 'code') else None
+
 
 # ---------------------------------------------------------------------------
 # Core Tornado Handlers (not directly interacting with MTDA)
@@ -295,11 +305,17 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
                 logger.debug(f"www.ws.open: send {msg}")
                 self._write(msg)
 
-        except grpc.RpcError:
-            logger.warning("timeout during WebSocket for session "
-                           f"{self.session_id}.")
-            self._write({"error": "timeout during WebSocket "
-                         "initialization"})
+        except grpc.RpcError as e:
+            if _rpc_code(e) == grpc.StatusCode.PERMISSION_DENIED:
+                # locked by another key: tell the browser instead
+                logger.debug("initialization of session "
+                             f"{self.session_id} denied: {e.details()}")
+                await self._send_lock(self._write)
+            else:
+                logger.warning("timeout during WebSocket for session "
+                               f"{self.session_id}.")
+                self._write({"error": "timeout during WebSocket "
+                             "initialization"})
         except Exception as e:
             logger.exception("Error during WebSocket initialization "
                              f"for session {self.session_id}: {e}")
@@ -324,6 +340,17 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
             self._pending.append(message)
         else:
             self._write(message)
+
+    async def _send_lock(self, write=None):
+        """Send the lock of the target to the browser."""
+        write = write or self.send
+        try:
+            info = await self.blocking_call(remote_call(lock_info),
+                                            self.session_id)
+            write({"target-lock": info})
+        except Exception as e:
+            logger.debug("lock query failed for session "
+                         f"{self.session_id}: {e}")
 
     async def _remote(self, func, *args):
         try:
@@ -372,6 +399,7 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
             return
         target = f"{agent._config.remote}:{agent._config.ctrlport}"
         while not self._closed:
+            lock_sent = False
             try:
                 channel_cm = mtda.tls.build_aio_channel(target, agent)
                 async with channel_cm as channel:
@@ -380,16 +408,8 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
                     stream = stub.Subscribe(mtda_pb2.SubscribeRequest(),
                                             metadata=metadata)
 
-                    async def send_lock():
-                        try:
-                            info = await self.blocking_call(
-                                remote_call(lock_info), self.session_id)
-                            self.send({"target-lock": info})
-                        except Exception as e:
-                            logger.debug("lock query failed for session "
-                                         f"{self.session_id}: {e}")
-
-                    await send_lock()
+                    await self._send_lock()
+                    lock_sent = True
 
                     async for msg in stream:
                         if self._closed:
@@ -406,7 +426,7 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
                                                   [CONSTS.SESSION.UNLOCKED]):
                                 # whether the lock is held by the key of
                                 # this browser is told by the agent
-                                await send_lock()
+                                await self._send_lock()
                                 continue
                             self.send({domain: {"event": ' '.join(info[1:])}})
                         else:
@@ -419,12 +439,20 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
                 if self._closed:
                     return
                 if e.code() == grpc.StatusCode.PERMISSION_DENIED:
-                    self.send({"target-lock-blocked": {"owner": str(e.details())}})
-                await asyncio.sleep(1)
+                    # locked by another key: report the lock (the browser
+                    # blocks its input) and retry less often until released
+                    logger.debug(f"subscription of session {self.session_id} "
+                                 f"denied: {e.details()}")
+                    # the stream is denied once read (lock already sent)
+                    if not lock_sent:
+                        await self._send_lock()
+                    await asyncio.sleep(SUBSCRIBE_LOCKED_RETRY)
+                else:
+                    await asyncio.sleep(SUBSCRIBE_RETRY)
             except Exception:
                 if self._closed:
                     return
-                await asyncio.sleep(1)
+                await asyncio.sleep(SUBSCRIBE_RETRY)
 
     def on_message(self, message):
         # an exception would make tornado close the connection
