@@ -28,6 +28,7 @@ from mtda.services.input import InputService
 from mtda.services.power import PowerService
 from mtda.services.storage import StorageService
 from mtda.services.video import VideoService
+from mtda.session_id import Session, as_session
 from mtda.state import AgentState
 from mtda.subsystem import SUBSYSTEMS, is_subsystem_section
 
@@ -587,16 +588,10 @@ class Server:
     # -- target power (MachinePower) and lock --------------------------------
 
     def is_lock_owner(self, session=None):
-        if not self.state.is_locked():
-            return True
-        if not session:
-            return False
-        try:
-            from mtda.access import split_session
-            _, key = split_session(session)
-        except ValueError:
-            key = session
-        return self.state.owner == key
+        """Whether session may use the target: it is not locked or locked
+        by the owner of session (see Session.same_owner())."""
+        owner = self.state.snapshot().owner
+        return owner is None or owner.same_owner(as_session(session))
 
     def power_is_owner(self, session=None):
         return self.machine.power.is_owner(session)
@@ -632,36 +627,27 @@ class Server:
                 result.append((lease.session, name, lease.kind))
         return result
 
-    def _users(self, key):
-        """(name, why) of the sessions of other keys than key using the
-        target: active within the session timeout or holding a storage
+    def _users(self, session):
+        """(name, why) of the sessions of other owners than session using
+        the target: active within the session timeout or holding a storage
         lease."""
-        from mtda.access import split_session
-
-        def key_of(session):
-            try:
-                return split_session(session)[1]
-            except (ValueError, TypeError):
-                return session
-
-        def name_of(session):
-            return str(session).split('#', 1)[0]
+        def name_of(s):
+            return s.name if s is not None else str(s)
 
         users = []
         seen_active = set()
         if self._session_manager is not None:
             for s, idle in self._session_manager.active_sessions(
-                    exclude_key=key):
-                name = name_of(s)
-                if name not in seen_active:
-                    seen_active.add(name)
-                    users.append((name, f"active {_idle_str(idle)} ago"))
+                    exclude=session):
+                if s.name not in seen_active:
+                    seen_active.add(s.name)
+                    users.append((s.name, f"active {_idle_str(idle)} ago"))
         verbs = {CONSTS.LEASE.WRITE: 'written',
                  CONSTS.LEASE.EXPORT: 'exported',
                  CONSTS.LEASE.MOUNT: 'mounted',
                  CONSTS.LEASE.COPY: 'copied'}
         for s, storage, kind in self._lease_sessions():
-            if key_of(s) != key:
+            if not session.same_owner(s):
                 users.append((name_of(s),
                               f"storage {storage} {verbs.get(kind, kind)}"))
         # each (name, why) once, in order
@@ -675,24 +661,21 @@ class Server:
         lock then ends their calls and leases. A lock held by another key
         is never taken over (False), renewing one's own lock is always
         allowed."""
-        from mtda.access import KeyRequired, TargetInUse, split_session
+        from mtda.access import KeyRequired, TargetInUse
 
         self.debug(3, f"server.target_lock(force={force})")
 
+        session = as_session(session)
         result = False
         if self.session_ping(session):
-            try:
-                _, key = split_session(session)
-            except ValueError:
-                key = session
-            if key == CONSTS.SESSION.ANONYMOUS:
+            if session is None or session.anonymous:
                 raise KeyRequired()
             owner = self.state.snapshot().owner
-            if owner is not None and owner != key:
+            if owner is not None and not owner.same_owner(session):
                 result = False
             else:
-                if owner != key and not force:
-                    users = self._users(key)
+                if owner is None and not force:
+                    users = self._users(session)
                     if users:
                         raise TargetInUse(users)
                 result = self.state.lock(session, duration=duration,
@@ -745,30 +728,26 @@ class Server:
         self.debug(3, f"server.target_unlock: {result}")
         return result
 
-    def _on_lock_change(self, old_key, new_key):
-        if old_key == new_key:
+    def _on_lock_change(self, old_owner, new_owner):
+        """End the calls and leases of the other owners than the one
+        that locked the target (once their lock is taken)."""
+        if new_owner is None or new_owner.same_owner(old_owner):
             return
 
         def worker():
-            if new_key is not None:
-                self.call_registry.cancel(lambda k: k != new_key)
-                owner_name = self.state.owner_of()
-                self.end_sessions(lambda k: k != new_key,
-                                  f"target locked by {owner_name}")
+            self.call_registry.cancel(lambda k: k != new_owner.key_id)
+            self.end_sessions(lambda s: not new_owner.same_owner(s),
+                              f"target locked by {new_owner.name}")
 
         threading.Thread(target=worker, daemon=True).start()
 
     def end_sessions(self, predicate, reason=None):
+        """End the storage leases of the sessions satisfying
+        predicate(session)."""
         for service in self.storage_services.values():
             lease = service._lease
-            if lease is not None:
-                try:
-                    from mtda.access import split_session
-                    _, key = split_session(lease.session)
-                except ValueError:
-                    key = lease.session
-                if predicate(key):
-                    service.session_ended(lease.session, reason)
+            if lease is not None and predicate(lease.session):
+                service.session_ended(lease.session, reason)
 
     # -- video (VideoService) ------------------------------------------------
 
@@ -1050,8 +1029,9 @@ class Server:
         elif event == CONSTS.SESSION.INACTIVE:
             # only reported by the periodic timer (see SessionManager), which
             # holds no reservation of the agent state
+            session = Session.parse(info[1])
             for service in self.storage_services.values():
-                service.session_inactive(info[1])
+                service.session_inactive(session)
 
     def session_ping(self, session=None):
         self.debug(4, f"server.session_ping({session})")

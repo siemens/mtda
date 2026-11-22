@@ -22,6 +22,8 @@ from mtda.subsystem import Subsystem
 
 OWNER = 'alice'
 OTHER = 'bob'
+# sessions without a key are anonymous, they may not lock the target
+LOCKER = 'alice#key-alice'
 
 # outlets of a virtual machine (its backend powers the target): external
 # equipment following the target ("hub" and "probe") and one switched by
@@ -493,7 +495,7 @@ def test_board_outlet_switched_on_by_hand(psus, capsys):
     assert s.log == ['psu1.on', f'video.target_changed({CONSTS.POWER.ON})',
                      'psu2.on']
     assert 'the target was powered on outside of the agent while shared ' \
-           'storage in use (mounted by alice)' in capsys.readouterr().err
+           'storage in use (mounted by alice#anonymous)' in capsys.readouterr().err
 
 
 def test_physical_power_on_with_mixed_board_outlets(psus):
@@ -895,7 +897,7 @@ def test_idle_power_off_postponed_while_locked(outlets):
     s = outlets
     power = s.machine.power
     s.target_on()
-    assert s.target_lock(session=OWNER) is True
+    assert s.target_lock(session=LOCKER) is True
     power._expiry = 0
     before = time.monotonic()
     power.check_idle()
@@ -908,11 +910,11 @@ def test_idle_power_off_after_unlock(outlets):
     s = outlets
     power = s.machine.power
     s.target_on()
-    assert s.target_lock(session=OWNER) is True
+    assert s.target_lock(session=LOCKER) is True
     power._expiry = 0
     power.check_idle()
     assert s.machine.backend.state == CONSTS.POWER.ON
-    assert s.target_unlock(session=OWNER) is True
+    assert s.target_unlock(session=LOCKER) is True
     # the countdown is still armed after the lock ended
     assert power._expiry is not None
     power.check_idle()
@@ -960,7 +962,7 @@ def test_idle_power_off_disabled_while_locked(outlets):
     power = s.machine.power
     s.target_on()
     power.set_timeout(0)
-    assert s.target_lock(session=OWNER) is True
+    assert s.target_lock(session=LOCKER) is True
     power.sessions_changed(CONSTS.SESSION.NONE)
     assert power._expiry is None
     power.check_idle()

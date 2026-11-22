@@ -36,7 +36,7 @@ from typing import Dict, List, Optional, Tuple
 # Local imports
 import mtda.constants as CONSTS
 from mtda.constants import LEASE
-from mtda.session_id import split_raw
+from mtda.session_id import Session, as_session
 
 TARGET_LOCKED = 'target is locked'
 
@@ -53,7 +53,11 @@ class LeaseInfo:
              LEASE.COPY: 'copied by'}
 
     kind: str
-    session: Optional[str] = None
+    session: Optional[Session] = None
+
+    def __post_init__(self):
+        # transitional: session strings are still accepted
+        object.__setattr__(self, 'session', as_session(self.session))
 
     def describe(self):
         return f'{self.VERBS[self.kind]} {self.session}'
@@ -100,9 +104,8 @@ class State:
     power: PowerState = field(default_factory=PowerState)
     outlets: Dict[str, OutletState] = field(default_factory=dict)
     storages: Dict[str, StorageState] = field(default_factory=dict)
-    # target lock: key owning it, owner display name, and when it expires
-    owner: Optional[str] = None
-    owner_name: Optional[str] = None
+    # target lock: session owning it, when it expires and why it was taken
+    owner: Optional[Session] = None
     owner_deadline: Optional[float] = None
     owner_reason: Optional[str] = None
     stopping: bool = False
@@ -180,29 +183,20 @@ def _power_reason(state, storage):
     return None
 
 
-def _session_key(session):
-    if not session:
-        return session
-    _, key = split_raw(session)
-    return session if key is None else key
-
-
-def _session_matches(s1, s2):
-    if s1 == s2:
-        return True
-    if not s1 or not s2:
-        return False
-    n1, k1 = split_raw(s1)
-    n2, k2 = split_raw(s2)
-    if k1 is not None and k2 is not None:
-        return k1 == k2
-    return n1 == n2
+def same_owner(s1, s2):
+    """Whether sessions s1 and s2 belong to the same owner (see
+    Session.same_owner()), None (the agent itself) only matching None."""
+    s1, s2 = as_session(s1), as_session(s2)
+    if s1 is None:
+        return s2 is None
+    return s1.same_owner(s2)
 
 
 def deny_reason(state, op, session=None, name=None, force=False):
     """Why op may not be run by session (on the name storage or outlet) in
     state, None if it may. Force only applies to RELEASE (the lease of
     another session or a copy is released)."""
+    session = as_session(session)
     if op == Op.POWER_ON:
         return _power_on_reason(state)
     if op == Op.POWER_TOGGLE:
@@ -233,13 +227,13 @@ def deny_reason(state, op, session=None, name=None, force=False):
         if lease is None:
             return None
         reason = _in_use(lease)
-        if (_session_matches(lease.session, session) and
+        if (same_owner(lease.session, session) and
                 lease.kind in (LEASE.MOUNT, LEASE.EXPORT)):
             reason += ", run 'storage umount' first"
         return reason
     if op == Op.MOUNT:
         if (lease is not None and lease.kind == LEASE.MOUNT and
-                _session_matches(lease.session, session)):
+                same_owner(lease.session, session)):
             return None
         op = Op.LEASE_MOUNT
     if op in LEASE_OPS:
@@ -264,7 +258,7 @@ def deny_reason(state, op, session=None, name=None, force=False):
     if op == Op.RELEASE:
         if lease is None or force:
             return None
-        if not _session_matches(lease.session, session):
+        if not same_owner(lease.session, session):
             return _in_use(lease)
         if lease.kind == LEASE.COPY:
             return 'files are being copied'
@@ -345,10 +339,6 @@ def _derive(state):
     return dataclasses.replace(state, power=power), True
 
 
-def _session_owner(session):
-    return split_raw(session)[0] if session else None
-
-
 def diff_events(old, new):
     """Events (kind, info) describing the changes from the old to the new
     state: TARGET <status> (power of the target), POWER <name> <status>
@@ -380,16 +370,15 @@ def diff_events(old, new):
                 events.append((CONSTS.EVENTS.STORAGE,
                                f'{name} {CONSTS.STORAGE.UNLOCKED} '
                                f'{storage.location}'))
-    if old.owner != new.owner:
-        old_owner = old.owner_name or _session_owner(old.owner)
-        new_owner = new.owner_name or _session_owner(new.owner)
-        if old_owner != new_owner:
-            if old_owner is not None:
-                events.append((CONSTS.EVENTS.SESSION,
-                               f'{CONSTS.SESSION.UNLOCKED} {old_owner}'))
-            if new_owner is not None:
-                events.append((CONSTS.EVENTS.SESSION,
-                               f'{CONSTS.SESSION.LOCKED} {new_owner}'))
+    old_owner = old.owner.name if old.owner is not None else None
+    new_owner = new.owner.name if new.owner is not None else None
+    if old_owner != new_owner:
+        if old_owner is not None:
+            events.append((CONSTS.EVENTS.SESSION,
+                           f'{CONSTS.SESSION.UNLOCKED} {old_owner}'))
+        if new_owner is not None:
+            events.append((CONSTS.EVENTS.SESSION,
+                           f'{CONSTS.SESSION.LOCKED} {new_owner}'))
     return events
 
 
@@ -577,7 +566,8 @@ class AgentState:
         self._lock_listeners = []
 
     def add_lock_listener(self, listener):
-        """Register a callback listener(old_key, new_key) invoked on lock changes."""
+        """Register a callback listener(old_owner, new_owner) invoked on
+        lock changes (Session objects, None when unlocked)."""
         self._lock_listeners.append(listener)
 
     def snapshot(self):
@@ -845,15 +835,12 @@ class AgentState:
 
     def lock(self, session, duration=None, now=None, reason=None):
         """Lock the target for session, returns whether it was (False if it
-        is already locked by another key). Re-arms the deadline if called
-        again by the owner key."""
-        if not session:
+        is already locked by another owner, see Session.same_owner()).
+        Re-arms the deadline if called again by the owner, the session
+        then replaces the owner one (its name may differ)."""
+        session = as_session(session)
+        if session is None:
             return False
-        try:
-            from mtda.access import split_session
-            name, key = split_session(session)
-        except ValueError:
-            name, key = session, session
 
         if duration is None or duration == 0:
             duration = max(1, self.lock_timeout // 60)
@@ -868,46 +855,43 @@ class AgentState:
 
         def change(state):
             if state.owner is not None:
-                if state.owner == key:
+                if state.owner.same_owner(session):
                     locked.append(True)
                     effective_reason = reason if reason is not None else state.owner_reason
-                    return dataclasses.replace(state, owner_name=name,
+                    return dataclasses.replace(state, owner=session,
                                                owner_deadline=deadline,
                                                owner_reason=effective_reason)
                 return state
             locked.append(True)
-            return dataclasses.replace(state, owner=key, owner_name=name,
+            return dataclasses.replace(state, owner=session,
                                        owner_deadline=deadline,
                                        owner_reason=reason)
         self.update(change)
         return bool(locked)
 
     def unlock(self, session):
-        """Unlock the target if locked by session, returns whether it
-        was."""
-        if not session:
+        """Unlock the target if locked by the owner of session, returns
+        whether it was."""
+        session = as_session(session)
+        if session is None:
             return False
-        try:
-            from mtda.access import split_session
-            _, key = split_session(session)
-        except ValueError:
-            key = session
         unlocked = []
 
         def change(state):
-            if state.owner is None or state.owner != key:
+            if state.owner is None or not state.owner.same_owner(session):
                 return state
             unlocked.append(True)
-            return dataclasses.replace(state, owner=None, owner_name=None,
+            return dataclasses.replace(state, owner=None,
                                        owner_deadline=None,
                                        owner_reason=None)
         self.update(change)
         return bool(unlocked)
 
     def owner_of(self):
-        """Public identity of session owning the target lock, None if the
-        target is not locked."""
-        return self.snapshot().owner_name
+        """Public identity (name) of the session owning the target lock,
+        None if the target is not locked."""
+        owner = self.snapshot().owner
+        return owner.name if owner is not None else None
 
     def owner_reason(self):
         """Reason given for the target lock, None if not set or unlocked."""
@@ -929,19 +913,13 @@ class AgentState:
         """(locked, owner, remaining seconds, reason, is_owner) of the target
         lock for session, read from a single snapshot."""
         s = self.snapshot()
-        key = None
-        if session:
-            try:
-                from mtda.access import split_session
-                _, key = split_session(session)
-            except ValueError:
-                key = session
-        is_owner = bool(s.owner and key and s.owner == key)
+        owner = s.owner
+        is_owner = owner is not None and owner.same_owner(as_session(session))
         remaining = 0
         if s.owner_deadline is not None:
             remaining = max(0, int(round(s.owner_deadline - self._now(now))))
-        return bool(s.owner), s.owner_name, remaining, s.owner_reason, \
-            is_owner
+        return owner is not None, owner.name if owner is not None else None, \
+            remaining, s.owner_reason, is_owner
 
     def expire_owner(self, now=None):
         """Release the target lock if its deadline has expired."""
@@ -950,7 +928,7 @@ class AgentState:
         def change(state):
             if state.owner is None or now < (state.owner_deadline or 0):
                 return state
-            return dataclasses.replace(state, owner=None, owner_name=None,
+            return dataclasses.replace(state, owner=None,
                                        owner_deadline=None,
                                        owner_reason=None)
         self.update(change)

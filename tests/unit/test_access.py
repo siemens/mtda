@@ -12,7 +12,10 @@
 import pytest
 import time
 from mtda.access import split_session, LockDenied, check
+from mtda.session_id import Session
 from mtda.state import State
+
+OWNER = Session('alice', 'owner-key')
 
 
 def test_split_session_valid():
@@ -52,7 +55,7 @@ def test_lock_denied_message():
 
 
 def test_check_unlocked():
-    state = State(owner=None, owner_name=None, owner_deadline=None)
+    state = State(owner=None, owner_deadline=None)
     # Any valid session can perform any RPC when unlocked
     check(state, 'bob@host#token1', 'TargetOn')
     check(state, 'alice@host#token2', 'TargetLock')
@@ -60,7 +63,7 @@ def test_check_unlocked():
 
 
 def test_check_matching_key():
-    state = State(owner='owner-key', owner_name='alice', owner_deadline=1800000000)
+    state = State(owner=OWNER, owner_deadline=1800000000)
     # Calls with matching key are permitted
     check(state, 'alice@laptop#owner-key', 'TargetOn')
     check(state, 'another-name#owner-key', 'TargetStatus')
@@ -68,12 +71,12 @@ def test_check_matching_key():
 
 
 def test_check_mismatched_key_denied():
-    state = State(owner='owner-key', owner_name='alice', owner_deadline=1800000000)
+    state = State(owner=OWNER, owner_deadline=1800000000)
     with pytest.raises(LockDenied) as exc:
         check(state, 'bob@host#other-key', 'TargetOn')
     assert "target is locked by alice until" in str(exc.value)
 
-    state_with_reason = State(owner='owner-key', owner_name='alice',
+    state_with_reason = State(owner=OWNER,
                               owner_deadline=1800000000, owner_reason='debugging')
     with pytest.raises(LockDenied) as exc:
         check(state_with_reason, 'bob@host#other-key', 'TargetOn')
@@ -83,20 +86,29 @@ def test_check_mismatched_key_denied():
 
 
 def test_check_unlock_exemption():
-    state = State(owner='owner-key', owner_name='alice', owner_deadline=1800000000)
+    state = State(owner=OWNER, owner_deadline=1800000000)
     # TargetUnlock does not raise LockDenied even if key differs
     # (The unlock handler itself verifies ownership)
     check(state, 'bob@host#other-key', 'TargetUnlock')
 
 
 def test_check_owner_exemption():
-    state = State(owner='owner-key', owner_name='alice', owner_deadline=1800000000)
+    state = State(owner=OWNER, owner_deadline=1800000000)
     # Querying the lock owner is read-only and permitted to every key
     check(state, 'bob@host#other-key', 'TargetOwner')
     check(state, 'carol@host#default', 'TargetOwner')
 
 
 def test_check_missing_token_raises_value_error():
-    state = State(owner='owner-key', owner_name='alice', owner_deadline=1800000000)
+    state = State(owner=OWNER, owner_deadline=1800000000)
     with pytest.raises(ValueError, match="missing session token"):
-        check(state, 'invalid-session', 'TargetOn')
+        check(state, None, 'TargetOn')
+
+
+def test_check_session_without_key_is_anonymous():
+    state = State(owner=OWNER, owner_deadline=1800000000)
+    with pytest.raises(LockDenied):
+        check(state, 'alice', 'TargetOn')
+    with pytest.raises(LockDenied):
+        check(state, Session('alice'), 'TargetOn')
+    check(state, Session('bob', 'owner-key'), 'TargetOn')
