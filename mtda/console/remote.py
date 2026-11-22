@@ -12,6 +12,7 @@
 # Local imports
 from mtda.console.output import ConsoleOutput
 import mtda.constants as CONSTS
+from mtda.session_id import Credentials, to_wire
 import mtda.tls
 
 # System imports
@@ -55,9 +56,8 @@ class RemoteConsole(ConsoleOutput):
         self.active = active
         self._agent = agent
         if session is None:
-            from mtda.client import Client
-            session = Client._generate_session()
-        self.session = session
+            session = Credentials.resolve()
+        self.session = to_wire(session)
         self._buffers = {}
         self._channel = None
         self._stream = None

@@ -12,6 +12,7 @@
 
 import codecs
 import copy
+import dataclasses
 import getpass  # noqa: F401 (patched by tests)
 import ipaddress
 import json
@@ -31,8 +32,7 @@ from mtda.grpc import mtda_pb2, mtda_pb2_grpc
 from mtda.utils import Compression, BmapUtils, SafeXml
 import mtda.constants as CONSTS
 import mtda.tls
-from mtda.session_id import (Credentials, default_name, local_user,
-                             split_raw)
+from mtda.session_id import Credentials, local_user, split_raw
 
 log = logging.getLogger(__name__)
 
@@ -775,9 +775,7 @@ class Client:
     def _generate_session(key=None):
         """Return $MTDA_SESSION or a session name stable for the user on
         this machine: "<user>@<host>#<key>"."""
-        if key is None or os.getenv('MTDA_SESSION'):
-            return Credentials.resolve().to_wire()
-        return Credentials(default_name(), key).to_wire()
+        return Credentials.resolve(key=key).to_wire()
 
     def __init__(self, host=None, session=None, config_files=None,
                  timeout=CONSTS.RPC.TIMEOUT, session_key=None, ssh=None):
@@ -799,17 +797,16 @@ class Client:
         """
         self._config = ClientConfig(host, config_files, ssh)
 
-        key = (session_key or
-               os.getenv('MTDA_SESSION_KEY') or
-               self._config.session_key or
-               CONSTS.SESSION.DEFAULT_KEY)
-
         if session is None:
-            session = Client._generate_session(key=key)
-        elif session_key is not None:
-            name = session.split('#')[0]
-            session = f'{name}#{session_key}'
+            creds = Credentials.resolve(key=session_key,
+                                        config_key=self._config.session_key)
+        else:
+            creds = Credentials.from_wire(session)
+            if session_key is not None:
+                creds = dataclasses.replace(creds, key=session_key)
 
+        session = creds.to_wire()
+        self._credentials = creds
         self._session = session
         self._config.session = session
         self._data = None
@@ -1136,7 +1133,7 @@ class Client:
 
     def session_identity(self):
         """Public identity of this client's session (<user>@<host>)."""
-        return Client.session_owner(self._session) or 'mtda'
+        return self._credentials.name or 'mtda'
 
     def target_lock(self, duration=None, retries=0, session=None, reason=None,
                     force=False):

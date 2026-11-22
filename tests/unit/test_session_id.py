@@ -16,7 +16,7 @@ import pytest
 import mtda.constants as CONSTS
 from mtda.grpc.gate import derive_session
 from mtda.session_id import (Credentials, Session, as_session,
-                             default_name, sanitize_name, split_raw)
+                             default_name, sanitize_name, split_raw, to_wire)
 
 SECRET = b'0123456789abcdef0123456789abcdef'
 ANONYMOUS = CONSTS.SESSION.ANONYMOUS
@@ -55,6 +55,13 @@ def test_credentials_immutable():
     creds = Credentials('alice@pc', 'secret')
     with pytest.raises(dataclasses.FrozenInstanceError):
         creds.key = 'other'
+
+
+def test_to_wire():
+    assert to_wire(Credentials('alice@pc', 'secret')) == 'alice@pc#secret'
+    assert to_wire(Credentials.from_wire('ci-job-42')) == 'ci-job-42'
+    assert to_wire('alice@pc#secret') == 'alice@pc#secret'
+    assert to_wire(None) is None
 
 
 @pytest.fixture

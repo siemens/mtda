@@ -115,6 +115,14 @@ class Credentials:
         return f'Credentials(name={self.name!r}, key={key!r})'
 
 
+def to_wire(session) -> Optional[str]:
+    """Wire form of Credentials, a session string being passed unchanged
+    (None if no session)."""
+    if isinstance(session, Credentials):
+        return session.to_wire()
+    return session
+
+
 @dataclass(frozen=True)
 class Session:
     """Agent side session: name and key_id, the hash of the key (or

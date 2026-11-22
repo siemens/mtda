@@ -171,8 +171,8 @@ class AgentTracker:
         # an object with tls_enabled=False) preserves the historical plain
         # gRPC behavior.
         self._security = security
-        from mtda.client import Client
-        self._session = Client._generate_session()
+        from mtda.session_id import Credentials
+        self._session = Credentials.resolve().to_wire()
 
     @property
     def agents(self):

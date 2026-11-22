@@ -32,6 +32,7 @@ import time
 # Local imports
 from mtda import blockdev
 from mtda.grpc import mtda_pb2
+from mtda.session_id import to_wire
 
 # runtime files of the tunnels (sockets, state of the mounts, logs)
 RUN_DIR = '/run/mtda'
@@ -78,7 +79,7 @@ class StreamTunnel:
 
     def __init__(self, stub, session):
         self._stub = stub
-        self._session = session
+        self._session = to_wire(session)
         self.on_release = None
         self.closed = threading.Event()
         self._requests = queue.Queue()
