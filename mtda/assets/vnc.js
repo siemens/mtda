@@ -16,6 +16,38 @@ var rfb;
 var desktopName;
 var retryTimer = null;
 var viewOnlyMode = false;
+// the video is denied while the target is locked by another key
+var suspended = false;
+// a video stream was announced (resumed once no longer suspended)
+var requested = false;
+
+function vnc_close() {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+    if (rfb) {
+        rfb.removeEventListener("disconnect", disconnected);
+        try {
+            rfb.disconnect();
+        } catch (e) {
+            // already disconnected
+        }
+        rfb = null;
+    }
+}
+
+export function vnc_suspend(on) {
+    on = !!on;
+    if (on === suspended) {
+        return;
+    }
+    suspended = on;
+    if (suspended) {
+        vnc_close();
+        status("Video: target locked", "#FF5F57");
+    } else if (requested) {
+        vnc_load();
+    }
+}
 
 export function vnc_view_only(viewOnly) {
     viewOnlyMode = !!viewOnly;
@@ -37,6 +69,9 @@ function connected(e) {
 }
 
 function disconnected(e) {
+    if (suspended) {
+        return;
+    }
     status("Video: retrying", "orange");
     clearTimeout(retryTimer);
     retryTimer = setTimeout(vnc_load, 3000);
@@ -63,18 +98,13 @@ if (token) {
 
 export function vnc_load() {
 
-    // called again on reconnects: replace the previous connection
-    clearTimeout(retryTimer);
-    retryTimer = null;
-    if (rfb) {
-        rfb.removeEventListener("disconnect", disconnected);
-        try {
-            rfb.disconnect();
-        } catch (e) {
-            // already disconnected
-        }
-        rfb = null;
+    requested = true;
+    if (suspended) {
+        return;
     }
+
+    // called again on reconnects: replace the previous connection
+    vnc_close();
 
     status("Connecting", "orange");
 
