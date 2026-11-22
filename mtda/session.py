@@ -9,10 +9,12 @@
 # SPDX-License-Identifier: MIT
 # ---------------------------------------------------------------------------
 
+import secrets
 import time
 import threading
 
 import mtda.constants as CONSTS
+from mtda.session_id import Session
 
 
 class SessionManager:
@@ -31,13 +33,18 @@ class SessionManager:
 
     The sessions that were active within the session timeout are given by
     active_sessions(): the target lock is refused while sessions of other
-    keys are active (see Server.target_lock())."""
+    keys are active (see Server.target_lock()).
+
+    The sessions of the callers are resolved by resolve(): their keys are
+    hashed with a secret of the manager, new for each start of the agent
+    (sessions and locks are not kept across restarts)."""
 
     def __init__(self, mtda, session_timeout):
         self.mtda = mtda
         self._last_event = None
         self._lock = threading.Lock()
         self._session_timeout = session_timeout
+        self._secret = secrets.token_bytes(32)
         self._monitors = [mtda]
         self._timer = None
         self._sessions = {}
@@ -45,6 +52,13 @@ class SessionManager:
         self._last_seen = {}
         # sessions not announced yet
         self._new = []
+
+    def resolve(self, raw, identity=None):
+        """Session of a caller sending raw ("<name>#<key>"), named after
+        identity when given (verified identity of the caller). The key is
+        replaced by its hash: the Session may be published without
+        revealing it."""
+        return Session.from_wire(raw, self._secret, identity)
 
     def check(self, session=None):
         self.mtda.debug(4, f"session.check({session})")

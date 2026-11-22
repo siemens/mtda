@@ -10,6 +10,7 @@
 # SPDX-License-Identifier: MIT
 # ---------------------------------------------------------------------------
 
+import dataclasses
 import re
 import threading
 import urllib.parse
@@ -17,8 +18,8 @@ import urllib.parse
 import grpc
 
 import mtda.constants as CONSTS
-from mtda.access import split_session, check, LockDenied
-from mtda.session_id import Session, split_raw
+from mtda.access import check, LockDenied
+from mtda.session_id import Session
 
 
 # Matches the CN= component of the Subject DN in Traefik's
@@ -53,7 +54,7 @@ def derive_session(name, key, secret):
 
 
 class _SessionContext:
-    """grpc.ServicerContext of a call along with the session the gate
+    """grpc.ServicerContext of a call along with the Session the gate
     resolved for it (mtda_session), read by the servicer."""
 
     def __init__(self, context, session):
@@ -65,23 +66,20 @@ class _SessionContext:
 
 
 class CallRegistry:
-    """Thread-safe registry of running gRPC calls, keyed by session key."""
+    """Thread-safe registry of running gRPC calls, keyed by the key_id of
+    their session."""
 
     def __init__(self):
         self.lock = threading.RLock()
-        self._calls = {}  # call_id -> (key, context)
+        self._calls = {}  # call_id -> (key_id, context)
         self._counter = 0
 
     def register(self, session, context):
-        """Register a running call under its session key."""
-        try:
-            _, key = split_session(session)
-        except ValueError:
-            key = session
+        """Register a running call under the key_id of its Session."""
         with self.lock:
             self._counter += 1
             call_id = self._counter
-            self._calls[call_id] = (key, context)
+            self._calls[call_id] = (session.key_id, context)
             return call_id
 
     def unregister(self, handle_or_context):
@@ -96,7 +94,7 @@ class CallRegistry:
                         break
 
     def cancel(self, predicate):
-        """Cancel all calls whose session key satisfies predicate(key)."""
+        """Cancel all calls whose key_id satisfies predicate(key_id)."""
         to_cancel = []
         with self.lock:
             for cid, (key, context) in list(self._calls.items()):
@@ -113,9 +111,10 @@ class CallRegistry:
 class GateInterceptor(grpc.ServerInterceptor):
     """Server interceptor authenticating the calls and enforcing the target
     lock gate. The session of a call is resolved from its "mtda-session"
-    metadata (<name>#<key>) and its key hashed (see derive_session()): the
-    servicer and the agent only see the resolved session, as the
-    mtda_session attribute of the context.
+    metadata (<name>#<key>) by the SessionManager of the agent, which
+    hashes its key (see SessionManager.resolve()): the servicer and the
+    agent only see the resolved Session, as the mtda_session attribute of
+    the context.
 
     With the trust_proxy_identity setting of the agent, the name is the
     verified identity of the client certificate forwarded by the reverse
@@ -136,21 +135,23 @@ class GateInterceptor(grpc.ServerInterceptor):
             or CONSTS.SECURITY.IDENTITY_HEADER).lower()
         self._identity_warned = False
 
-    def _identity(self, context, name):
-        """Name of the caller: the verified identity forwarded by the
-        reverse proxy with trust_proxy_identity, the name given by the
-        caller otherwise. When the proxy did not forward one, the name
-        given by the caller is marked as unverified (so that it may not
-        pass for a certificate identity such as "cert:alice") and a
-        warning is issued once (e.g. for a proxy missing its
+    def _resolve(self, context, raw):
+        """Session of a caller sending raw ("<name>#<key>"). With
+        trust_proxy_identity, it is named after the verified identity
+        forwarded by the reverse proxy. When the proxy did not forward one,
+        the name given by the caller is marked as unverified (so that it
+        may not pass for a certificate identity such as "cert:alice") and
+        a warning is issued once (e.g. for a proxy missing its
         passTLSClientCert middleware or clients reaching the agent
         directly)."""
+        sessions = self.agent.sessions
         if not self.trust_proxy_identity:
-            return name
+            return sessions.resolve(raw)
         identity = _proxy_identity(context, self.identity_header)
+        session = sessions.resolve(raw, identity)
         if identity is not None:
-            return identity
-        unverified = f"{CONSTS.SECURITY.UNVERIFIED_PREFIX}{name}"
+            return session
+        unverified = f"{CONSTS.SECURITY.UNVERIFIED_PREFIX}{session.name}"
         if not self._identity_warned:
             self._identity_warned = True
             warn = getattr(self.agent, 'warn', None)
@@ -158,7 +159,7 @@ class GateInterceptor(grpc.ServerInterceptor):
                 warn(f"trust_proxy_identity: no client certificate identity "
                      f"in '{self.identity_header}', naming the caller "
                      f"'{unverified}'")
-        return unverified
+        return dataclasses.replace(session, name=unverified)
 
     def intercept_service(self, continuation, handler_call_details):
         method = handler_call_details.method
@@ -179,9 +180,10 @@ class GateInterceptor(grpc.ServerInterceptor):
             if raw is None:
                 context.abort(grpc.StatusCode.INVALID_ARGUMENT,
                               "missing session token")
-            name, key = split_raw(raw)
-            name = self._identity(context, name)
-            return derive_session(name, key, self.agent.session_secret)
+            if self.agent.sessions is None:
+                context.abort(grpc.StatusCode.UNAVAILABLE,
+                              "agent not started")
+            return self._resolve(context, raw)
 
         skip_registry = rpc_name in ('TargetLock', 'TargetUnlock',
                                      'TargetOwner')
@@ -191,7 +193,7 @@ class GateInterceptor(grpc.ServerInterceptor):
             register the call: (context for the servicer, registry handle)."""
             session = _resolve_session(context)
             try:
-                check(self.agent.state, session, rpc_name)
+                check(self.agent.state, str(session), rpc_name)
             except LockDenied as e:
                 context.abort(grpc.StatusCode.PERMISSION_DENIED, str(e))
             context = _SessionContext(context, session)
