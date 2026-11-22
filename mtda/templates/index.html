@@ -1310,9 +1310,11 @@ SPDX-License-Identifier: MIT
         version.textContent = 'Version ' + data.version
       }
 
-      import { vnc_load, vnc_view_only } from './assets/vnc.js'
+      import { vnc_load, vnc_suspend, vnc_view_only } from './assets/vnc.js'
 
-      // VNC and MJPEG video are both served over RFB (see vnc.js)
+      // VNC and MJPEG video are both served over RFB (see vnc.js); while
+      // the target is locked by another key, vnc.js remembers the stream
+      // and only connects once the video is resumed
       function video_info(info) {
         if (videoWindow.hidden) {
           videoWindow.show();
@@ -1484,6 +1486,8 @@ SPDX-License-Identifier: MIT
           lockIcon.style.color = "";
           lockIcon.title = "Target is unlocked (click for lock options)";
         } else {
+        // the video is denied to other keys: stop retrying until unlocked
+        vnc_suspend(targetLocked && !targetLockedByUs);
           const reasonText = targetLockedReason ? (" [" + targetLockedReason + "]") : "";
           if (targetLockedByUs) {
             lockIcon.innerHTML = "lock";
