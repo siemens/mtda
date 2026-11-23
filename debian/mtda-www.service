@@ -1,6 +1,7 @@
 [Unit]
 Description=mtda-www service
-Requires=mtda.service
+Wants=mtda.service
+PartOf=mtda.service
 After=mtda.service
 
 [Service]
@@ -8,7 +9,8 @@ Environment=HOST=localhost
 Environment=PORT=9080
 Environment=WORKERS=10
 ExecStart=/usr/libexec/mtda/www $DEBUG_ARG --host $HOST --port $PORT --workers $WORKERS
-Restart=always
+Restart=on-failure
+RestartSec=10s
 StandardOutput=journal
 StandardError=journal
 User=mtda
