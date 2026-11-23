@@ -84,27 +84,12 @@ def test_usage_error():
     assert 'No such option' in result.stderr
 
 
-@pytest.mark.parametrize('message,hint', [
-    ("shared storage in use (mounted by me@host)",
-     "('mtda-cli storage umount')"),
-    ("shared storage 'data' in use (exported to me@host)",
-     "('mtda-cli storage umount -n data')"),
-    ("shared storage in use (mounted by bob)", None),
-    ("shared storage in use (written by me@host)", None),
-    ("shared storage in use (mounted by me@host), run 'storage umount' "
-     "first", None),
-])
-def test_refusal_hints_umount(message, hint):
-    client = FakeClient(session='me@host', target_on=RuntimeError(message))
+def test_storage_refusal_without_hint():
+    message = "shared storage in use (mounted by me@host#3f9a1c2b4d5e6f70)"
+    client = FakeClient(session='me@host#key', target_on=RuntimeError(message))
     result = invoke(['target', 'on'], client)
     assert result.exit_code == 1
-    err = result.stderr.splitlines()
-    assert err[0] == message
-    if hint is None:
-        assert len(err) == 1
-    else:
-        assert err[1].endswith(hint)
-        assert 'mounted by this session' in err[1]
+    assert result.stderr.splitlines() == [message]
 
 
 def test_rpc_error_of_command():

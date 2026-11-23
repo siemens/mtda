@@ -554,8 +554,7 @@ target``) and, unless it may be hotplugged, the target may not be powered on.
 Unmount it first::
 
     $ mtda-cli target on
-    shared storage in use (mounted by alice@host-1a2b3c4d)
-    the storage is mounted by this session, unmount it first ('mtda-cli storage umount')
+    shared storage in use (mounted by alice@host#1a2b3c4d5e6f7a8b)
     $ sudo mtda-cli storage umount
     $ mtda-cli target on
 
