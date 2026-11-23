@@ -1,0 +1,6 @@
+[Unit]
+Description=Restart MTDA after configuration changes
+
+[Service]
+Type=oneshot
+ExecStart=systemctl --no-block try-restart mtda.service

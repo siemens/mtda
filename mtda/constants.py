@@ -26,6 +26,8 @@ def console_topic(name):
 
 class DEFAULTS:
     CTRL_PORT = 5556
+    # time to wait for the devices of the drivers on start-up (s)
+    DEVICE_WAIT_TIMEOUT = 30
     GRPC_WORKERS = 32
     LOCK_TIMEOUT = 30
     MAX_LOCK_TIMEOUT = 240

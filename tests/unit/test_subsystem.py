@@ -187,16 +187,6 @@ def test_usbf_console_port_follows_order():
     assert not any(key.startswith('storage') for key in functions)
 
 
-def test_serial_console_dropin_named_after_instance(tmp_path):
-    parser = configparser.ConfigParser()
-    parser.read_string('[console.debug]\ndriver = serial\n'
-                       'port = /dev/ttyS1\n')
-    manager = SubsystemManager(Agent())
-    manager.load(parser)
-    manager.consoles['debug'].configure_systemd(str(tmp_path))
-    assert os.listdir(tmp_path) == ['auto-dep-console-debug.conf']
-
-
 def test_manager_resolves_driver_config():
     calls = []
 
@@ -522,3 +512,244 @@ def test_shellcmd_logs_errors_on_failure(make_server, capsys, monkeypatch):
 
     assert power.status() == power.POWER_UNSURE
     assert 'power.shellcmd.status() failed (2): device failure' in capsys.readouterr().err
+
+
+# -- devices of the drivers ---------------------------------------------------
+
+class Needs(Recorder):
+    """Power driver needing the given device nodes."""
+
+    def __init__(self, mtda, paths=()):
+        super().__init__(mtda)
+        self.paths = list(paths)
+        self.probed = False
+
+    def devices(self):
+        return self.paths
+
+    def probe(self):
+        self.probed = True
+        return True
+
+
+def test_devices_default_empty():
+    assert Recorder(Agent()).devices() == []
+
+
+def test_wait_for_devices_created_during_wait(tmp_path):
+    import threading
+    agent = Agent()
+    manager = SubsystemManager(agent)
+    first, second = tmp_path / 'ttyUSB0', tmp_path / 'sda'
+    manager.set('power', Needs(agent, [str(first)]), 'a')
+    manager.set('power', Needs(agent, [str(second)]), 'b')
+    timers = [threading.Timer(0.05, first.write_bytes, (b'',)),
+              threading.Timer(0.1, second.write_bytes, (b'',))]
+    for timer in timers:
+        timer.start()
+    try:
+        assert manager.wait_for_devices(2) is True
+    finally:
+        for timer in timers:
+            timer.cancel()
+    assert agent.errors == []
+
+
+def test_wait_for_devices_missing(tmp_path):
+    agent = Agent()
+    manager = SubsystemManager(agent)
+    present = tmp_path / 'present'
+    present.write_bytes(b'')
+    missing = str(tmp_path / 'missing')
+    manager.set('power', Needs(agent, [str(present)]), 'a')
+    manager.set('power', Needs(agent, [missing]), 'b')
+    assert manager.wait_for_devices(0.1) is False
+    assert agent.errors == [f'device {missing} of the power.b (None) '
+                            'not found after 0.1s']
+
+
+def test_wait_for_devices_deduplicated(tmp_path, monkeypatch):
+    import mtda.subsystem
+    agent = Agent()
+    manager = SubsystemManager(agent)
+    path = str(tmp_path / 'ttyUSB0')
+    manager.set('power', Needs(agent, [path]), 'a')
+    manager.set('power', Needs(agent, [path]), 'b')
+    calls = []
+    monkeypatch.setattr(mtda.subsystem, 'wait_for_paths',
+                        lambda paths, timeout, debug: calls.append(paths)
+                        or list(paths))
+    assert manager.wait_for_devices(0) is False
+    assert calls == [[path]]
+    # reported once, for the first driver needing it
+    assert agent.errors == [f'device {path} of the power.a (None) '
+                            'not found after 0s']
+
+
+def test_wait_for_devices_without_devices(monkeypatch):
+    import mtda.subsystem
+    monkeypatch.setattr(mtda.subsystem, 'wait_for_paths',
+                        lambda *args: pytest.fail('not expected'))
+    agent = Agent()
+    manager = SubsystemManager(agent)
+    manager.set('power', Needs(agent), 'a')
+    assert manager.wait_for_devices(30) is True
+
+
+def test_activation_failure_deactivates_activated_drivers():
+    agent = Agent()
+    manager = SubsystemManager(agent)
+    power, video = Recorder(agent), Recorder(agent)
+    manager.set('power', power, 'psu')
+    manager.set('video', video)
+
+    def fail():
+        raise subprocess.CalledProcessError(1, 'dmsetup')
+
+    video.activate = fail
+    assert manager.activate() is False
+    assert power.calls == ['activate', 'deactivate']
+    assert video.calls == []
+    assert len(agent.errors) == 1
+    assert agent.errors[0].startswith('activation of the video (None) '
+                                      'failed: ')
+
+
+def test_activation_returning_false_fails():
+    agent = Agent()
+    manager = SubsystemManager(agent)
+    power = Recorder(agent)
+    power.activate = lambda: False
+    manager.set('power', power, 'psu')
+    assert manager.activate() is False
+    assert agent.errors == ['activation of the power.psu (None) failed!']
+
+
+def test_server_start_fails_on_driver_activation(make_server, capsys):
+    s = make_server()
+    psu = Recorder(s)
+
+    def fail():
+        raise RuntimeError('no such device')
+
+    psu.activate = fail
+    s.machine.set('power', psu, 'psu')
+    assert s.start() is False
+    assert 'activation of the power.psu' in capsys.readouterr().err
+
+
+def test_server_start_waits_for_devices(make_server, tmp_path, capsys):
+    s = make_server()
+    s.device_wait_timeout = 0
+    missing = str(tmp_path / 'ttyUSB0')
+    psu = Needs(s, [missing])
+    s.machine.set('power', psu, 'psu')
+    assert s.start() is False
+    assert psu.probed is False
+    assert f'device {missing} of the power.psu' in capsys.readouterr().err
+
+
+def test_serial_console_devices():
+    manager = SubsystemManager(Agent())
+    manager.load(_parser('[console]\ndriver = serial\n'
+                         '[console.debug]\ndriver = serial\n'
+                         'port = /dev/ttyS1\n'
+                         '[console.usb]\ndriver = usbf\n'))
+    assert manager.consoles['primary'].devices() == ['/dev/ttyUSB0']
+    assert manager.consoles['debug'].devices() == ['/dev/ttyS1']
+    # hotplugged consoles may show up at any time
+    assert manager.consoles['usb'].devices() == []
+    manager.consoles['debug'].hotplug = True
+    assert manager.consoles['debug'].devices() == []
+
+
+def test_ustreamer_devices(tmp_path):
+    manager = SubsystemManager(Agent())
+    manager.load(_parser('[video]\ndriver = ustreamer\n'))
+    assert manager.get('video').devices() == ['/dev/video0']
+    manager = SubsystemManager(Agent())
+    manager.load(_parser('[video]\ndriver = ustreamer\n'
+                         'device = /dev/video2\n'))
+    video = manager.get('video')
+    assert video.devices() == ['/dev/video2']
+    # a vanished device is reported by probe()
+    video.dev = str(tmp_path / 'video2')
+    assert video.probe() is False
+
+
+@pytest.fixture
+def usbf_commands(monkeypatch):
+    """Commands run by the usbf storage driver (blockdev and dmsetup
+    succeed, losetup returns /dev/loop7)."""
+    import atexit
+    import mtda.storage.usbf as usbf
+    commands = []
+
+    def check_output(cmd, text=None):
+        commands.append(cmd)
+        return '/dev/loop7\n' if 'losetup' in cmd[0] else '2048\n'
+
+    monkeypatch.setattr(usbf.subprocess, 'check_output', check_output)
+    monkeypatch.setattr(usbf.subprocess, 'check_call',
+                        lambda cmd: commands.append(cmd))
+    monkeypatch.setattr(usbf.subprocess, 'run',
+                        lambda cmd: commands.append(cmd))
+    monkeypatch.setattr(atexit, 'register', lambda func: None)
+    return commands
+
+
+def _usbf_storage(text):
+    manager = SubsystemManager(Agent())
+    manager.load(_parser(text))
+    return list(manager.storages.values())[0]
+
+
+def test_usbf_storage_devices(usbf_commands, tmp_path):
+    storage = _usbf_storage('[storage]\ndriver = usbf\n'
+                            'device = /dev/sda\n')
+    assert storage.devices() == ['/dev/sda']
+    storage = _usbf_storage('[storage]\ndriver = usbf\n'
+                            'device = /dev/sda\ncow = /dev/sdb\n')
+    assert storage.devices() == ['/dev/sda', '/dev/sdb']
+    image = tmp_path / 'disk.img'
+    image.write_bytes(b'\0' * 512)
+    storage = _usbf_storage(f'[storage]\ndriver = usbf\nfile = {image}\n')
+    assert storage.devices() == []
+    assert storage.file == '/dev/loop7'
+
+
+def test_usbf_cow_set_up_on_activation(usbf_commands, tmp_path):
+    storage = _usbf_storage('[storage.data]\ndriver = usbf\n'
+                            'device = /dev/sda\ncow = /dev/sdb\n')
+    # only settings are parsed when configured
+    assert usbf_commands == []
+    assert storage.file == '/dev/mapper/mtda-cow-data'
+    assert storage.base_device == '/dev/sda'
+    assert storage.mtda.usb_gadget._storages['data']['file'] == \
+        '/dev/mapper/mtda-cow-data'
+    storage.activate()
+    assert usbf_commands == [
+        ['/sbin/blockdev', '--getsz', '/dev/sda'],
+        ['/sbin/dmsetup', 'create', 'mtda-base-data', '--table',
+         '0 2048 snapshot-origin /dev/sda'],
+        ['/sbin/dmsetup', 'create', 'mtda-cow-data', '--table',
+         '0 2048 snapshot /dev/sda /dev/sdb P 8'],
+    ]
+    assert storage.base_size == '2048'
+
+
+def test_usbf_cow_activation_failure(usbf_commands, monkeypatch):
+    import mtda.storage.usbf as usbf
+    storage = _usbf_storage('[storage]\ndriver = usbf\n'
+                            'device = /dev/sda\ncow = /dev/sdb\n')
+
+    def fail(cmd, text=None):
+        raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(usbf.subprocess, 'check_output', fail)
+    cleanups = []
+    monkeypatch.setattr(storage, 'cleanup_cow',
+                        lambda: cleanups.append('cleanup'))
+    with pytest.raises(subprocess.CalledProcessError):
+        storage.activate()
+    assert cleanups == ['cleanup', 'cleanup']

@@ -33,6 +33,3 @@ class UsbFunctionConsole(UsbFunction, SerialConsole, driver='usbf'):
 
         self.mtda.debug(3, f"console.usbf.configure(): {result}")
         return result
-
-    def configure_systemd(self, dir):
-        return None

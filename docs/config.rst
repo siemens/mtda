@@ -38,6 +38,17 @@ General settings
       turn all debug messages off). Ignored by clients: see the ``--debug``
       option of ``mtda-cli`` in :doc:`usage`.
 
+  * ``device-wait-timeout``: integer [optional]
+      Time (in seconds) the agent waits on start-up for the device nodes
+      required by the configured drivers, such as the ``port`` of
+      ``serial`` consoles, the ``device`` (and ``cow`` device) of ``usbf``
+      storages and the ``device`` of ``ustreamer`` video. This is a single
+      deadline for all these devices, not a timeout per driver. Defaults
+      to ``30``; ``0`` disables waiting (the devices are checked once).
+      When devices are still missing after the timeout, the agent fails to
+      start and lists the missing devices; systemd then restarts it. Keep
+      it below the ``TimeoutStartSec`` of ``mtda.service`` (300 seconds).
+
   * ``name``: string [optional]
       Name of this agent on the network (defaults to hostname).
 
@@ -592,7 +603,9 @@ following may be configured:
 
 * ``port``: string [optional]
     Path to the serial device on the host running the MTDA agent (defaults to
-    ``/dev/ttyUSB0``).
+    ``/dev/ttyUSB0``). On start-up, the agent waits up to
+    ``device-wait-timeout`` seconds (see the ``[main]`` section) for the
+    device to appear and fails to start if it is still missing.
 
 * ``rate``: integer [optional]
     The baud rate used by the device to communicate with the MTDA agent. This
@@ -1142,15 +1155,15 @@ copy-on-write devices of a storage are named ``mtda-base`` and ``mtda-cow``
 following settings are supported:
 
 * ``device``: string [optional]
-  Block device for the shared storage as seen on the host. A systemd
-  dependency is added to ensure the service is started only after the
-  specified block device was found (drop-in ``auto-dep-storage.conf``, or
-  ``auto-dep-storage-<name>.conf`` for ``[storage.<name>]``). A warning is
-  issued if the input is not a block device.
+  Block device for the shared storage as seen on the host. On start-up, the
+  agent waits up to ``device-wait-timeout`` seconds (see the ``[main]``
+  section) for the device to appear and fails to start if it is still
+  missing. A warning is issued if the input is not a block device.
 
 * ``cow``: string [optional]
   Block device to receive writes to the shared storage in lieu of the source
-  ``device``. Changes may be either committed or reverted.
+  ``device``. Changes may be either committed or reverted. Like ``device``,
+  the agent waits for it on start-up (see ``device-wait-timeout``).
 
 * ``file``: string [optional]
   File for the shared storage: a loopback device will be created to make
@@ -1275,7 +1288,10 @@ to be used on the client side.
 The ``ustreamer`` driver captures and streams video using ``ustreamer``:
 
 * ``device``: string [optional]
-    Video device to grab images from (defaults to ``/dev/video0``).
+    Video device to grab images from (defaults to ``/dev/video0``). On
+    start-up, the agent waits up to ``device-wait-timeout`` seconds (see the
+    ``[main]`` section) for the device to appear and fails to start if it is
+    still missing.
 
 * ``port``: integer [optional]
     HTTP port to serve the stream on (defaults to ``8080``), only on the

@@ -14,11 +14,13 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from xml.etree.ElementTree import ParseError
 
 import pytest
 
-from mtda.utils import Compression, SafeXml, Size
+from mtda.utils import Compression, SafeXml, Size, wait_for_paths
 import mtda.constants as CONSTS
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
@@ -144,3 +146,68 @@ def test_client_only_install_layout(tmp_path):
                          capture_output=True, text=True, check=True,
                          timeout=10)
     assert 'client-only import verified' in res.stdout
+
+
+def _no_sleep(monkeypatch):
+    def fail(_):
+        raise AssertionError('unexpected sleep')
+    monkeypatch.setattr('mtda.utils.time.sleep', fail)
+
+
+def test_wait_for_paths_all_present(tmp_path, monkeypatch):
+    a = tmp_path / 'a'
+    b = tmp_path / 'b'
+    a.touch()
+    b.touch()
+    _no_sleep(monkeypatch)
+    assert wait_for_paths([str(a), str(b)], 30) == []
+
+
+def test_wait_for_paths_empty(monkeypatch):
+    _no_sleep(monkeypatch)
+    assert wait_for_paths([], 30) == []
+
+
+def test_wait_for_paths_no_timeout(tmp_path, monkeypatch):
+    present = tmp_path / 'present'
+    present.touch()
+    missing = str(tmp_path / 'missing')
+    _no_sleep(monkeypatch)
+    assert wait_for_paths([str(present), missing], 0) == [missing]
+
+
+def test_wait_for_paths_missing(tmp_path):
+    present = tmp_path / 'present'
+    present.touch()
+    missing = str(tmp_path / 'missing')
+    messages = []
+    start = time.monotonic()
+    assert wait_for_paths([str(present), missing], 0.2,
+                          debug=lambda lvl, msg: messages.append((lvl, msg)),
+                          interval=0.05) == [missing]
+    assert time.monotonic() - start >= 0.2
+    assert messages == [(1, f'waiting up to 0.2s for {missing}')]
+
+
+def test_wait_for_paths_appear_during_wait(tmp_path):
+    a = tmp_path / 'a'
+    b = tmp_path / 'b'
+    messages = []
+    timers = [threading.Timer(0.2, a.touch), threading.Timer(0.4, b.touch)]
+    for t in timers:
+        t.start()
+    try:
+        start = time.monotonic()
+        assert wait_for_paths([str(a), str(b)], 5,
+                              debug=lambda lvl, msg: messages.append(
+                                  (lvl, msg)),
+                              interval=0.05) == []
+        duration = time.monotonic() - start
+    finally:
+        for t in timers:
+            t.cancel()
+    # single deadline: both waited for together, not one after the other
+    assert duration < 0.2 + 0.4
+    assert messages[0] == (1, f'waiting up to 5s for {a}, {b}')
+    assert (2, f'{a} is now present') in messages
+    assert (2, f'{b} is now present') in messages

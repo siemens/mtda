@@ -14,6 +14,7 @@ import re
 import subprocess
 
 # Local imports
+import mtda.constants as CONSTS
 from mtda.machine.backend import lookup_backend
 from mtda.machine.power import MachinePower
 
@@ -107,15 +108,20 @@ class Machine:
     # -- life cycle ----------------------------------------------------------
 
     def probe(self):
-        """Probe the backend and all drivers, returns False if one of them
-        failed."""
+        """Probe the backend, wait for the devices of the drivers (see
+        Subsystem.devices()) then probe the drivers, returns False if one
+        of them failed or a device did not show up in time."""
         if self.backend.probe() is False:
+            return False
+        timeout = getattr(self.mtda, 'device_wait_timeout',
+                          CONSTS.DEFAULTS.DEVICE_WAIT_TIMEOUT)
+        if self.subsystems.wait_for_devices(timeout) is False:
             return False
         return self.subsystems.probe()
 
     def activate(self):
         """Start the backend then the drivers, returns False if the backend
-        could not be started."""
+        or a driver could not be started."""
         try:
             started = self.backend.activate()
         except (OSError, RuntimeError, ValueError,
@@ -125,7 +131,13 @@ class Machine:
         if started is False:
             self.mtda.error(f"{self.type} machine could not be started!")
             return False
-        self.subsystems.activate()
+        if self.subsystems.activate() is False:
+            try:
+                self.backend.deactivate()
+            except (OSError, RuntimeError, ValueError,
+                    subprocess.CalledProcessError) as e:
+                self.mtda.error(f"{self.type} machine: {e}")
+            return False
         return True
 
     def deactivate(self):

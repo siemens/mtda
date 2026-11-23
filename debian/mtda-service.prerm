@@ -1,7 +1,0 @@
-#!/bin/sh
-
-set -e
-
-rm -f /etc/systemd/system/mtda.service.d/auto-dep-*.conf
-
-#DEBHELPER#

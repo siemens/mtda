@@ -1,5 +1,5 @@
 [Unit]
-Wants=mtda.service
+Description=Monitor the MTDA configuration for changes
 
 [Path]
 PathChanged=/etc/mtda/config
