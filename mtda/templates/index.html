@@ -776,12 +776,41 @@ SPDX-License-Identifier: MIT
           });
         }
         uploadWindow = trackWindow(new WinBox("Upload", {
-            html: "<div id='upload-target-info' style='font-size: 13px; font-weight: bold; margin-bottom: 8px; color: #333;'>Target: <span id='upload-target-name' style='color: #007bff;'></span></div><div id=dropzone>Drag and drop your files here (e.g. image + bmap)</div><button id='upload' disabled></button>",
+            // one window for the whole write, with three views (see
+            // showUploadView()): file selection, progress and result
+            html: "<div id='upload-target-info' style='font-size: 13px; font-weight: bold; margin-bottom: 8px; color: #333;'>Target: <span id='upload-target-name' style='color: #007bff;'></span></div>" +
+                  "<div id='upload-select'>" +
+                    "<div id=dropzone>Drag and drop your files here (e.g. image + bmap)</div>" +
+                    "<button id='upload' disabled></button>" +
+                  "</div>" +
+                  "<div id='upload-progress' style='display: none; text-align: center;'>" +
+                    "<div style='display: flex; justify-content: center; align-items: center; gap: 16px;'>" +
+                      "<svg width='100' height='100' viewBox='0 0 100 100'>" +
+                        "<circle cx='50' cy='50' r='40' stroke='#eee' stroke-width='8' fill='none'/>" +
+                        "<circle id='xferProgress' cx='50' cy='50' r='40' stroke='#00aaff' stroke-width='8' fill='none' " +
+                        "stroke-dasharray='251.2' stroke-dashoffset='251.2' stroke-linecap='round'/>" +
+                        "<text id='xferPercent' x='50' y='55' font-size='16' text-anchor='middle' fill='#333'>0%</text>" +
+                      "</svg>" +
+                      "<canvas id='xferCanvas' width='220' height='100'></canvas>" +
+                    "</div>" +
+                    "<div id='upload-status' style='font-size: 14px; color: #333; margin-top: 12px;'></div>" +
+                    "<div style='font-size: 12px; color: #888; margin-top: 6px;'>Keep this tab open until the write completes.</div>" +
+                    "<button id='upload-cancel'>Cancel</button>" +
+                  "</div>" +
+                  "<div id='upload-result' style='display: none; text-align: center;'>" +
+                    "<div id='upload-result-text' style='font-size: 16px; color: #333; margin-top: 40px;'></div>" +
+                    "<button id='upload-done'>Close</button>" +
+                  "</div>",
             class: ["no-full", "no-max", "modal", "modern"],
             width: "600px",
             height: "400px",
             hidden: true,
             onclose: function() {
+              // while a write runs, closing asks to cancel it; the window
+              // stays open and shows the result of the job
+              if (window.confirmCancelUpload && window.confirmCancelUpload()) {
+                return true;
+              }
               this.hide();
               if (window.resetUploadDialog) {
                 window.resetUploadDialog();
@@ -828,22 +857,6 @@ SPDX-License-Identifier: MIT
           sysWindow.show();
           sysWindow.focus();
         }
-
-        xferWindow = trackWindow(new WinBox("Transferring", {
-            html: "<svg width='100' height='100' viewBox='0 0 100 100'>" +
-                  "<circle cx='50' cy='50' r='40' stroke='#eee' stroke-width='8' fill='none'/>" +
-                  "<circle id='xferProgress' cx='50' cy='50' r='40' stroke='#00aaff' stroke-width='8' fill='none'" +
-                  "stroke-dasharray='251.2' stroke-dashoffset='251.2' stroke-linecap='round'/>" +
-                  "<text id='xferPercent' x='50' y='55' font-size='16' text-anchor='middle' fill='#333'>0%</text>" +
-                  "</svg>" +
-                  "<canvas id='xferCanvas' width='220' height='100'></canvas>",
-            class: ["no-full", "no-max", "modern"],
-            width: "360px",
-            height: "150px",
-            hidden: true
-        }));
-        var xferChart;
-        var xferSeries = new TimeSeries();
     </script>
     <script src="./assets/jquery.min.js"></script>
     <script src="./assets/keyboard.js"></script>
@@ -1087,10 +1100,22 @@ SPDX-License-Identifier: MIT
       let currentUploadStorage = null;
       window.storages = storages;
 
+      // show exactly one view of the upload window: 'select' (file
+      // selection), 'progress' (write in progress) or 'result'
+      function showUploadView(name) {
+        ['select', 'progress', 'result'].forEach(view => {
+          const el = document.getElementById('upload-' + view);
+          if (el) {
+            el.style.display = (view === name) ? '' : 'none';
+          }
+        });
+      }
+      window.showUploadView = showUploadView;
+
       function resetUploadDialog() {
         selectedFile = null;
         selectedBmapFile = null;
-        maySend = false;
+        showUploadView('select');
         if (dropzone) {
           dropzone.textContent = 'Drag and drop your files here (e.g. image + bmap)';
           dropzone.classList.remove('hover');
@@ -1103,6 +1128,12 @@ SPDX-License-Identifier: MIT
       window.resetUploadDialog = resetUploadDialog;
 
       function openUploadForStorage(name) {
+        if (activeUpload) {
+          // only one write at a time: show the running job instead
+          uploadWindow.show();
+          uploadWindow.focus();
+          return;
+        }
         currentUploadStorage = name || storageDefault || (Object.keys(storages)[0] || null);
         resetUploadDialog();
         const targetLabel = document.getElementById('upload-target-name');
@@ -1138,6 +1169,29 @@ SPDX-License-Identifier: MIT
         }
       }
 
+      // Label of the storage written by our running upload, or null if
+      // the storage is not ours: OPENING before the storage is open,
+      // WRITING NN% while data is sent and written, CLOSING once the job
+      // ended and the storage gets closed. Other sessions' write leases
+      // keep showing LOCKED (reason).
+      function uploadStateLabel(name) {
+        const job = activeUpload;
+        if (!job || !job.isFor(name)) {
+          return null;
+        }
+        if (job.finished) {
+          return 'CLOSING';
+        }
+        if (job.state === 'opening' || job.state === 'new') {
+          return 'OPENING';
+        }
+        let pct = 0;
+        if (job.size > 0) {
+          pct = Math.min(100, Math.floor((job.acked * 100) / job.size));
+        }
+        return `WRITING ${pct}%`;
+      }
+
       function renderStorageList() {
         const container = document.getElementById('storage-flyout-list');
         const countBadge = document.getElementById('storage-flyout-count');
@@ -1148,8 +1202,13 @@ SPDX-License-Identifier: MIT
         }
 
         const def = storages[storageDefault] || (list.length > 0 ? list[0] : null);
+        const defUpload = def ? uploadStateLabel(def.name) : null;
         if (def && storage_status) {
-          if (def.status === 'HOST') {
+          if (defUpload) {
+            storage_status.innerHTML = "upload_file";
+            storage_status.title = `Storage: ${def.name} ${defUpload} (click for all storages)`;
+            storage_status.style.color = "#00aaff";
+          } else if (def.status === 'HOST') {
             storage_status.innerHTML = "save";
             storage_status.title = `Storage: ${def.name} on host (click for all storages)`;
             storage_status.style.color = "#28C840";
@@ -1185,8 +1244,15 @@ SPDX-License-Identifier: MIT
           let stateLabel = st.status || 'UNKNOWN';
           let toggleTitle = 'Toggle storage';
           let canToggle = !st.locked;
+          const uploadLabel = uploadStateLabel(st.name);
 
-          if (st.status === 'HOST') {
+          if (uploadLabel) {
+            icon = 'upload_file';
+            iconColor = '#00aaff';
+            stateLabel = uploadLabel;
+            toggleTitle = 'Storage is being written';
+            canToggle = false;
+          } else if (st.status === 'HOST') {
             icon = 'save';
             iconColor = '#28C840';
             toggleTitle = `Switch ${st.name} to target`;
@@ -1215,7 +1281,7 @@ SPDX-License-Identifier: MIT
               <button type="button" class="storage-action-btn storage-toggle-action" title="${toggleTitle}" ${canToggle ? '' : 'disabled'}>
                 <i class="material-icons">sync</i>
               </button>
-              <button type="button" class="storage-action-btn storage-upload-action" title="Upload image to ${st.name}">
+              <button type="button" class="storage-action-btn storage-upload-action" title="${activeUpload ? 'Show the running upload' : 'Upload image to ' + st.name}">
                 <i class="material-icons">upload_file</i>
               </button>
             </div>
@@ -1253,69 +1319,299 @@ SPDX-License-Identifier: MIT
       const dropzone = document.getElementById('dropzone');
       const upload = document.getElementById('upload');
       const CHUNK_SIZE = 512 * 1024;
+      // at most this many bytes may be sent but not yet received by the
+      // agent (as reported by its STORAGE ... WRITING events)
+      const UPLOAD_WINDOW = 128 * 1024 * 1024;
       let selectedFile = null;
       let selectedBmapFile = null;
-      let maySend = false;
+      // the running UploadJob (at most one), null when there is none
+      let activeUpload = null;
 
-      async function storage_set_bmap() {
-        const formData = new FormData();
-        formData.append('filename', selectedBmapFile);
-        formData.append('session', localStorage.getItem('session'));
-        if (currentUploadStorage) {
-          formData.append('name', currentUploadStorage);
-        }
+      function formatGB(bytes) {
+        return (bytes / 1000 / 1000 / 1000).toFixed(1);
+      }
 
-        try {
-          const resp = await fetch('./storage-set-bmap', {
-            method: 'POST',
-            body: formData
-          });
-          if (!resp.ok) {
-            const data = await resp.json().catch(() => ({}));
-            const res = (data && data.result) ? data.result : (data || {});
-            alert(res.error || 'Setting the bmap file failed');
-            resetUploadDialog();
-            return false;
-          }
-        } catch (err) {
-          alert('storage-set-bmap request failed: ' + err);
-          resetUploadDialog();
+      function uploadBeforeUnload(e) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+
+      // Ask whether to cancel the running write. Returns false if no job
+      // is active (the caller may then close the window), true otherwise
+      // (whether or not the user confirmed).
+      function confirmCancelUpload() {
+        const job = activeUpload;
+        if (!job) {
           return false;
+        }
+        if (!job.finished &&
+            confirm('Cancel the write? The storage content will be incomplete.')) {
+          job.cancel();
         }
         return true;
       }
+      window.confirmCancelUpload = confirmCancelUpload;
 
-      async function storage_open() {
-          if (!selectedFile) {
-            resetUploadDialog();
-            return;
+      // One write of an image to a storage, shown in the upload window:
+      // opening -> sending -> finishing -> done, or failed/cancelled from
+      // any of these states. finish() is the only place a job ends.
+      class UploadJob {
+        constructor(storage, file, bmapFile) {
+          this.storage = storage;
+          this.file = file;
+          this.bmapFile = bmapFile;
+          this.session = null;
+          this.socket = null;
+          this.state = 'new';
+          this.opened = false;
+          this.sent = 0;
+          this.acked = 0;
+          this.size = file.size;
+          this.stopped = false;
+          this.finished = false;
+          this.waiter = null;
+          this.chart = null;
+          this.series = null;
+        }
+
+        // whether <name> is the storage of this job (a job without a
+        // storage name writes the default storage)
+        isFor(name) {
+          return (this.storage || storageDefault) === name;
+        }
+
+        setStatus(text) {
+          const el = document.getElementById('upload-status');
+          if (el) {
+            el.textContent = text;
           }
+        }
+
+        wake() {
+          const waiter = this.waiter;
+          this.waiter = null;
+          if (waiter) {
+            waiter();
+          }
+        }
+
+        // the error of a failed request, as an error string
+        async requestError(resp, fallback) {
+          const data = await resp.json().catch(() => ({}));
+          const res = (data && data.result) ? data.result : (data || {});
+          return res.error || fallback;
+        }
+
+        async start() {
+          activeUpload = this;
+          this.session = localStorage.getItem('session');
+          this.socket = socket;
+          window.addEventListener('beforeunload', uploadBeforeUnload);
+
+          $("#xferProgress").css("stroke-dashoffset", 251.2);
+          $("#xferPercent").text("0%");
+          showUploadView('progress');
+          this.state = 'opening';
+          this.setStatus('Opening…');
+
+          this.series = new TimeSeries();
+          this.chart = new SmoothieChart({
+              millisPerPixel: 100,
+              maxValueScale: 1.2,
+              minValueScale: 1.2,
+              minValue: 0,
+              grid: { fillStyle: 'rgba(40, 40, 40, 0.2)', strokeStyle: 'rgba(90, 90, 90, 0.2)', verticalSections: 4 },
+          });
+          this.chart.streamTo(document.getElementById("xferCanvas"), 1000);
+          this.chart.addTimeSeries(this.series, { strokeStyle: 'rgb(0, 255, 0)', lineWidth: 2 });
+          renderStorageList();
+
+          if (this.bmapFile) {
+            const formData = new FormData();
+            formData.append('filename', this.bmapFile);
+            formData.append('session', this.session);
+            if (this.storage) {
+              formData.append('name', this.storage);
+            }
+            try {
+              const resp = await fetch('./storage-set-bmap', {
+                method: 'POST',
+                body: formData
+              });
+              if (!resp.ok) {
+                return this.finish('failed', await this.requestError(
+                    resp, 'Setting the bmap file failed'));
+              }
+            } catch (err) {
+              return this.finish('failed', 'storage-set-bmap request failed: ' + err);
+            }
+            if (this.stopped) {
+              return;
+            }
+          }
+
           const params = {
-            file: selectedFile.name,
-            size: selectedFile.size,
-            session: localStorage.getItem('session')
+            file: this.file.name,
+            size: this.size,
+            session: this.session
           };
-          if (currentUploadStorage) {
-            params.name = currentUploadStorage;
+          if (this.storage) {
+            params.name = this.storage;
           }
           try {
             const resp = await fetch('./storage-open?' + new URLSearchParams(params));
-            if (resp.ok) {
-              if (selectedFile) {
-                maySend = true;
-                upload.innerHTML = 'Uploading...';
-                uploadSelectedFile(selectedFile);
-              }
-            } else {
-              const data = await resp.json().catch(() => ({}));
-              const res = (data && data.result) ? data.result : (data || {});
-              alert(res.error || 'Opening the storage failed');
-              resetUploadDialog();
+            if (!resp.ok) {
+              return this.finish('failed', await this.requestError(
+                  resp, 'Opening the storage failed'));
             }
           } catch (err) {
-            alert('storage-open request failed: ' + err);
-            resetUploadDialog();
+            return this.finish('failed', 'storage-open request failed: ' + err);
           }
+          // the storage was opened even if the job got stopped meanwhile:
+          // it has to be closed again
+          this.opened = true;
+          if (this.stopped) {
+            return this.closeStorage();
+          }
+          this.state = 'sending';
+          this.setStatus(`Writing 0.0 / ${formatGB(this.size)} GB`);
+          await this.send();
+        }
+
+        // Send the file in CHUNK_SIZE slices, paced by the progress of the
+        // agent: at most UPLOAD_WINDOW bytes may be sent but not yet
+        // received by the writer (see onProgress()). When the window is
+        // full, wait until the next WRITING event or finish() wakes us up.
+        // No timers are used, so this keeps going in background tabs.
+        async send() {
+          try {
+            let offset = 0;
+            while (offset < this.size) {
+              if (this.stopped) {
+                return;
+              }
+              if (this.socket !== socket || this.socket.readyState !== WebSocket.OPEN) {
+                return this.finish('failed', 'connection lost');
+              }
+              if (this.sent - this.acked >= UPLOAD_WINDOW) {
+                await new Promise((resolve) => { this.waiter = resolve; });
+                this.waiter = null;
+                continue;
+              }
+              const data = await this.file.slice(offset, offset + CHUNK_SIZE).arrayBuffer();
+              if (this.stopped) {
+                return;
+              }
+              if (this.socket !== socket || this.socket.readyState !== WebSocket.OPEN) {
+                return this.finish('failed', 'connection lost');
+              }
+              this.socket.send(data);
+              offset += data.byteLength;
+              this.sent = offset;
+            }
+            if (this.stopped) {
+              return;
+            }
+            if (this.socket !== socket || this.socket.readyState !== WebSocket.OPEN) {
+              return this.finish('failed', 'connection lost');
+            }
+            this.socket.send(new Uint8Array([]));
+            this.state = 'finishing';
+            this.setStatus('Finishing…');
+          } catch (err) {
+            this.finish('failed', String((err && err.message) || err));
+          }
+        }
+
+        // STORAGE <name> WRITING <received> <size> <speed> ... of our storage
+        onProgress(received, speed) {
+          if (this.finished) {
+            return;
+          }
+          if (!isNaN(received)) {
+            this.acked = Math.max(this.acked, received);
+          }
+          let percent = 0;
+          if (this.size) {
+            percent = Math.min(100, Math.round((this.acked * 100) / this.size));
+          }
+          $("#xferProgress").css("stroke-dashoffset", 251.2 - (percent / 100) * 251.2);
+          $("#xferPercent").text(percent + "%");
+          if (this.state === 'sending') {
+            this.setStatus(`Writing ${formatGB(this.acked)} / ${formatGB(this.size)} GB`);
+          }
+          if (this.series && !isNaN(speed)) {
+            this.series.append(Date.now(), speed / 1024 / 1024);
+          }
+          this.wake();
+          renderStorageList();
+        }
+
+        // INITIALIZED (ok) or CORRUPTED of our storage
+        onEnd(ok, reason) {
+          if (ok) {
+            this.finish('done');
+          } else {
+            this.finish('failed', reason || 'write failed on the agent');
+          }
+        }
+
+        cancel() {
+          return this.finish('cancelled');
+        }
+
+        async closeStorage() {
+          try {
+            const resp = await fetch('./storage-close?' + new URLSearchParams({
+              session: this.session,
+              name: this.storage
+            }));
+            if (!resp.ok) {
+              console.error('storage-close failed:', resp.status, resp.statusText);
+            }
+          } catch (err) {
+            // a close error must not hide the result of the write
+            console.error('storage-close request failed:', err);
+          }
+        }
+
+        async finish(result, reason) {
+          if (this.finished) {
+            return;
+          }
+          this.finished = true;
+          this.stopped = true;
+          this.wake();
+          if (this.chart) {
+            this.chart.stop();
+            this.chart = null;
+          }
+          if (this.opened) {
+            this.setStatus('Closing…');
+            renderStorageList();
+            await this.closeStorage();
+          }
+          this.state = result;
+          if (activeUpload === this) {
+            activeUpload = null;
+          }
+          window.removeEventListener('beforeunload', uploadBeforeUnload);
+
+          let text;
+          if (result === 'done') {
+            text = `Written ${this.file.name} to ${this.storage || 'storage'}`;
+          } else if (result === 'cancelled') {
+            text = 'Cancelled';
+          } else {
+            text = 'Failed: ' + (reason || 'unknown error');
+          }
+          const el = document.getElementById('upload-result-text');
+          if (el) {
+            el.textContent = text;
+          }
+          showUploadView('result');
+          renderStorageList();
+        }
       }
 
       $(function() {
@@ -1323,13 +1619,24 @@ SPDX-License-Identifier: MIT
           if (upload.disabled) {
             return false;
           }
+          if (!selectedFile || activeUpload) {
+            return false;
+          }
           upload.disabled = true;
-          (async () => {
-            if (selectedBmapFile && !await storage_set_bmap()) {
-              return;
-            }
-            await storage_open();
-          })();
+          const job = new UploadJob(currentUploadStorage || storageDefault,
+                                    selectedFile, selectedBmapFile);
+          job.start().catch((err) => {
+            job.finish('failed', String((err && err.message) || err));
+          });
+          return false;
+        });
+        $('#upload-cancel').bind('click', function() {
+          confirmCancelUpload();
+          return false;
+        });
+        $('#upload-done').bind('click', function() {
+          uploadWindow.hide();
+          resetUploadDialog();
           return false;
         });
       });
@@ -1416,8 +1723,10 @@ SPDX-License-Identifier: MIT
         if (event.target !== socket) {
           return;
         }
-        maySend = false;
         status.innerHTML = '<span style="color: #ff8383;"><b>Disconnected</b></span>';
+        if (activeUpload) {
+          activeUpload.finish('failed', 'connection lost');
+        }
         reconnectTimer = setTimeout(connect, reconnectDelay);
         reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX);
       }
@@ -1426,9 +1735,11 @@ SPDX-License-Identifier: MIT
       // the whole state for that key (the events of the old socket are
       // ignored since it is no longer the current one)
       function reconnect_with_key() {
+        if (activeUpload) {
+          activeUpload.finish('failed', 'connection lost');
+        }
         const old = socket;
         socket = null;
-        maySend = false;
         if (old) {
           old.close();
         }
@@ -1851,9 +2162,12 @@ SPDX-License-Identifier: MIT
         // and UNLOCKED <location> describe the state of the storage, the
         // others actions on it (OPENED, WRITING, RELEASED...).
         // OPENED is informational only: the upload starts once our own
-        // /storage-open request succeeds (see storage_open()), as the
+        // /storage-open request succeeds (see UploadJob.start()), as the
         // session published with OPENED carries the key_id and not the
         // raw key, so it cannot be matched with our session.
+        // Write progress (WRITING) and the end of a write (INITIALIZED,
+        // CORRUPTED) are handled by the active UploadJob, and only for
+        // its storage: events of other browsers' writes are ignored.
         data = data.event.split(" ");
         let name = data[0];
         let event = data[1];
@@ -1896,48 +2210,16 @@ SPDX-License-Identifier: MIT
           case 'OPENED':
             break;
           case 'WRITING':
-            var percent = 0;
-            let read = args[0];
-            let size = args[1];
-            let speed = args[2] / 1024 / 1024;
-            if (size) {
-              percent = Math.round((read * 100) / size);
-              $("#xferProgress").css("stroke-dashoffset", 251.2 - (percent / 100) * 251.2);
-              $("#xferPercent").text(percent + "%");
+            // WRITING <received> <size> <speed> <written>
+            if (activeUpload && activeUpload.isFor(name)) {
+              activeUpload.onProgress(Number(args[0]), Number(args[2]));
             }
-            if (xferWindow.hidden) {
-              uploadWindow.hide();
-              xferWindow.move('center', 'center');
-              xferWindow.toggleClass('modal');
-              xferWindow.show();
-              xferWindow.focus();
-              xferChart = new SmoothieChart({
-                  millisPerPixel: 100,
-                  maxValueScale: 1.2,
-                  minValueScale: 1.2,
-                  minValue: 0,
-                  grid: { fillStyle: 'rgba(40, 40, 40, 0.2)', strokeStyle: 'rgba(90, 90, 90, 0.2)', verticalSections: 4 },
-              });
-              xferChart.streamTo(document.getElementById("xferCanvas"), 1000);
-              xferChart.addTimeSeries(xferSeries, { strokeStyle: 'rgb(0, 255, 0)', lineWidth: 2 });
-            }
-            xferSeries.append(Date.now(), speed);
             break;
           case 'CORRUPTED':
           case 'INITIALIZED':
-            maySend = false;
-            $.getJSON('./storage-close', {
-              session: localStorage.getItem('session'),
-              name: currentUploadStorage || name
-            }).done(function(data) {
-              uploadWindow.hide();
-            }).fail(function(jqXHR, textStatus, errorThrown) {
-              console.error('Upload failed:', textStatus, errorThrown);
-            });
-            if (xferChart) {
-              xferChart.stop();
+            if (activeUpload && activeUpload.isFor(name)) {
+              activeUpload.onEnd(event === 'INITIALIZED', rest);
             }
-            xferWindow.hide();
             break;
           case 'RELEASED':
             break;
@@ -1990,49 +2272,6 @@ SPDX-License-Identifier: MIT
         let loadavg = data[0];
         sysLoadSeries.append(Date.now(), loadavg);
         sysLoadSeries.dropOldData(Date.now() - 600000, 2);
-      }
-
-      function delay(ms) {
-        return new Promise(resolve => setTimeout(resolve, ms));
-      }
-
-      async function uploadSelectedFile(selectedFile) {
-        // the data goes to the session of this connection: give up if
-        // the connection gets lost
-        const uploadSocket = socket;
-
-        async function sendFileInChunks(file) {
-          let offset = 0;
-          const reader = new FileReader();
-
-          while (offset < file.size) {
-            if (uploadSocket !== socket) {
-              return false;
-            }
-            if (!maySend) {
-              console.warn('may not send data at this time');
-              await delay(1000);
-              continue;
-            }
-
-            const chunk = file.slice(offset, offset + CHUNK_SIZE);
-            const data = await chunk.arrayBuffer();
-            uploadSocket.send(data);
-
-            offset += CHUNK_SIZE;
-            await delay(5);
-          }
-          uploadSocket.send(new Uint8Array([]));
-          return true;
-        }
-        if (!await sendFileInChunks(selectedFile)) {
-          console.error('Upload aborted: connection lost');
-          if (xferChart) {
-            xferChart.stop();
-          }
-          xferWindow.hide();
-          upload.innerHTML = 'Upload aborted (connection lost)';
-        }
       }
     </script>
   </body>
