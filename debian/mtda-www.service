@@ -5,10 +5,7 @@ PartOf=mtda.service
 After=mtda.service
 
 [Service]
-Environment=HOST=localhost
-Environment=PORT=9080
-Environment=WORKERS=10
-ExecStart=/usr/libexec/mtda/www $DEBUG_ARG --host $HOST --port $PORT --workers $WORKERS
+ExecStart=/usr/libexec/mtda/www
 Restart=on-failure
 RestartSec=10s
 StandardOutput=journal

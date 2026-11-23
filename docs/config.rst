@@ -228,7 +228,11 @@ General settings
     relay it, the drivers only listen on the loopback interface.
 
 * **[www]** section [optional]
-    A lightweight web server will be started when this section is present.
+    Settings of the lightweight web server (``mtda-www``). ``mtda-www``
+    reads them from the same configuration files as the agent (including
+    ``$MTDA_CONFIG``); its ``--host``, ``--port`` and ``--workers``
+    command-line options override them. Debug logs are enabled with
+    ``--debug`` or when ``debug`` in the ``[main]`` section is above 0.
     The following parameters may be customized:
 
   * ``port``: integer [optional]
@@ -238,6 +242,10 @@ General settings
       Host address to listen on. This defaults to ``127.0.0.1`` to only
       accept connections from the machine running the MTDA service.
       Change to ``0.0.0.0`` to accept connections from anywhere.
+
+  * ``workers``: integer [optional]
+      Number of worker threads handling requests to the agent (defaults
+      to 10).
 
 * **[gateway]** section [optional, mtda-tv only]
     Lets ``mtda-tv`` act as a discovery source for a reverse proxy sitting

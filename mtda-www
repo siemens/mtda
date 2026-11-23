@@ -23,10 +23,12 @@ import concurrent.futures
 import functools
 import logging
 import threading
+from types import SimpleNamespace
 
 from mtda.client import Client
 from mtda.session_id import Credentials
 from mtda.utils import BmapUtils, Compression, SafeXml
+import mtda.config
 import mtda.constants as CONSTS
 import mtda.tls
 from mtda.console.remote import RemoteConsole, console_name
@@ -1866,34 +1868,71 @@ class SwaggerUIHandler(tornado.web.RequestHandler):
 # ---------------------------------------------------------------------------
 
 
+def www_settings(args, parser):
+    """Resolve the settings of the web service: a command-line option (in
+    args, None when not given) wins over the [www] section of the MTDA
+    configuration (parser), which wins over the defaults. Debug logs are
+    enabled by --debug or a [main] debug level above 0. Returns a
+    SimpleNamespace with host, port, workers and debug."""
+    def resolve(value, option, default, convert):
+        if value is not None:
+            return value
+        return convert(parser.get('www', option, fallback=default))
+
+    debug = bool(getattr(args, 'debug', False))
+    if not debug:
+        debug = int(parser.get('main', 'debug', fallback=0)) > 0
+    return SimpleNamespace(
+        host=resolve(args.host, 'host', CONSTS.DEFAULTS.WWW_HOST, str),
+        port=resolve(args.port, 'port', CONSTS.DEFAULTS.WWW_PORT, int),
+        workers=resolve(args.workers, 'workers',
+                        CONSTS.DEFAULTS.WWW_WORKERS, int),
+        debug=debug)
+
+
 class Service:
     def __init__(self):
         self.mtda = get_shared_client()
 
-    def parse_args(self):
-        parser = argparse.ArgumentParser(description='mtda.www settings')
+    @staticmethod
+    def arg_parser():
+        parser = argparse.ArgumentParser(
+                description='mtda.www settings (defaults are read from the '
+                            '[www] section of the MTDA configuration)')
         parser.add_argument(
                 '--debug',
                 action='store_true',
-                help='Enable debug logs')
+                default=None,
+                help='Enable debug logs (default: [main] debug > 0)')
         parser.add_argument(
                 "--host",
                 type=str,
-                default=CONSTS.DEFAULTS.WWW_HOST)
+                default=None,
+                help='Address to listen on (default: [www] host or '
+                     f'{CONSTS.DEFAULTS.WWW_HOST})')
         parser.add_argument(
                 "--port",
                 type=int,
-                default=CONSTS.DEFAULTS.WWW_PORT)
+                default=None,
+                help='Port to listen on (default: [www] port or '
+                     f'{CONSTS.DEFAULTS.WWW_PORT})')
         parser.add_argument(
                 "--workers",
                 type=int,
-                default=CONSTS.DEFAULTS.WWW_WORKERS)
-        args = parser.parse_args()
-        if args.debug:
+                default=None,
+                help='Number of worker threads (default: [www] workers or '
+                     f'{CONSTS.DEFAULTS.WWW_WORKERS})')
+        return parser
+
+    def parse_args(self, argv=None):
+        args = self.arg_parser().parse_args(argv)
+        config = mtda.config.load_config_files()
+        settings = www_settings(args, config.parser)
+        if settings.debug:
             logger.setLevel(logging.DEBUG)
-        self._host = args.host
-        self._port = args.port
-        self._workers = args.workers
+        self._host = settings.host
+        self._port = settings.port
+        self._workers = settings.workers
 
     async def blocking_call(self, func, *args, **kwargs):
         return await tornado.ioloop.IOLoop.current().run_in_executor(
