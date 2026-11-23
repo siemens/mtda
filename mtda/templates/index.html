@@ -1265,13 +1265,31 @@ SPDX-License-Identifier: MIT
           formData.append('name', currentUploadStorage);
         }
 
-        await fetch('./storage-set-bmap', {
-          method: 'POST',
-          body: formData
-        });
+        try {
+          const resp = await fetch('./storage-set-bmap', {
+            method: 'POST',
+            body: formData
+          });
+          if (!resp.ok) {
+            const data = await resp.json().catch(() => ({}));
+            const res = (data && data.result) ? data.result : (data || {});
+            alert(res.error || 'Setting the bmap file failed');
+            resetUploadDialog();
+            return false;
+          }
+        } catch (err) {
+          alert('storage-set-bmap request failed: ' + err);
+          resetUploadDialog();
+          return false;
+        }
+        return true;
       }
 
       async function storage_open() {
+          if (!selectedFile) {
+            resetUploadDialog();
+            return;
+          }
           const params = {
             file: selectedFile.name,
             size: selectedFile.size,
@@ -1280,16 +1298,38 @@ SPDX-License-Identifier: MIT
           if (currentUploadStorage) {
             params.name = currentUploadStorage;
           }
-          await new Promise(done => $.getJSON('./storage-open', params, function (data) { done(); }));
+          try {
+            const resp = await fetch('./storage-open?' + new URLSearchParams(params));
+            if (resp.ok) {
+              if (selectedFile) {
+                maySend = true;
+                upload.innerHTML = 'Uploading...';
+                uploadSelectedFile(selectedFile);
+              }
+            } else {
+              const data = await resp.json().catch(() => ({}));
+              const res = (data && data.result) ? data.result : (data || {});
+              alert(res.error || 'Opening the storage failed');
+              resetUploadDialog();
+            }
+          } catch (err) {
+            alert('storage-open request failed: ' + err);
+            resetUploadDialog();
+          }
       }
 
       $(function() {
         $('#upload').bind('click', function() {
-          if (selectedBmapFile) {
-            storage_set_bmap().then(() => storage_open());
-          } else {
-            storage_open();
+          if (upload.disabled) {
+            return false;
           }
+          upload.disabled = true;
+          (async () => {
+            if (selectedBmapFile && !await storage_set_bmap()) {
+              return;
+            }
+            await storage_open();
+          })();
           return false;
         });
       });
@@ -1809,7 +1849,11 @@ SPDX-License-Identifier: MIT
       function storage_event(data) {
         // STORAGE <name> <status> [args...]: HOST, TARGET, LOCKED <reason>
         // and UNLOCKED <location> describe the state of the storage, the
-        // others actions on it (OPENED, WRITING, RELEASED...)
+        // others actions on it (OPENED, WRITING, RELEASED...).
+        // OPENED is informational only: the upload starts once our own
+        // /storage-open request succeeds (see storage_open()), as the
+        // session published with OPENED carries the key_id and not the
+        // raw key, so it cannot be matched with our session.
         data = data.event.split(" ");
         let name = data[0];
         let event = data[1];
@@ -1850,13 +1894,6 @@ SPDX-License-Identifier: MIT
             renderStorageList();
             break;
           case 'OPENED':
-            if (localStorage.getItem('session') == rest) {
-              if (selectedFile) {
-                maySend = true;
-                upload.innerHTML = 'Uploading...';
-                uploadSelectedFile(selectedFile);
-              }
-            }
             break;
           case 'WRITING':
             var percent = 0;

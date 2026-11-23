@@ -11,6 +11,7 @@
 
 import asyncio
 import importlib.util
+import json
 import os
 import unittest.mock
 from importlib.machinery import SourceFileLoader
@@ -195,6 +196,33 @@ def test_storage_open_and_close_handler(mtda_www, www_client, call_handler):
     }, sockets=sockets)
     assert code == 204
     assert ('storage_close', 'sess-123', 'usb') in www_client.calls
+    assert 'sess-123' not in sockets
+
+
+def test_storage_open_handler_conflict(mtda_www, www_client, make_handler):
+    """A refused open is reported as 409 with the agent's error, which the
+    web UI shows before resetting its upload dialog."""
+    details = 'shared storage in use (written by x#y)'
+
+    def storage_open(size=0, session=None, name=None):
+        raise _RpcError(grpc.StatusCode.FAILED_PRECONDITION, details)
+
+    www_client.storage_open = storage_open
+    sockets = {}
+    handler = make_handler(mtda_www.StorageOpenHandler, {
+        'session': 'sess-123',
+        'file': 'image.raw',
+        'size': '1024',
+    }, sockets=sockets)
+    result = {}
+    handler.set_status = lambda s: result.setdefault('status', s)
+    handler.set_header = lambda k, v: None
+    handler.write = lambda r: result.setdefault('write', r)
+    handler.finish = lambda: None
+    asyncio.run(handler.get())
+
+    assert result['status'] == 409
+    assert json.loads(result['write']) == {'result': {'error': details}}
     assert 'sess-123' not in sockets
 
 
