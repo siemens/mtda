@@ -578,3 +578,64 @@ def test_foreign_owner(mtda_www, www_client):
     assert mtda_www.foreign_owner(www_client, 'web@10.0.0.1#k') is None
     www_client.owner = None
     assert mtda_www.foreign_owner(www_client, 'web@10.0.0.1#k') is None
+
+
+# ---------------------------------------------------------------------------
+# Settings: command line > [www] of the configuration > defaults
+# ---------------------------------------------------------------------------
+
+
+def _www_settings(mtda_www, argv, config_text, tmp_path, monkeypatch):
+    config = tmp_path / 'config'
+    config.write_text(config_text)
+    monkeypatch.setenv('MTDA_CONFIG', str(config))
+    srv = mtda_www.Service.__new__(mtda_www.Service)
+    srv.parse_args(argv)
+    return srv
+
+
+def test_www_settings_from_config(mtda_www, tmp_path, monkeypatch):
+    srv = _www_settings(mtda_www, [],
+                        '[www]\nhost = 0.0.0.0\nport = 9080\nworkers = 3\n',
+                        tmp_path, monkeypatch)
+    assert (srv._host, srv._port, srv._workers) == ('0.0.0.0', 9080, 3)
+
+
+def test_www_settings_command_line_overrides_config(mtda_www, tmp_path,
+                                                    monkeypatch):
+    srv = _www_settings(mtda_www,
+                        ['--host', '10.0.0.1', '--port', '8000',
+                         '--workers', '2'],
+                        '[www]\nhost = 0.0.0.0\nport = 9080\nworkers = 3\n',
+                        tmp_path, monkeypatch)
+    assert (srv._host, srv._port, srv._workers) == ('10.0.0.1', 8000, 2)
+
+
+def test_www_settings_partial_override(mtda_www, tmp_path, monkeypatch):
+    srv = _www_settings(mtda_www, ['--port', '8000'],
+                        '[www]\nhost = 0.0.0.0\nport = 9080\n',
+                        tmp_path, monkeypatch)
+    assert (srv._host, srv._port, srv._workers) == \
+        ('0.0.0.0', 8000, CONSTS.DEFAULTS.WWW_WORKERS)
+
+
+def test_www_settings_defaults(mtda_www, tmp_path, monkeypatch):
+    srv = _www_settings(mtda_www, [], '', tmp_path, monkeypatch)
+    assert (srv._host, srv._port, srv._workers) == \
+        (CONSTS.DEFAULTS.WWW_HOST, CONSTS.DEFAULTS.WWW_PORT,
+         CONSTS.DEFAULTS.WWW_WORKERS)
+
+
+def test_www_settings_debug(mtda_www):
+    import configparser
+
+    def settings(argv, text):
+        parser = configparser.ConfigParser()
+        parser.read_string(text)
+        args = mtda_www.Service.arg_parser().parse_args(argv)
+        return mtda_www.www_settings(args, parser)
+
+    assert settings([], '').debug is False
+    assert settings([], '[main]\ndebug = 0\n').debug is False
+    assert settings([], '[main]\ndebug = 2\n').debug is True
+    assert settings(['--debug'], '').debug is True
