@@ -20,7 +20,6 @@ Package: mtda-service
 Architecture: all
 Multi-Arch: foreign
 Depends: mtda-common,
-         mtda-systemd-helper,
          dnsmasq-base,
          iptables,
          python3-daemon,
@@ -39,20 +38,12 @@ Depends: mtda-common,
          ${misc:Depends},
          ${sphinxdoc:Depends}
 Built-Using: ${sphinxdoc:Built-Using}
-Replaces: mtda-usb-functions
+Replaces: mtda-systemd-helper,
+          mtda-usb-functions
+Breaks: mtda-systemd-helper
 Description: Multi-Tenant Device Access service
  Provide the infrastructure for running MTDA as a systemd
  service.
-
-Package: mtda-systemd-helper
-Architecture: all
-Multi-Arch: foreign
-Depends: mtda-common,
-         mtda-service
-Replaces: mtda-service (<< 0.42)
-Breaks: mtda-service (<< 0.42)
-Description: handle dynamic config fragments and restart mtda-service
- on config changes.
 
 Package: mtda
 Architecture: all

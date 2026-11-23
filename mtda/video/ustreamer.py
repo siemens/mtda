@@ -19,7 +19,6 @@ import subprocess
 from mtda.video.controller import VideoController
 from mtda.video.vnc import MjpegStreamFrames, open_rfb_socket, \
     parse_resolution
-from mtda.utils import SystemdDeviceUnit
 
 
 class UStreamerVideoController(VideoController, driver='ustreamer'):
@@ -52,9 +51,8 @@ class UStreamerVideoController(VideoController, driver='ustreamer'):
         if 'www' in conf:
             self.www = conf['www']
 
-    def configure_systemd(self, dir):
-        dropin = os.path.join(dir, 'auto-dep-video.conf')
-        SystemdDeviceUnit.create_device_dependency(dropin, self.dev)
+    def devices(self):
+        return [self.dev]
 
     @property
     def format(self):
@@ -65,6 +63,11 @@ class UStreamerVideoController(VideoController, driver='ustreamer'):
 
         if self.executable is None:
             raise ValueError('ustreamer executable not specified!')
+
+        if not os.path.exists(self.dev):
+            self.mtda.debug(1, f'video.ustreamer.probe(): {self.dev} '
+                               'not found!')
+            return False
 
         result = True
         try:

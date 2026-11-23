@@ -458,6 +458,35 @@ def test_machine_probes_backend(make_server):
     assert s.start() is False
 
 
+def test_machine_probe_waits_for_devices(make_server):
+    s = make_server()
+    calls = []
+    s.device_wait_timeout = 7
+    s.machine.subsystems.wait_for_devices = \
+        lambda timeout: calls.append(('wait', timeout)) or False
+    s.machine.subsystems.probe = lambda: calls.append('probe') or True
+    assert s.machine.probe() is False
+    # drivers are not probed when their devices are missing
+    assert calls == [('wait', 7)]
+    s.machine.subsystems.wait_for_devices = \
+        lambda timeout: calls.append(('wait', timeout)) or True
+    assert s.machine.probe() is True
+    assert calls == [('wait', 7), ('wait', 7), 'probe']
+
+
+def test_machine_probe_default_timeout(make_server):
+    import mtda.constants as CONSTS
+    s = make_server()
+    # agents not providing the setting
+    del s.device_wait_timeout
+    machine = s.machine
+    timeouts = []
+    machine.subsystems.wait_for_devices = \
+        lambda timeout: timeouts.append(timeout) or True
+    assert machine.probe() is True
+    assert timeouts == [CONSTS.DEFAULTS.DEVICE_WAIT_TIMEOUT]
+
+
 def test_qemu_cleanup_leftovers_from_pidfiles(tmp_path, monkeypatch):
     import os
     backend = _backend(f'[machine]\ntype = qemu\nruntime-dir = {tmp_path}/run\n')

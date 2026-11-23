@@ -88,7 +88,6 @@ setup(
     scripts=[
         'mtda-cli',
         'mtda-service',
-        'mtda-systemd-helper',
         'mtda-tv',
         'mtda-www'
     ],

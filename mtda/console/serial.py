@@ -15,7 +15,6 @@ import serial
 
 # Local imports
 from mtda.console.interface import ConsoleInterface
-from mtda.utils import SystemdDeviceUnit
 
 
 class SerialConsole(ConsoleInterface, driver='serial'):
@@ -37,16 +36,11 @@ class SerialConsole(ConsoleInterface, driver='serial'):
         if 'rate' in conf:
             self.rate = int(conf['rate'], 10)
 
-    def configure_systemd(self, dir):
-        self.mtda.debug(3, "console.serial.configure_systemd()")
-
-        result = None
-        if self.port is not None:
-            dropin = os.path.join(dir, f'auto-dep-console-{self.name}.conf')
-            SystemdDeviceUnit.create_device_dependency(dropin, self.port)
-
-        self.mtda.debug(3, f"console.serial.configure_systemd(): {result}")
-        return result
+    def devices(self):
+        # hotplugged consoles may show up at any time
+        if self.hotplug or self.port is None:
+            return []
+        return [self.port]
 
     def probe(self):
         self.mtda.debug(3, "console.serial.probe()")

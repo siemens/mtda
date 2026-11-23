@@ -129,3 +129,23 @@ def test_power_script_executed(running_server):
     s.machine.power.on_script = "mtda.env_set('powered', 'yes')"
     assert s.target_on() is True
     assert s.env_get('powered') == 'yes'
+
+
+def test_device_wait_timeout_default(make_server):
+    s = make_server('')
+    assert s.device_wait_timeout == CONSTS.DEFAULTS.DEVICE_WAIT_TIMEOUT == 30
+
+
+def test_device_wait_timeout(make_server):
+    s = make_server('[main]\ndevice-wait-timeout = 5\n')
+    assert s.device_wait_timeout == 5
+
+
+def test_device_wait_timeout_disabled(make_server):
+    s = make_server('[main]\ndevice-wait-timeout = 0\n')
+    assert s.device_wait_timeout == 0
+
+
+def test_device_wait_timeout_negative(make_server):
+    with pytest.raises(ValueError, match='device-wait-timeout'):
+        make_server('[main]\ndevice-wait-timeout = -1\n')

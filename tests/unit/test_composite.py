@@ -580,9 +580,24 @@ def test_usbf_probe_reports_missing_medium(make_server, capsys):
     storage = UsbFunctionController(s)
     storage.name = 'primary'
     storage.file = '/nonexistent/sda'
+    # media may be ejected at runtime but must be present at start-up
     assert storage.supports_hotplug() is True
+    assert storage.probe() is False
+    assert 'error: medium /nonexistent/sda' in capsys.readouterr().err
+
+
+def test_usbf_probe_with_cow_checks_base_and_cow(make_server, tmp_path):
+    from mtda.storage.usbf import UsbFunctionController
+    storage = UsbFunctionController(make_server())
+    # the copy-on-write device is only created by activate()
+    storage.file = '/dev/mapper/mtda-cow'
+    storage.base_device = str(tmp_path / 'sda')
+    storage.cow_device = str(tmp_path / 'sdb')
+    assert storage.probe() is False
+    (tmp_path / 'sda').write_bytes(b'')
+    assert storage.probe() is False
+    (tmp_path / 'sdb').write_bytes(b'')
     assert storage.probe() is True
-    assert 'warning: medium /nonexistent/sda' in capsys.readouterr().err
 
 
 def test_medium_attachment_errors(make_server, tmp_path, monkeypatch,

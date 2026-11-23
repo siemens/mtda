@@ -19,7 +19,6 @@ MTDA_FILES = " \
     docs/ \
     mtda-cli \
     mtda-service \
-    mtda-systemd-helper \
     mtda-tv \
     mtda-www \
     mtda.ini \

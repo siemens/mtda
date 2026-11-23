@@ -14,10 +14,12 @@ import abc
 import configparser
 import importlib
 import re
+import subprocess
 from dataclasses import dataclass
 
 # Local imports
 from mtda.machine.power import TargetHooks
+from mtda.utils import wait_for_paths
 
 
 class Subsystem(TargetHooks, abc.ABC):
@@ -87,19 +89,24 @@ class Subsystem(TargetHooks, abc.ABC):
     def post_configure(self):
         """Called by setup() after configure()."""
 
+    def devices(self):
+        """Device nodes the driver needs before it is probed; the agent
+        waits for them (see device-wait-timeout). Only uses the settings
+        parsed in configure()."""
+        return []
+
     @abc.abstractmethod
     def probe(self):
-        """Check the presence of the device."""
+        """Check the presence of the device (quick check, the devices of
+        the driver were waited for, see devices())."""
 
     def activate(self):
-        """Called when the agent starts (after all drivers were probed)."""
+        """Called when the agent starts (after all drivers were probed),
+        sets the device of the driver up. Raises (or returns False) if it
+        could not be set up."""
 
     def deactivate(self):
         """Called when the agent stops."""
-
-    def configure_systemd(self, dir):
-        """Write the systemd drop-ins needed by the driver into dir."""
-        return None
 
 
 def lookup(kind, driver):
@@ -396,6 +403,24 @@ class SubsystemManager:
             self.mtda.error(f"configuration of {label} failed!")
         return None
 
+    def wait_for_devices(self, timeout):
+        """Wait (up to timeout seconds for all of them) for the device
+        nodes of all drivers (see Subsystem.devices()), returns False if
+        some are still missing."""
+        users = {}
+        for name, driver in self.items():
+            for path in driver.devices() or ():
+                users.setdefault(path, (name, driver))
+        if not users:
+            return True
+        missing = wait_for_paths(list(users), timeout, self.mtda.debug)
+        for path in missing:
+            name, driver = users[path]
+            self.mtda.error(f"device {path} of the {name} "
+                            f"({driver.driver}) not found after "
+                            f"{timeout}s")
+        return not missing
+
     def probe(self):
         """Probe all drivers, returns False if one of them failed."""
         for name, driver in self.items():
@@ -406,8 +431,36 @@ class SubsystemManager:
         return True
 
     def activate(self):
-        for driver in self:
-            driver.activate()
+        """Activate all drivers, returns False if one of them failed (the
+        drivers activated before it are deactivated)."""
+        activated = []
+        for name, driver in self.items():
+            try:
+                result = driver.activate()
+            except (OSError, RuntimeError, ValueError,
+                    subprocess.CalledProcessError) as e:
+                self.mtda.error(f"activation of the {name} "
+                                f"({driver.driver}) failed: {e}")
+                result = False
+            else:
+                if result is False:
+                    self.mtda.error(f"activation of the {name} "
+                                    f"({driver.driver}) failed!")
+            if result is False:
+                for other in reversed(activated):
+                    self._deactivate(other)
+                return False
+            activated.append((name, driver))
+        return True
+
+    def _deactivate(self, item):
+        name, driver = item
+        try:
+            driver.deactivate()
+        except (OSError, RuntimeError, ValueError,
+                subprocess.CalledProcessError) as e:
+            self.mtda.error(f"deactivation of the {name} "
+                            f"({driver.driver}) failed: {e}")
 
     def deactivate(self):
         for driver in reversed(list(self)):

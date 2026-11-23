@@ -23,7 +23,6 @@ from mtda.state import what
 from mtda.storage.helpers.image import Image
 from mtda.storage.medium import Medium
 from mtda.support.usb import UsbFunction
-from mtda.utils import SystemdDeviceUnit
 
 
 class UsbFunctionController(UsbFunction, Image, driver='usbf'):
@@ -33,6 +32,7 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
         self.user_device = None
         self.user_file = None
         self.base_device = None
+        self.base_size = None
         self.cow_device = None
         self.loop_device = None
         self.file = None
@@ -108,9 +108,12 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
                                f"device {self.loop_device} for "
                                f"{self.user_file}")
 
+        # the copy-on-write device is set up in activate() (once the
+        # devices are present), the gadget is given its final path
         self.base_device = None
         if self.cow_device:
-            self.configure_cow(conf)
+            self.base_device = self.file
+            self.file = f"/dev/mapper/{self.dm_cow}"
 
         if self.user_file or self.cow_device:
             atexit.register(self.cleanup)
@@ -122,35 +125,47 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
         self.mtda.debug(3, f"storage.usbf.configure(): {result}")
         return result
 
-    def configure_cow(self, conf):
-        self.base_device = self.file
+    def devices(self):
+        """The configured device (not the file) and the copy-on-write
+        device."""
+        result = []
+        if self.user_device is not None:
+            result.append(self.user_device)
+        if self.cow_device:
+            result.append(self.cow_device)
+        return result
+
+    def activate(self):
+        super().activate()
+        if self.cow_device:
+            self.setup_cow()
+
+    def deactivate(self):
+        if self.cow_device:
+            self.cleanup_cow()
+        super().deactivate()
+
+    def setup_cow(self):
+        """Create the copy-on-write device (self.file) on top of the base
+        device, raises CalledProcessError on failure."""
+        self.mtda.debug(3, "storage.usbf.setup_cow()")
 
         self.cleanup_cow()
+        try:
+            cmd = ['/sbin/blockdev', '--getsz', self.base_device]
+            self.base_size = subprocess.check_output(cmd, text=True).strip()
 
-        cmd = ['/sbin/blockdev', '--getsz', self.base_device]
-        self.base_size = subprocess.check_output(cmd, text=True).strip()
+            cmd = ['/sbin/dmsetup', 'create', self.dm_base, '--table',
+                   f"0 {self.base_size} snapshot-origin {self.base_device}"]
+            subprocess.check_call(cmd)
 
-        cmd = ['/sbin/dmsetup', 'create', self.dm_base, '--table',
-               f"0 {self.base_size} snapshot-origin {self.base_device}"]
-        subprocess.check_call(cmd)
-
-        cmd = ['/sbin/dmsetup', 'create', self.dm_cow, '--table',
-               f"0 {self.base_size} snapshot "
-               f"{self.base_device} {self.cow_device} P 8"]
-        subprocess.check_call(cmd)
-        self.file = f"/dev/mapper/{self.dm_cow}"
-
-    def configure_systemd(self, dir):
-        if self.user_device is None or \
-           os.path.exists(self.user_device) is False:
-            return
-        dropin = os.path.join(dir, f'auto-dep-storage{self.suffix}.conf')
-        SystemdDeviceUnit.create_device_dependency(dropin, self.user_device)
-
-        if self.cow_device is None or os.path.exists(self.cow_device) is False:
-            return
-        dropin = os.path.join(dir, f'auto-dep-storage{self.suffix}-cow.conf')
-        SystemdDeviceUnit.create_device_dependency(dropin, self.cow_device)
+            cmd = ['/sbin/dmsetup', 'create', self.dm_cow, '--table',
+                   f"0 {self.base_size} snapshot "
+                   f"{self.base_device} {self.cow_device} P 8"]
+            subprocess.check_call(cmd)
+        except (OSError, subprocess.CalledProcessError):
+            self.cleanup_cow()
+            raise
 
     def rollback(self, ignore_missing=False):
         if self.cow_device is None:
@@ -242,19 +257,16 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
                                        "device!")
 
         if self.file is not None:
-            if os.path.exists(self.file) is True:
-                result = True
-            elif self.supports_hotplug():
-                self.mtda.debug(1, "storage.usbf.probe(): "
-                                   f"{self.file} not found (hotplug "
-                                   "supported, will attach when ready)")
-                self.mtda.warn(f"medium {self.file} of {what(self.name)} not "
-                               "found, it will be attached to the target "
-                               "once present")
-                result = True
+            # with copy-on-write, self.file is only created by activate()
+            if self.cow_device:
+                required = [self.base_device, self.cow_device]
             else:
-                self.mtda.debug(1, "storage.usbf.probe(): "
-                                   f"{self.file} not found!")
+                required = [self.file]
+            missing = [p for p in required if not os.path.exists(p)]
+            for path in missing:
+                self.mtda.error(f"medium {path} of {what(self.name)} not "
+                                "found")
+            result = not missing
         else:
             self.mtda.debug(1, "storage.usbf.probe(): "
                                "storage device/file not configured!")

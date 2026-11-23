@@ -97,6 +97,8 @@ class Server:
         # files the configuration was loaded from (see load_config())
         self.loaded_config = None
         self.debug_level = 0
+        # single deadline for the devices needed by the drivers (s)
+        self.device_wait_timeout = CONSTS.DEFAULTS.DEVICE_WAIT_TIMEOUT
         self.env = {}
         self.mtda = self
         self.name = socket.gethostname()
@@ -833,6 +835,14 @@ class Server:
 
         self.debug_level = int(
             parser.get('main', 'debug', fallback=self.debug_level))
+
+        # time to wait for the device nodes of the drivers on start-up
+        timeout = int(parser.get('main', 'device-wait-timeout',
+                                 fallback=self.device_wait_timeout))
+        if timeout < 0:
+            raise ValueError(
+                '[main] device-wait-timeout shall not be negative')
+        self.device_wait_timeout = timeout
 
     def load_environment(self, parser):
         self.debug(3, "server.load_environment()")

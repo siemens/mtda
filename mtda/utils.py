@@ -37,6 +37,40 @@ def strtobool(val):
         raise ValueError(f"invalid truth value {val!r}")
 
 
+def wait_for_paths(paths, timeout, debug=None, interval=0.5):
+    """Wait until all the given paths exist.
+
+    All paths are polled in a single loop against one deadline of
+    'timeout' seconds (checked once if 'timeout' is 0 or less). 'debug'
+    is an optional callable taking a level and a message (such as
+    Server.debug). Returns the list of the paths still missing (empty when
+    all exist).
+    """
+    missing = list(dict.fromkeys(p for p in paths if not os.path.exists(p)))
+    if not missing or timeout <= 0:
+        return missing
+
+    if debug is not None:
+        debug(1, f"waiting up to {timeout}s for {', '.join(missing)}")
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(interval, remaining))
+        still_missing = []
+        for path in missing:
+            if os.path.exists(path):
+                if debug is not None:
+                    debug(2, f"{path} is now present")
+            else:
+                still_missing.append(path)
+        missing = still_missing
+        if not missing:
+            break
+    return missing
+
+
 class SafeXml:
     @staticmethod
     def fromstring(data):
@@ -180,17 +214,3 @@ class System():
             except OSError:
                 pass
         return psutil.pid_exists(pid)
-
-
-class SystemdDeviceUnit():
-    def create_device_dependency(dropin_path: str, device_path: str):
-        """
-        Create a systemd drop-in file to wait for a specific device
-        to become available.
-        """
-        # escape device name according to systemd.unit requirements
-        device = device_path[1:].replace('-', '\\x2d').replace('/', '-')
-        with open(dropin_path, 'w') as f:
-            f.write('[Unit]\n')
-            f.write(f'Wants={device}.device\n')
-            f.write(f'After={device}.device\n')

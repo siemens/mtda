@@ -1,6 +1,6 @@
 [Unit]
 Description=Multi-Tenant Device Access
-After=network-online.target mtda-systemd-helper.service
+After=network-online.target
 Wants=network-online.target
 ConditionPathExists=/etc/mtda/config
 
@@ -9,6 +9,9 @@ Type=notify
 ExecStart=/usr/sbin/mtda-service -n
 Restart=on-failure
 RestartSec=10s
+# the agent waits for the devices of its drivers before it is ready (see
+# device-wait-timeout in [main], to be kept below this timeout)
+TimeoutStartSec=300
 # clients are given time to release the shared storages (storage-release)
 TimeoutStopSec=180
 
