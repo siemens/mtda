@@ -9,7 +9,6 @@
 # SPDX-License-Identifier: MIT
 # ---------------------------------------------------------------------------
 
-import re
 import sys
 
 import click
@@ -30,27 +29,6 @@ def _context():
     return ctx.find_root().obj if ctx is not None else None
 
 
-def umount_hint(message, context=None):
-    """Hint for a refusal naming a mount or export of the session of this
-    client (e.g. powering the target on), None otherwise."""
-    match = re.search(r"shared storage(?: '([^']+)')? in use "
-                      r"\((?:mounted by|exported to) (.+?)\)", message)
-    if match is None or 'storage umount' in message:
-        return None
-    context = context or _context()
-    if context is None or not context.has_client:
-        return None
-    try:
-        session = context.client.session()
-    except Exception:
-        return None
-    if match.group(2) != session:
-        return None
-    name = f" -n {match.group(1)}" if match.group(1) else ''
-    return f"the storage is mounted by this session, unmount it first " \
-           f"('mtda-cli storage umount{name}')"
-
-
 def lock_hint(message):
     """Hint for a refusal of the target lock by the agent (no session key,
     or the target used by other sessions), None otherwise."""
@@ -67,14 +45,13 @@ def lock_hint(message):
 
 def error(message, context=None):
     """Print the message of a failed command to stderr, with a hint when the
-    agent refused it because the storage is mounted by this client or the
     target lock was refused."""
     context = context or _context()
     output = getattr(context, 'output', None)
     lines = [message]
-    for hint in (umount_hint(message, context), lock_hint(message)):
-        if hint is not None:
-            lines.append(hint)
+    hint = lock_hint(message)
+    if hint is not None:
+        lines.append(hint)
     for line in lines:
         if output is not None:
             output.message(line)

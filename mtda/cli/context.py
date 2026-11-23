@@ -62,7 +62,3 @@ class Context:
         if not self.ssh:
             return self.remote
         return client.agent_name()
-
-    @property
-    def has_client(self):
-        return self._client is not None
