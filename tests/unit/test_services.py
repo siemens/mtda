@@ -459,12 +459,18 @@ def test_keyboard_press_special_key(running_server):
                          ('press', 'x', 1, False, False, False, False)]
 
 
-def test_keyboard_of_device_scripts(running_server):
-    # mtda.keyboard (device scripts) is the keyboard of the input service
+def test_device_scripts_use_keyboard_api(running_server):
+    # device scripts type through the API of the agent, not the driver
     s = running_server
-    assert s.keyboard is s.input_service.keyboard
-    with pytest.raises(AttributeError):
-        s.keyboard = Keyboard()
+    assert not hasattr(s, 'keyboard')
+    kbd = Keyboard()
+    attach_input(s, keyboard=kbd)
+    s.machine.power.on_script = (
+        "mtda.keyboard_press('<esc>', repeat=2)\n"
+        "mtda.keyboard_write('<down>x')\n")
+    assert s.target_on() is True
+    assert kbd.calls == [('esc', 2, False, False, False, False),
+                         ('down',), ('write', 'x')]
 
 
 def test_services_own_their_drivers(make_server):

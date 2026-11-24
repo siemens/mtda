@@ -19,56 +19,56 @@ def ipc227e_enter_bios():
     for i in range(5):
         start = time.time()
         while (time.time() - start) < 10:
-            mtda.keyboard.esc(5)
+            mtda.keyboard_press('<esc>', repeat=5)
         sleep(0.1)
 
 
 def ipc227e_enter_secure_boot_option():
-    mtda.keyboard.right()
-    mtda.keyboard.down()
-    mtda.keyboard.enter()
+    mtda.keyboard_press('<right>')
+    mtda.keyboard_press('<down>')
+    mtda.keyboard_press('<enter>')
     sleep(10)
 
 
 def ipc227e_disable_secure_boot():
-    mtda.keyboard.down(3)
-    mtda.keyboard.up(2)
-    mtda.keyboard.enter()
-    mtda.keyboard.up()
+    mtda.keyboard_press('<down>', repeat=3)
+    mtda.keyboard_press('<up>', repeat=2)
+    mtda.keyboard_press('<enter>')
+    mtda.keyboard_press('<up>')
     sleep(1)
-    mtda.keyboard.enter()
+    mtda.keyboard_press('<enter>')
 
 
 def ipc227e_enable_secure_boot():
-    mtda.keyboard.down(3)
-    mtda.keyboard.up(2)
-    mtda.keyboard.enter()
-    mtda.keyboard.down()
+    mtda.keyboard_press('<down>', repeat=3)
+    mtda.keyboard_press('<up>', repeat=2)
+    mtda.keyboard_press('<enter>')
+    mtda.keyboard_press('<down>')
     sleep(1)
-    mtda.keyboard.enter()
+    mtda.keyboard_press('<enter>')
 
 
 def ipc227e_erase_secure_boot_settings():
-    mtda.keyboard.down(3)
-    mtda.keyboard.up()
-    mtda.keyboard.enter()
-    mtda.keyboard.down()
+    mtda.keyboard_press('<down>', repeat=3)
+    mtda.keyboard_press('<up>')
+    mtda.keyboard_press('<enter>')
+    mtda.keyboard_press('<down>')
     sleep(1)
-    mtda.keyboard.enter()
+    mtda.keyboard_press('<enter>')
 
 
 def ipc227e_restore_secure_boot_factory_settings():
-    mtda.keyboard.down(3)
-    mtda.keyboard.enter()
-    mtda.keyboard.down()
+    mtda.keyboard_press('<down>', repeat=3)
+    mtda.keyboard_press('<enter>')
+    mtda.keyboard_press('<down>')
     sleep(1)
-    mtda.keyboard.enter()
+    mtda.keyboard_press('<enter>')
 
 
 def ipc227e_apply_secure_boot_settings():
-    mtda.keyboard.f10()
+    mtda.keyboard_press('<f10>')
     sleep(1)
-    mtda.keyboard.enter()
+    mtda.keyboard_press('<enter>')
     sleep(5)
 
 
@@ -108,12 +108,11 @@ def ipc227e_disable_secureboot():
 
 def ipc227e_boot_from_usb():
     ipc227e_enter_bios()
-    mtda.keyboard.right()
-    mtda.keyboard.enter()
+    mtda.keyboard_press('<right>')
+    mtda.keyboard_press('<enter>')
     sleep(0.5)
-    mtda.keyboard.down(10)
-    mtda.keyboard.enter()
-    mtda.keyboard.idle()
+    mtda.keyboard_press('<down>', repeat=10)
+    mtda.keyboard_press('<enter>')
     return 0
 
 

@@ -73,7 +73,7 @@ def test_qemu_endpoints_injected(make_server, qemu_config, tmp_path):
     assert s.console_services['debug'].driver.pipe == f'{run}/console-debug'
     assert s.storage_service.driver.qmp.path == f'{run}/qmp-storage.sock'
     assert s.storage_service.driver.bootindex == 100
-    assert s.keyboard.qmp.path == f'{run}/qmp-keyboard.sock'
+    assert s.input_service.keyboard.qmp.path == f'{run}/qmp-keyboard.sock'
     assert s.input_service.mouse.qmp.path == f'{run}/qmp-mouse.sock'
     assert s.video_service.driver.qmp.path == f'{run}/qmp-video.sock'
     assert s.video_service.driver.vnc == 5901
@@ -155,7 +155,7 @@ def test_qemu_explicit_endpoints_kept(make_server, tmp_path):
     s = make_server('[machine]\ntype = qemu\nruntime-dir = /run/q\n'
                     '[keyboard]\ndriver = qemu\nqmp = /custom/qmp.sock\n'
                     '[console]\ndriver = qemu\npipe = /custom/serial\n')
-    assert s.keyboard.qmp.path == '/custom/qmp.sock'
+    assert s.input_service.keyboard.qmp.path == '/custom/qmp.sock'
     assert s.console_services['primary'].driver.pipe == '/custom/serial'
     assert list(s.machine.backend.qmp_sockets.values()) == \
         ['/run/q/qmp-machine.sock', '/custom/qmp.sock']

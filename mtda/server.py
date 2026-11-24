@@ -87,9 +87,8 @@ class Server:
     the input sink given to VideoController.connect()). The assistant
     driver (homekit) is out of scope: it gets the server and uses its
     API. Device scripts receive the server as their "mtda" object and call
-    back into it (debug, target_*, console_*, keyboard ...): the
-    read-only keyboard property is the keyboard driver itself, as
-    documented for device scripts (docs/fixtures.rst)."""
+    back into it (debug, target_*, console_*, keyboard_* ...) like
+    clients do (docs/fixtures.rst)."""
 
     def __init__(self):
         self.config_files = default_config_files()
@@ -167,13 +166,6 @@ class Server:
         """Service of the default storage, None if there is none."""
         return self.storage_services.get(
             default_instance('storage', self.storage_services))
-
-    @property
-    def keyboard(self):
-        """Keyboard driver of the target (None if not configured): the
-        API of the device scripts (see docs/fixtures.rst), e.g.
-        mtda.keyboard.esc(5). Read-only, owned by the input service."""
-        return self.input_service.keyboard
 
     def _build_services(self, drivers=None):
         """Create the services with the drivers they own (drivers from
