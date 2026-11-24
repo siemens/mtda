@@ -504,14 +504,8 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
         sid = self.session_id
         loop = tornado.ioloop.IOLoop.current()
         if isinstance(message, bytes):
-            logger.debug(f"www.ws.on_message({len(message)} bytes, "
-                         f"session={self.credentials.name})")
-            sockets = self.application.settings['sockets']
-            if sid in sockets:
-                sockets[sid].send(message)
-            else:
-                logger.debug('no data socket for session '
-                             f'{self.credentials.name}!')
+            logger.debug(f"www.ws.on_message: ignoring {len(message)} bytes "
+                         f"of binary data (session={self.credentials.name})")
         else:
             logger.debug(f"www.ws.on_message(message={message})")
             data = tornado.escape.json_decode(message)
@@ -1332,120 +1326,6 @@ class StorageBmapHandler(RemoteCallHandler):
         return 204, None
 
 # ---------------------------------------------------------------------------
-# /storage-open
-# ---------------------------------------------------------------------------
-
-
-class StorageOpenHandler(RemoteCallHandler):
-    spec = {"get": {
-        "summary": "Open the shared storage to upload a file",
-        "parameters": [{
-            "name": "session",
-            "in": "query",
-            "required": True,
-            "schema": {"type": "string"},
-            "description": "session ID"
-        }, {
-            "name": "file",
-            "in": "query",
-            "required": True,
-            "schema": {"type": "string"},
-            "description": "name of the file to be uploaded"
-        }, {
-            "name": "size",
-            "in": "query",
-            "required": False,
-            "schema": {
-                "type": "number",
-                "default": 0
-            },
-            "description": "size of the file in bytes"
-        }, {
-            "name": "name",
-            "in": "query",
-            "required": False,
-            "schema": {"type": "string"},
-            "description": "storage name (default: default storage)"
-        }], "responses": {
-            "204": {
-                "description": "Storage opened"
-            },
-            "400": {
-                "description": "Invalid input parameters"
-            }
-        }}}
-
-    async def _handle_remote_request(self):
-        @remote_call
-        def storage_compression(mtda, compr, session, name=None):
-            return mtda.storage_compression(compr, session=session, name=name)
-
-        @remote_call
-        def storage_open(mtda, size, session, name=None):
-            return mtda.storage_open(size, session=session, name=name)
-
-        compr = CONSTS.IMAGE.RAW.value
-        file = self.get_argument('file')
-        name = self.get_argument('name', None)
-        sid = self.get_argument('session')
-        try:
-            size = int(self.get_argument('size', 0))
-        except ValueError:
-            size = 0
-        if file:
-            logger.debug(f'file to be uploaded: {file}')
-            compr = Compression.from_extension(file)
-            await self.blocking_call(storage_compression, compr, session=sid,
-                                     name=name)
-
-        zmq_socket = await self.blocking_call(
-            storage_open, size, session=sid, name=name
-        )
-        self.application.settings['sockets'][sid] = zmq_socket
-        return 204, None
-
-# ---------------------------------------------------------------------------
-# /storage-close
-# ---------------------------------------------------------------------------
-
-
-class StorageCloseHandler(RemoteCallHandler):
-    spec = {"get": {
-        "summary": "Close (release) shared storage",
-        "parameters": [{
-            "name": "session",
-            "in": "query",
-            "required": True,
-            "schema": {"type": "string"},
-            "description": "session ID"
-        }, {
-            "name": "name",
-            "in": "query",
-            "required": False,
-            "schema": {"type": "string"},
-            "description": "storage name (default: default storage)"
-        }], "responses": {
-            "204": {
-                "description": "Shared storage closed"
-            },
-            "400": {
-                "description": "Invalid input parameters"
-            }
-        }}}
-
-    async def _handle_remote_request(self):
-        @remote_call
-        def storage_close(mtda, session, name=None):
-            mtda.storage_close(session=session, name=name)
-
-        sid = self.get_argument('session')
-        name = self.get_argument('name', None)
-        await self.blocking_call(storage_close, session=sid, name=name)
-        if sid in self.application.settings['sockets']:
-            del self.application.settings['sockets'][sid]
-        return 204, None
-
-# ---------------------------------------------------------------------------
 # /storage-commit
 # ---------------------------------------------------------------------------
 
@@ -2001,8 +1881,6 @@ class OpenAPIHandler(RemoteCallHandler):
                     "/mouse-move": MouseEventHandler.spec,
                     "/power-toggle": PowerToggleHandler.spec,
                     "/storage-set-bmap": StorageBmapHandler.spec,
-                    "/storage-open": StorageOpenHandler.spec,
-                    "/storage-close": StorageCloseHandler.spec,
                     "/storage-commit": StorageCommitHandler.spec,
                     "/storage-rollback": StorageRollbackHandler.spec,
                     "/storage-toggle": StorageToggleHandler.spec,
@@ -2148,9 +2026,7 @@ class Service:
             (r"/mouse-move", MouseEventHandler),
             (r"/power-toggle", PowerToggleHandler),
             (r"/storage-set-bmap", StorageBmapHandler),
-            (r"/storage-close", StorageCloseHandler),
             (r"/storage-commit", StorageCommitHandler),
-            (r"/storage-open", StorageOpenHandler),
             (r"/storage-rollback", StorageRollbackHandler),
             (r"/storage-toggle", StorageToggleHandler),
             (r"/storage-to-host", StorageToHostHandler),
@@ -2162,7 +2038,7 @@ class Service:
             (r"/target-status", TargetStatusHandler),
             (r"/target-uptime", TargetUptimeHandler),
         ], template_path=os.path.join(BASE_DIR, "templates"),
-           executor=self.executor, mtda=self.mtda, sockets={}, debug=False,
+           executor=self.executor, mtda=self.mtda, debug=False,
            default_key=self.mtda._config.session_key or CONSTS.SESSION.DEFAULT_KEY,
            # close connections the browser silently lost (e.g. it slept),
            # it reconnects when it gets back
