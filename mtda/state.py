@@ -115,6 +115,17 @@ class StorageState:
 
 
 @dataclass(frozen=True)
+class IdleState:
+    """Idle power off of the target: its timeout (seconds, 0 when
+    disabled) and when the target is powered off (time.time(), None when
+    the countdown is not armed). While the target is locked, the target
+    is powered off once the timeout elapsed after the lock ended (see
+    idle_deadline())."""
+    timeout: int = 0
+    deadline: Optional[float] = None
+
+
+@dataclass(frozen=True)
 class State:
     """Snapshot of the state of the agent. Snapshots are never changed:
     changes create new ones (dataclasses.replace(), the dictionaries are
@@ -127,6 +138,7 @@ class State:
     owner_deadline: Optional[float] = None
     owner_reason: Optional[str] = None
     stopping: bool = False
+    idle: IdleState = field(default_factory=IdleState)
 
 
 class Op(enum.Enum):
@@ -307,6 +319,19 @@ def storage_status_text(state, name):
     if storage.lease is not None:
         return f'{storage.location} ({storage.lease.describe()})'
     return storage.location
+
+
+def idle_deadline(state):
+    """When the idle target is powered off (time.time()), None if the
+    countdown is not armed: the timeout after the end of the target lock
+    while it is locked (extending the lock postpones it), the recorded
+    deadline otherwise."""
+    idle = state.idle
+    if idle.deadline is None:
+        return None
+    if state.owner is not None and state.owner_deadline is not None:
+        return state.owner_deadline + idle.timeout
+    return idle.deadline
 
 
 def outlet_status(state, name):
@@ -858,6 +883,20 @@ class AgentState:
         self.update(lambda state: dataclasses.replace(state,
                                                       stopping=stopping))
 
+    def set_idle(self, **changes):
+        """Change the idle power off (see IdleState), also while the power
+        is in transition. Returns the previous IdleState."""
+        previous = []
+
+        def change(state):
+            previous.append(state.idle)
+            idle = dataclasses.replace(state.idle, **changes)
+            if idle == state.idle:
+                return state
+            return dataclasses.replace(state, idle=idle)
+        self.update(change)
+        return previous[0]
+
     # -- operations ----------------------------------------------------------
 
     def check(self, op, session=None, name=None, force=False):
@@ -958,6 +997,18 @@ class AgentState:
     def _now(now):
         return time.time() if now is None else now
 
+    @staticmethod
+    def _unlocked(state, now):
+        """state without target lock: an armed idle countdown is postponed
+        to the full timeout from now (the target is powered off once the
+        timeout elapsed after the lock ended)."""
+        idle = state.idle
+        if idle.deadline is not None:
+            idle = dataclasses.replace(
+                idle, deadline=max(idle.deadline, now + idle.timeout))
+        return dataclasses.replace(state, owner=None, owner_deadline=None,
+                                   owner_reason=None, idle=idle)
+
     def lock(self, session, duration=None, now=None, reason=None):
         """Lock the target for session, returns whether it was (False if it
         is already locked by another owner, see Session.same_owner()).
@@ -993,20 +1044,19 @@ class AgentState:
         self.update(change)
         return bool(locked)
 
-    def unlock(self, session):
+    def unlock(self, session, now=None):
         """Unlock the target if locked by the owner of session, returns
         whether it was."""
         if session is None:
             return False
+        now = self._now(now)
         unlocked = []
 
         def change(state):
             if state.owner is None or not state.owner.same_owner(session):
                 return state
             unlocked.append(True)
-            return dataclasses.replace(state, owner=None,
-                                       owner_deadline=None,
-                                       owner_reason=None)
+            return self._unlocked(state, now)
         self.update(change)
         return bool(unlocked)
 
@@ -1051,7 +1101,5 @@ class AgentState:
         def change(state):
             if state.owner is None or now < (state.owner_deadline or 0):
                 return state
-            return dataclasses.replace(state, owner=None,
-                                       owner_deadline=None,
-                                       owner_reason=None)
+            return self._unlocked(state, now)
         self.update(change)

@@ -344,7 +344,7 @@ def test_power_off_when_idle(running_server):
     ps.start_idle_countdown()
     ps.check_idle()
     assert s.target_status() == CONSTS.POWER.ON
-    ps._expiry = time.monotonic() - 1
+    s.state.set_idle(deadline=time.time() - 1)
     ps.check_idle()
     assert s.target_status() == CONSTS.POWER.OFF
 
@@ -353,9 +353,9 @@ def test_sessions_disarm_idle_timer(running_server):
     ps = running_server.machine.power
     ps.set_timeout(60)
     ps.start_idle_countdown()
-    assert ps._expiry is not None
+    assert running_server.state.snapshot().idle.deadline is not None
     ps.cancel_idle_countdown()
-    assert ps._expiry is None
+    assert running_server.state.snapshot().idle.deadline is None
     assert ps.set_timeout(0) == 60
 
 
