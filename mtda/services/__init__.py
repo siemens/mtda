@@ -41,10 +41,16 @@ class Service:
         once the drivers were created)."""
 
     def start(self):
-        """Called when the agent starts (drivers are probed and active)."""
+        """Called when the agent starts (drivers are probed and active).
+        Services needing to know about sessions or the target lock
+        subscribe here to the sessions of the agent (server.sessions, see
+        mtda.session.SessionManager.subscribe()) and to the lock changes
+        (server.state.add_lock_listener()), never in their constructor or
+        load_config()."""
 
     def stop(self):
-        """Called when the agent stops."""
+        """Called when the agent stops: cancels the subscriptions made by
+        start() (also if it did not complete)."""
 
     def debug(self, level, msg):
         self.server.debug(level, msg)

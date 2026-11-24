@@ -338,7 +338,7 @@ def test_power_off_when_idle(running_server):
     ps = s.machine.power
     s.target_on()
     ps.set_timeout(60)
-    ps.sessions_changed(CONSTS.SESSION.NONE)
+    ps.start_idle_countdown()
     ps.check_idle()
     assert s.target_status() == CONSTS.POWER.ON
     ps._expiry = time.monotonic() - 1
@@ -349,9 +349,9 @@ def test_power_off_when_idle(running_server):
 def test_sessions_disarm_idle_timer(running_server):
     ps = running_server.machine.power
     ps.set_timeout(60)
-    ps.sessions_changed(CONSTS.SESSION.NONE)
+    ps.start_idle_countdown()
     assert ps._expiry is not None
-    ps.sessions_changed(CONSTS.SESSION.RUNNING)
+    ps.cancel_idle_countdown()
     assert ps._expiry is None
     assert ps.set_timeout(0) == 60
 
@@ -382,7 +382,7 @@ def test_status_thread_follows_agent(make_server, monkeypatch):
     log = []
     s.video = Participant(log, 'video')
     assert s.start() is True
-    timer = s._status_timer
+    timer = s.machine.power._status_timer
     try:
         assert timer.is_alive()
         assert timer.daemon is True
@@ -396,7 +396,7 @@ def test_status_thread_follows_agent(make_server, monkeypatch):
         s.stop()
     timer.join(5)
     assert not timer.is_alive()
-    assert s._status_timer is None
+    assert s.machine.power._status_timer is None
 
 
 def test_status_check_failure_logged(running_server, monkeypatch):
@@ -409,8 +409,8 @@ def test_status_check_failure_logged(running_server, monkeypatch):
     monkeypatch.setattr(s.machine.power, 'refresh', broken)
     monkeypatch.setattr(s, 'debug',
                         lambda level, msg: logged.append((level, msg)))
-    s._status_check()
-    assert logged == [(1, 'server._status_check(): gone')]
+    s.machine.power._status_check()
+    assert logged == [(1, 'power._status_check(): gone')]
 
 
 class Keyboard(Subsystem):

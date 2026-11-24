@@ -252,23 +252,20 @@ def test_power_start_without_storage_driver(make_server, capsys):
     s.stop()
 
 
-def test_storage_event_delegate(make_server):
-    s = make_storage_server(make_server, names=('primary', 'data'))
-    notified = []
-    s.notify = lambda what, info: notified.append((what, info))
-    s._storage_event(CONSTS.STORAGE.INITIALIZED)
-    s._storage_event(CONSTS.STORAGE.CORRUPTED, 'oops', name='data')
-    assert notified == [
-        (CONSTS.EVENTS.STORAGE, f'primary {CONSTS.STORAGE.INITIALIZED}'),
-        (CONSTS.EVENTS.STORAGE, f'data {CONSTS.STORAGE.CORRUPTED} oops')]
-
-
 def test_no_storage_configured(running_server):
     s = running_server
     assert s.storage_list() == []
     assert s.storage_status() == (CONSTS.STORAGE.UNKNOWN, False, 0)
     with pytest.raises(RuntimeError, match='no storage configured'):
         s.storage_to_host()
+
+
+def _inactive(s, session):
+    """Let session go inactive: its deadline passed at the next check of
+    the sessions (the storage services subscribed to it)."""
+    s.sessions.ping(session)
+    s.sessions._sessions[session] = 0
+    s.sessions.check()
 
 
 @pytest.fixture
@@ -373,8 +370,12 @@ def test_inactive_session_closes_its_storage_only(two_storages):
     for name, owner in (('primary', OTHER), ('data', OWNER)):
         lease(s.storage_services[name], session=owner)
     events = []
-    s.notify = lambda what, info: events.append(info)
-    s.session_event(f'{CONSTS.SESSION.INACTIVE} {OWNER}')
+
+    def notify(what, info):
+        if what == CONSTS.EVENTS.STORAGE:
+            events.append(info)
+    s.notify = notify
+    _inactive(s, OWNER)
     assert s.storage_services['data'].lease is None
     assert s.storage_services['primary'].lease is not None
     assert f'data {CONSTS.STORAGE.CORRUPTED}' in events

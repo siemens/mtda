@@ -17,8 +17,9 @@ from mtda.constants import LEASE
 from mtda.session_id import Session
 from mtda.state import (Busy, Denied, LeaseInfo, Op,
                         OutletState, PowerState, State, StorageState,
-                        deny_reason, diff_events,
-                        has_board_power, storage_locked, target_status)
+                        deny_reason, diff_events, outlet_status,
+                        has_board_power, storage_locked,
+                        storage_status_text, target_status)
 
 ON, OFF, UNSURE = CONSTS.POWER.ON, CONSTS.POWER.OFF, CONSTS.POWER.UNSURE
 HOST, TARGET = CONSTS.STORAGE.ON_HOST, CONSTS.STORAGE.ON_TARGET
@@ -304,6 +305,28 @@ def test_diff_events_ignore_transitions_and_new_resources():
                 outlets={'hub': OutletState(ON)},
                 storages={'storage': StorageState(HOST)})
     assert diff_events(old, new) == []
+
+
+def test_lease_action():
+    assert LeaseInfo(LEASE.WRITE, ALICE).action == 'written'
+    assert LeaseInfo(LEASE.EXPORT, ALICE).action == 'exported'
+    assert LeaseInfo(LEASE.MOUNT, ALICE).action == 'mounted'
+    assert LeaseInfo(LEASE.COPY, ALICE).action == 'copied'
+    assert LeaseInfo('other', ALICE).action == 'other'
+
+
+def test_storage_status_text():
+    assert storage_status_text(make(), 'storage') == HOST
+    state = make(lease=mount())
+    assert storage_status_text(state, 'storage') == \
+        f'{HOST} ({mount().describe()})'
+    assert storage_status_text(state, 'missing') == CONSTS.STORAGE.UNKNOWN
+
+
+def test_outlet_status():
+    state = State(outlets={'hub': OutletState(ON)})
+    assert outlet_status(state, 'hub') == ON
+    assert outlet_status(state, 'missing') == UNSURE
 
 
 # -- AgentState ---------------------------------------------------------------
@@ -800,3 +823,30 @@ def test_record(agent):
     assert agent.record(outlet_key('hub'), 'status', lambda: OFF) is True
     r.abort()
     assert agent.snapshot().outlets['hub'].status == OFF
+
+
+def test_lease_holders(agent):
+    assert agent.lease_holders() == []
+    bob = Session('bob')
+    for name, lease in (('data', LeaseInfo(LEASE.EXPORT, bob)),
+                        ('storage', LeaseInfo(LEASE.MOUNT, ALICE))):
+        agent.set_storage(name, lease=lease)
+    # in storage order
+    assert agent.lease_holders() == [
+        ('storage', LeaseInfo(LEASE.MOUNT, ALICE)),
+        ('data', LeaseInfo(LEASE.EXPORT, bob))]
+
+
+def test_lock_listener_cancel():
+    from mtda.state import AgentState
+    agent = AgentState()
+    calls = []
+    handle = agent.add_lock_listener(lambda old, new: calls.append(new))
+    owner = Session('alice', 'key-alice')
+    assert agent.lock(owner) is True
+    assert calls == [owner]
+    handle.cancel()
+    handle.cancel()
+    assert agent.unlock(owner) is True
+    assert calls == [owner]
+    assert agent._lock_listeners == []

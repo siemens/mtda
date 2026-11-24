@@ -118,8 +118,10 @@ class MachinePower:
     without any lock held.
 
     Changes made outside of the agent are detected by refresh() (called
-    periodically by the agent and before the target is switched): the
-    listeners then learn the new status with target_changed()."""
+    periodically once started and before the target is switched): the
+    listeners then learn the new status with target_changed(). The idle
+    power off is driven by the sessions of the agent (see
+    start_idle_countdown() and check_idle()), subscribed to by start()."""
 
     OP_ON = Op.POWER_ON
     OP_OFF = Op.POWER_OFF
@@ -134,6 +136,9 @@ class MachinePower:
         self.off_script = None
         self._expiry = None
         self._listeners = []
+        # session subscription and status timer, set up by start()
+        self._subscription = None
+        self._status_timer = None
         server.state.set_power_observer(self._changed_outside)
 
     def debug(self, level, msg):
@@ -307,6 +312,20 @@ class MachinePower:
     # -- life cycle ----------------------------------------------------------
 
     def start(self):
+        # sessions drive the idle power off, the status of the target is
+        # refreshed periodically to detect changes made outside of the
+        # agent: set up first, so stop() finds a consistent state if the
+        # start fails
+        self._subscription = self.server.sessions.subscribe(
+            on_none=self.start_idle_countdown,
+            on_running=self.cancel_idle_countdown,
+            on_tick=self.check_idle)
+        from mtda.utils import RepeatTimer
+        self._status_timer = RepeatTimer(CONSTS.DEFAULTS.STATUS_INTERVAL,
+                                         self._status_check)
+        self._status_timer.daemon = True
+        self._status_timer.start()
+
         # start from a known state: the agent fails to start otherwise (to
         # be restarted once the power controller is reachable)
         if self.controllable:
@@ -324,6 +343,13 @@ class MachinePower:
             self._run_phase('after_target_start', stop_on_failure=False)
 
     def stop(self):
+        timer, self._status_timer = self._status_timer, None
+        if timer is not None:
+            timer.cancel()
+        subscription, self._subscription = self._subscription, None
+        if subscription is not None:
+            subscription.cancel()
+
         # leave the target, its outlets and USB functions off (as when
         # starting): failures are reported, the agent stops anyway
         if self.controllable:
@@ -452,6 +478,14 @@ class MachinePower:
             except Exception as e:
                 self.debug(1, f"power: {type(listener).__name__}."
                               f"refresh_target() failed: {_reason(e)}")
+
+    def _status_check(self):
+        """Record the power changes made outside of the agent (see
+        refresh()), called periodically once started."""
+        try:
+            self.refresh()
+        except Exception as e:
+            self.debug(1, f"power._status_check(): {_reason(e)}")
 
     def _current(self):
         """Refresh the status of the target (with the power reserved) and
@@ -617,22 +651,25 @@ class MachinePower:
             self._expiry = None
         return result
 
-    def sessions_changed(self, event):
-        """Arm the auto power-off timer when the last session is gone and
-        disarm it when sessions are active again. The timer is postponed
-        while the target is locked (see check_idle())."""
-        if event == CONSTS.SESSION.NONE:
-            if self.timeout > 0:
-                self._expiry = time.monotonic() + self.timeout
-                self.debug(2, "device will be powered down in "
-                              f"{self.timeout} seconds")
-        elif event == CONSTS.SESSION.RUNNING:
-            self._expiry = None
+    def start_idle_countdown(self):
+        """Arm the auto power-off timer (called when the last session is
+        gone). The timer is postponed while the target is locked (see
+        check_idle())."""
+        if self.timeout > 0:
+            self._expiry = time.monotonic() + self.timeout
+            self.debug(2, "device will be powered down in "
+                          f"{self.timeout} seconds")
+
+    def cancel_idle_countdown(self):
+        """Disarm the auto power-off timer (called when sessions are active
+        again)."""
+        self._expiry = None
 
     def check_idle(self):
-        """Power the target off when the auto power-off timer expired
-        (retried later if a power operation is in progress or it failed).
-        Outlets not following the target are left as they are.
+        """Power the target off when the auto power-off timer armed by
+        start_idle_countdown() expired (retried later if a power operation
+        is in progress or it failed). Outlets not following the target are
+        left as they are.
 
         While the target is locked an armed timer is pushed to the full
         timeout from now: the target is powered off once the timeout

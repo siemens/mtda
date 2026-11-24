@@ -131,6 +131,8 @@ class SECURITY:
 
 class SESSION:
     MIN_TIMEOUT = 10
+    # minimum seconds between two RUNNING events (see SessionManager)
+    RUNNING_INTERVAL = EVENTS.INTERVAL
     ACTIVE = "ACTIVE"
     INACTIVE = "INACTIVE"
     NONE = "NONE"

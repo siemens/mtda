@@ -99,7 +99,7 @@ def test_gate_hashes_session_key(grpc_gate, seen_sessions):
         stub.TargetStatus(mtda_pb2.Empty(), metadata=[('mtda-session', raw)],
                           timeout=5)
     alice, admin, bob = seen_sessions
-    assert alice == str(s.sessions.resolve('alice#key-alice'))
+    assert alice == str(s.sessions.get_session('alice#key-alice'))
     name, key = alice.split('#')
     assert name == 'alice'
     assert len(key) == 16 and int(key, 16) >= 0
@@ -118,13 +118,13 @@ def test_gate_events_do_not_reveal_keys(grpc_gate):
                                metadata=meta, timeout=5).value is True
         assert stub.TargetUnlock(mtda_pb2.Empty(), metadata=meta,
                                  timeout=5).value is True
-        s._session_manager.check()
+        s.sessions.check()
         events = []
         while not q.empty():
             events.append(q.get()[1].decode('utf-8'))
     finally:
         s.unsubscribe(q)
-    session = s.sessions.resolve('alice#key-alice')
+    session = s.sessions.get_session('alice#key-alice')
     assert f'SESSION ACTIVE {session}' in events
     assert 'SESSION LOCKED alice' in events
     assert not [e for e in events if 'key-alice' in e]
@@ -142,7 +142,7 @@ def test_gate_proxy_identity(proxy_gate, seen_sessions):
                       metadata=[('mtda-session', 'alice#key-alice'),
                                 CAROL_CERT],
                       timeout=5)
-    key = s.sessions.resolve('alice#key-alice').key_id
+    key = s.sessions.get_session('alice#key-alice').key_id
     assert seen_sessions == [f'cert:carol#{key}']
     assert s.warnings == []
 
@@ -156,7 +156,7 @@ def test_gate_proxy_identity_missing(proxy_gate, seen_sessions):
         stub.TargetStatus(mtda_pb2.Empty(),
                           metadata=[('mtda-session', 'alice#key-alice')],
                           timeout=5)
-    key = s.sessions.resolve('alice#key-alice').key_id
+    key = s.sessions.get_session('alice#key-alice').key_id
     assert seen_sessions == [f'unverified:alice#{key}'] * 2
     assert len(s.warnings) == 1
     assert 'x-forwarded-tls-client-cert-info' in s.warnings[0]
@@ -183,7 +183,7 @@ def test_gate_registers_session(grpc_gate, registered):
     stub.TargetStatus(mtda_pb2.Empty(),
                       metadata=[('mtda-session', 'alice#key-alice')],
                       timeout=5)
-    assert registered == [s.sessions.resolve('alice#key-alice')]
+    assert registered == [s.sessions.get_session('alice#key-alice')]
     assert registered[0].verified is False
 
 

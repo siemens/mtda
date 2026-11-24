@@ -520,10 +520,10 @@ def test_physical_refresh_derives_target_status(psus):
     q = s.subscribe()
     powers = s.machine.instances('power')
     powers['psu1'].state = CONSTS.POWER.OFF
-    s._status_check()
+    s.machine.power._status_check()
     assert s.target_status() == CONSTS.POWER.ON
     powers['psu2'].state = CONSTS.POWER.OFF
-    s._status_check()
+    s.machine.power._status_check()
     assert s.target_status() == CONSTS.POWER.OFF
     assert s.log == [f'video.target_changed({CONSTS.POWER.OFF})']
     assert (b'TARGET OFF') in [data for _, data in _events(q)]
@@ -745,7 +745,7 @@ def test_busy_power(outlets, monkeypatch):
         assert s.power_on('lamp') is True
         assert s.power_status('hub') == CONSTS.POWER.ON
         # the status thread does not wait
-        s._status_check()
+        s.machine.power._status_check()
     finally:
         release.set()
         thread.join(5)
@@ -847,7 +847,7 @@ def test_refresh_does_not_record_stale_status(outlets, monkeypatch):
         return result
 
     monkeypatch.setattr(lamp, 'status', slow)
-    s._status_check()
+    s.machine.power._status_check()
     assert switched == ['lamp', True]
     assert s.power_status('lamp') == CONSTS.POWER.ON
 
@@ -948,7 +948,7 @@ def test_idle_power_off_unlocked_unchanged(outlets):
     s = outlets
     power = s.machine.power
     s.target_on()
-    power.sessions_changed(CONSTS.SESSION.NONE)
+    power.start_idle_countdown()
     assert power._expiry is not None
     power.check_idle()
     assert s.machine.backend.state == CONSTS.POWER.ON
@@ -964,7 +964,7 @@ def test_idle_power_off_disabled_while_locked(outlets):
     s.target_on()
     power.set_timeout(0)
     assert s.target_lock(session=LOCKER) is True
-    power.sessions_changed(CONSTS.SESSION.NONE)
+    power.start_idle_countdown()
     assert power._expiry is None
     power.check_idle()
     assert power._expiry is None

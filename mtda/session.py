@@ -13,40 +13,64 @@ import secrets
 import time
 import threading
 
-import mtda.constants as CONSTS
+from mtda.constants import SESSION
 from mtda.session_id import Session
+from mtda.utils import RepeatTimer
+
+# seconds between two checks of the sessions (see SessionManager.start())
+CHECK_INTERVAL = 5
+
+
+def _no_debug(level, msg):
+    pass
+
+
+class Subscription:
+    """Callbacks subscribed to a SessionManager (see
+    SessionManager.subscribe()), removed by cancel()."""
+
+    def __init__(self, manager, on_active=None, on_inactive=None,
+                 on_none=None, on_running=None, on_tick=None):
+        self._manager = manager
+        self.on_active = on_active
+        self.on_inactive = on_inactive
+        self.on_none = on_none
+        self.on_running = on_running
+        self.on_tick = on_tick
+
+    def cancel(self):
+        """Remove the callbacks from the manager (idempotent)."""
+        manager, self._manager = self._manager, None
+        if manager is not None:
+            manager._unsubscribe(self)
 
 
 class SessionManager:
     """Tracks the activity of the sessions: new sessions are announced
-    (ACTIVE), sessions that were not active for the session timeout are
-    removed (INACTIVE, NONE once the last one is gone) and RUNNING is sent
-    periodically while sessions are active. The target lock uses a fixed
-    deadline without idle extension (see AgentState.lock(), unlock()
-    and expire_owner()), the lock itself is part of the agent state.
+    (on_active), sessions that were not active for the session timeout are
+    removed (on_inactive, on_none once the last one is gone) and on_running
+    is called periodically while sessions are active (see subscribe()).
 
     Operations only record the activity of their session (ping()): the
-    sessions are checked by the periodic timer of the agent (check()), so
-    the leases of inactive sessions are never ended by an operation that
-    may have reserved resources of the agent state (e.g. a power script
-    using the console). New sessions are announced by the next check.
+    sessions are checked by the timer of the manager (check(), started by
+    start()), so the callbacks are never called by an operation that may
+    have reserved resources of the agent (e.g. a power script using the
+    console). New sessions are announced by the next check.
 
     The sessions that were active within the session timeout are given by
-    active_sessions(): the target lock is refused while sessions of other
-    owners are active (see Server.target_lock()). Sessions are tracked as
-    Session objects (see resolve()).
+    active_sessions(). Sessions are tracked as Session objects (see
+    get_session()): the keys of the callers are hashed with a secret of the
+    manager, new for each instance (sessions are not kept across restarts
+    of the agent)."""
 
-    The sessions of the callers are resolved by resolve(): their keys are
-    hashed with a secret of the manager, new for each start of the agent
-    (sessions and locks are not kept across restarts)."""
-
-    def __init__(self, mtda, session_timeout):
-        self.mtda = mtda
+    def __init__(self, timeout, interval=CHECK_INTERVAL, debug=None):
+        self.debug = debug or _no_debug
+        self._interval = interval
         self._last_event = None
         self._lock = threading.Lock()
-        self._session_timeout = session_timeout
+        self._timeout = timeout
         self._secret = secrets.token_bytes(32)
-        self._monitors = [mtda]
+        self._subscriptions = []
         self._timer = None
         self._sessions = {}
         # time (time.monotonic()) of the last activity of the sessions
@@ -54,100 +78,70 @@ class SessionManager:
         # sessions not announced yet
         self._new = []
 
-    def resolve(self, raw, identity=None):
-        """Session of a caller sending raw ("<name>#<key>"), named after
+    # -- life cycle ----------------------------------------------------------
+
+    def start(self):
+        """Start the periodic check of the sessions."""
+        if self._timer is not None:
+            return
+        self._timer = RepeatTimer(self._interval, self.check)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def stop(self):
+        """Stop the periodic check of the sessions (idempotent)."""
+        timer, self._timer = self._timer, None
+        if timer is None:
+            return
+        timer.cancel()
+        if timer is not threading.current_thread():
+            timer.join(timeout=5)
+
+    @property
+    def running(self):
+        """Whether the periodic check was started (see start())."""
+        return self._timer is not None
+
+    # -- sessions ------------------------------------------------------------
+
+    def get_session(self, token, identity=None):
+        """Session of a caller sending token ("<name>#<key>"), named after
         identity when given (verified identity of the caller). The key is
         replaced by its hash: the Session may be published without
         revealing it."""
-        return Session.from_wire(raw, self._secret, identity)
+        return Session.from_wire(token, self._secret, identity)
 
-    def check(self, session=None):
-        self.mtda.debug(4, f"session.check({session})")
+    @property
+    def timeout(self):
+        """Session timeout (seconds)."""
+        return self._timeout
 
-        events = []
-        now = time.monotonic()
-        result = None
+    def set_timeout(self, timeout):
+        """Set the session timeout (seconds, at least
+        SESSION.MIN_TIMEOUT), shortening the deadlines of the sessions
+        beyond it. Returns the previous timeout."""
+        self.debug(4, f"session.set_timeout({timeout})")
 
+        if timeout < SESSION.MIN_TIMEOUT:
+            timeout = SESSION.MIN_TIMEOUT
         with self._lock:
-            self._ping(session)
-            # Announce new sessions
-            for s in self._new:
-                events.append(f"{CONSTS.SESSION.ACTIVE} {s}")
-            self._new = []
-
-            # Check for inactive sessions
-            inactive = []
+            result = self._timeout
+            self._timeout = timeout
+            now = time.monotonic()
             for s in self._sessions:
                 left = self._sessions[s] - now
-                self.mtda.debug(4, "session %s: %d seconds" % (s, left))
-                if left <= 0:
-                    inactive.append(s)
-            for s in inactive:
-                events.append(f"{CONSTS.SESSION.INACTIVE} {s}")
-                self._sessions.pop(s, "")
-                self._last_seen.pop(s, None)
-                # Check if this was the last session so we tell monitors when
-                # the last session is removed (and do not repeat that event
-                # unlike the RUNNING event that we want to periodically send)
-                if len(self._sessions) == 0:
-                    events.append(f"{CONSTS.SESSION.NONE}")
+                if left > timeout:
+                    self._sessions[s] = now + timeout
 
-            if len(self._sessions) > 0:
-                # There are active sessions let monitors know but avoid
-                # sending this event too frequently (no more than
-                # CONSTS.EVENTS.INTERVAL)
-                if (
-                        events
-                        or self._last_event is None
-                        or (now - self._last_event) >= CONSTS.EVENTS.INTERVAL
-                ):
-                    events.append(f"{CONSTS.SESSION.RUNNING}")
-
-            # If there are events to send then remember when we are sending
-            # them
-            if events:
-                self._last_event = now
-
-        # Release the target if the session owning the lock is idle
-        self._lock_activity(session, now)
-
-        # Send event sessions generated above
-        for e in events:
-            self.notify(e)
-
-        self.mtda.debug(4, f"session.check: {result}")
+        self.debug(4, f"session.set_timeout: {result}")
         return result
 
-    def _lock_activity(self, session, now):
-        """Release the target lock if its deadline has expired."""
-        state = self.mtda.state
-        state.expire_owner()
-
-    def notify(self, info):
-        self.mtda.debug(4, f"session.notify({info})")
-
-        result = None
-        if info is not None:
-            for m in self._monitors:
-                m.session_event(info)
-            self.mtda.notify(CONSTS.EVENTS.SESSION, info)
-
-        self.mtda.debug(4, f"session.notify: {result}")
-        return result
-
-    def monitor(self, monitor):
-        self.mtda.debug(4, "session.monitor()")
-
-        result = None
+    def ping(self, session=None):
+        """Record the activity of session."""
         with self._lock:
-            self._monitors.append(monitor)
-
-        self.mtda.debug(4, f"session.monitor: {result}")
-        return result
+            self._ping(session)
 
     def _ping(self, session=None):
-        self.mtda.debug(4, f"session._ping({session})")
-
         now = time.monotonic()
         result = False
 
@@ -156,10 +150,8 @@ class SessionManager:
             if session not in self._sessions:
                 self._new.append(session)
                 result = True
-            self._sessions[session] = now + self._session_timeout
+            self._sessions[session] = now + self._timeout
             self._last_seen[session] = now
-
-        self.mtda.debug(4, f"session._ping: {result}")
         return result
 
     def active_sessions(self, exclude=None):
@@ -180,23 +172,98 @@ class SessionManager:
         result.sort(key=lambda item: item[1])
         return result
 
-    def ping(self, session=None):
-        with self._lock:
-            self._ping(session)
-        self._lock_activity(session, time.monotonic())
+    # -- checks and callbacks ------------------------------------------------
 
-    def set_timeout(self, timeout, session=None):
-        self.mtda.debug(4, f"session.set_timeout({timeout}, {session})")
+    def subscribe(self, *, on_active=None, on_inactive=None, on_none=None,
+                  on_running=None, on_tick=None):
+        """Call on_active(session) for new sessions, on_inactive(session)
+        for the sessions idle for the session timeout, on_none() once the
+        last session is gone, on_running() periodically while sessions are
+        active and on_tick() after each check. The callbacks are called by
+        check() (on the timer thread of the manager), outside of its lock
+        and in subscription order. Returns a Subscription (see
+        Subscription.cancel())."""
+        subscription = Subscription(self, on_active, on_inactive, on_none,
+                                    on_running, on_tick)
+        with self._lock:
+            self._subscriptions.append(subscription)
+        return subscription
+
+    def _unsubscribe(self, subscription):
+        with self._lock:
+            if subscription in self._subscriptions:
+                self._subscriptions.remove(subscription)
+
+    def check(self):
+        """Check the sessions once and call the callbacks of the
+        subscriptions (see subscribe())."""
+        self.debug(4, "session.check()")
+
+        events = []
+        now = time.monotonic()
 
         with self._lock:
-            result = self._session_timeout
-            self._session_timeout = timeout
-            now = time.monotonic()
+            # Announce new sessions
+            for s in self._new:
+                events.append((SESSION.ACTIVE, s))
+            self._new = []
+
+            # Check for inactive sessions
+            inactive = []
             for s in self._sessions:
                 left = self._sessions[s] - now
-                if left > timeout:
-                    self._sessions[s] = now + timeout
-        self.ping(session)
+                self.debug(4, "session %s: %d seconds" % (s, left))
+                if left <= 0:
+                    inactive.append(s)
+            for s in inactive:
+                events.append((SESSION.INACTIVE, s))
+                self._sessions.pop(s, "")
+                self._last_seen.pop(s, None)
+                # Check if this was the last session so we tell subscribers
+                # when the last session is removed (and do not repeat that
+                # event unlike RUNNING that we want to periodically send)
+                if len(self._sessions) == 0:
+                    events.append((SESSION.NONE, None))
 
-        self.mtda.debug(4, f"session.set_timeout: {result}")
-        return result
+            if len(self._sessions) > 0:
+                # There are active sessions: let subscribers know but avoid
+                # sending this event too frequently (no more than
+                # SESSION.RUNNING_INTERVAL)
+                if (
+                        events
+                        or self._last_event is None
+                        or (now - self._last_event)
+                        >= SESSION.RUNNING_INTERVAL
+                ):
+                    events.append((SESSION.RUNNING, None))
+
+            # If there are events to send then remember when we are sending
+            # them
+            if events:
+                self._last_event = now
+
+            subscriptions = list(self._subscriptions)
+
+        for event, session in events:
+            for sub in subscriptions:
+                if event == SESSION.ACTIVE:
+                    self._call(sub.on_active, session)
+                elif event == SESSION.INACTIVE:
+                    self._call(sub.on_inactive, session)
+                elif event == SESSION.NONE:
+                    self._call(sub.on_none)
+                else:
+                    self._call(sub.on_running)
+        for sub in subscriptions:
+            self._call(sub.on_tick)
+
+        self.debug(4, "session.check: exit")
+
+    def _call(self, callback, *args):
+        if callback is None:
+            return
+        try:
+            callback(*args)
+        except Exception as e:
+            self.debug(1, f"session callback {callback}: "
+                          f"{str(e) or type(e).__name__}")

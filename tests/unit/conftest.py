@@ -382,6 +382,10 @@ def attach_storage(server, driver, name='primary'):
                              len(server.storage_services))
     server.storage_services[name] = service
     service.writer = AsyncImageWriter(server, driver, service=service)
+    if server.sessions.running:
+        # attached to a started server: started as the agent would have
+        # (subscribes to the sessions and lock changes)
+        service.start()
     return service
 
 

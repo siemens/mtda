@@ -23,10 +23,10 @@ from mtda.exceptions import RetryException
 class AsyncImageWriter:
     """Writes images to the storage driver from a background thread and
     reports its progress as events of the storage service it belongs to
-    (service, of the default storage if None)."""
+    (service)."""
 
-    def __init__(self, mtda, storage, compression=CONSTS.IMAGE.RAW,
-                 service=None):
+    def __init__(self, mtda, storage, compression=CONSTS.IMAGE.RAW, *,
+                 service):
         self.mtda = mtda
         self.storage = storage
         self.service = service
@@ -175,10 +175,7 @@ class AsyncImageWriter:
         self._last_written = self._written
 
     def _event(self, status, reason=""):
-        if self.service is not None:
-            self.service.event(status, reason)
-        else:
-            self.mtda._storage_event(status, reason)
+        self.service.event(status, reason)
 
     def worker(self):
         self.mtda.debug(3, "storage.writer.worker()")
