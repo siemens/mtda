@@ -675,8 +675,11 @@ def test_target_lock(agent):
     # locking again with same key re-arms the deadline
     assert agent.lock(ALICE, duration=1, now=100) is True
     assert agent.owner_of() == ALICE.name
-    assert agent.lock_state(ALICE) == (True, ALICE.name, True)
-    assert agent.lock_state(BOB) == (True, ALICE.name, False)
+    assert agent.lock_state(ALICE, now=100) == (True, ALICE.name, True)
+    assert agent.lock_state(BOB, now=100) == (True, ALICE.name, False)
+    # a lock past its deadline is reported unlocked before it is released
+    assert agent.lock_state(ALICE, now=160) == (False, None, False)
+    assert agent.owner_of() == ALICE.name
     # locking by the owner re-arms the deadline
     agent.lock(ALICE, duration=1, now=150)
     agent.expire_owner(now=209)
@@ -736,10 +739,13 @@ def test_target_lock_with_secret_key(agent):
     assert agent.lock(alice_full, now=100) is True
     # owner_of returns only the public identity
     assert agent.owner_of() == 'alice@laptop'
-    assert agent.lock_state(alice_full) == (True, 'alice@laptop', True)
+    assert agent.lock_state(alice_full, now=100) == \
+        (True, 'alice@laptop', True)
     # matching public identity without secret key is NOT owner
-    assert agent.lock_state(Session('alice@laptop')) == (True, 'alice@laptop', False)
-    assert agent.lock_state(bob_full) == (True, 'alice@laptop', False)
+    assert agent.lock_state(Session('alice@laptop'), now=100) == \
+        (True, 'alice@laptop', False)
+    assert agent.lock_state(bob_full, now=100) == \
+        (True, 'alice@laptop', False)
 
     # cannot unlock without secret key or with wrong key
     assert agent.unlock(Session('alice@laptop')) is False

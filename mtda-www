@@ -27,7 +27,7 @@ from types import SimpleNamespace
 
 from mtda.client import Client
 from mtda.session_id import Credentials
-from mtda.utils import BmapUtils, Compression, SafeXml
+from mtda.utils import BmapUtils, Compression, SafeXml, lock_from_error
 import mtda.config
 import mtda.constants as CONSTS
 import mtda.tls
@@ -177,7 +177,13 @@ class RemoteCallHandler(BaseHandler):
             code = e.code() if hasattr(e, 'code') else None
             if code == grpc.StatusCode.PERMISSION_DENIED:
                 self.set_status(403)
-                self.result_as_json({"error": e.details() or "Permission denied"})
+                response = {"error": e.details() or "Permission denied"}
+                lock = lock_from_error(e)
+                if lock is not None:
+                    # the browser tells when the lock ends in its own time
+                    # zone from the remaining seconds
+                    response["lock"] = lock
+                self.result_as_json(response)
             elif code == grpc.StatusCode.INVALID_ARGUMENT:
                 self.set_status(400)
                 self.result_as_json({"error": e.details() or "Invalid argument"})
@@ -1211,8 +1217,8 @@ class StorageOpenHandler(RemoteCallHandler):
 
     async def _handle_remote_request(self):
         @remote_call
-        def storage_compression(mtda, compr, name=None):
-            return mtda.storage_compression(compr, name=name)
+        def storage_compression(mtda, compr, session, name=None):
+            return mtda.storage_compression(compr, session=session, name=name)
 
         @remote_call
         def storage_open(mtda, size, session, name=None):
@@ -1221,6 +1227,7 @@ class StorageOpenHandler(RemoteCallHandler):
         compr = CONSTS.IMAGE.RAW.value
         file = self.get_argument('file')
         name = self.get_argument('name', None)
+        sid = self.get_argument('session')
         try:
             size = int(self.get_argument('size', 0))
         except ValueError:
@@ -1228,9 +1235,9 @@ class StorageOpenHandler(RemoteCallHandler):
         if file:
             logger.debug(f'file to be uploaded: {file}')
             compr = Compression.from_extension(file)
-            await self.blocking_call(storage_compression, compr, name=name)
+            await self.blocking_call(storage_compression, compr, session=sid,
+                                     name=name)
 
-        sid = self.get_argument('session')
         zmq_socket = await self.blocking_call(
             storage_open, size, session=sid, name=name
         )

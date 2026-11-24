@@ -16,6 +16,7 @@ import click
 from mtda.cli.errors import CliError, MtdaGroup
 from mtda.cli.options import pass_context
 from mtda.cli.output import format_uptime
+from mtda.utils import lock_until
 
 
 @click.group('target', cls=MtdaGroup)
@@ -51,8 +52,11 @@ def lock_record(client):
 
 
 def lock_details(lock):
-    reason = f", reason: {lock['reason']}" if lock['reason'] else ""
-    return f"{lock['remaining']}s remaining{reason}"
+    """"until <time> (<n> minutes remaining[, reason: <reason>])" of lock
+    (the remaining seconds told by the agent, from the clock of this
+    client)."""
+    now = time.time()
+    return lock_until(now + lock['remaining'], lock['reason'], now)
 
 
 @target_group.command('on')
@@ -95,8 +99,8 @@ def target_toggle(ctx):
 def _status_text(status):
     if not status['locked']:
         return status['status']
-    return f"{status['status']} (locked by {status['owner']}, " \
-           f"{lock_details(status)})"
+    return f"{status['status']}, locked by {status['owner']} " \
+           f"{lock_details(status)}"
 
 
 @target_group.command('status', json_output=True)
@@ -143,21 +147,21 @@ def target_lock(ctx, duration, reason, force):
     lock = lock_record(client)
     if lock['mine']:
         ctx.output.text(f"the target is already locked by this session "
-                        f"({lock['owner']}, {lock_details(lock)})")
+                        f"({lock['owner']}) {lock_details(lock)}")
         return 0
     if lock['locked']:
         raise CliError(f"the target is already locked by {lock['owner']} "
-                       f"({lock_details(lock)})")
+                       f"{lock_details(lock)}")
     raise CliError("the target is already locked (by this or another "
                    "session)")
 
 
 def _locked_text(lock):
     if lock['this_session']:
-        return f"locked by this session ({lock['owner']}, " \
-               f"{lock_details(lock)})"
+        return f"locked by this session ({lock['owner']}) " \
+               f"{lock_details(lock)}"
     if lock['locked']:
-        return f"locked by {lock['owner']} ({lock_details(lock)})"
+        return f"locked by {lock['owner']} {lock_details(lock)}"
     return "unlocked"
 
 

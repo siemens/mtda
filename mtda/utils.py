@@ -17,6 +17,59 @@ import time
 import mtda.constants as CONSTS
 
 
+def lock_remaining(remaining, reason=None):
+    """Remaining duration of the target lock as shown to users: "<n>
+    minutes remaining[, reason: <reason>]", the minutes being rounded up
+    (a lock about to expire shows 1 minute)."""
+    minutes = max(1, -(-int(round(remaining)) // 60))
+    unit = 'minute' if minutes == 1 else 'minutes'
+    details = f"{minutes} {unit} remaining"
+    if reason:
+        details += f", reason: {reason}"
+    return details
+
+
+def lock_until(deadline, reason=None, now=None):
+    """Deadline of the target lock as shown to users: "until <local time>
+    (<n> minutes remaining[, reason: <reason>])" (see lock_remaining())."""
+    now = time.time() if now is None else now
+    until = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(deadline))
+    return f"until {until} ({lock_remaining(deadline - now, reason)})"
+
+
+def lock_from_metadata(metadata):
+    """{'owner', 'remaining', 'reason'} of the target lock that refused a
+    gRPC call, read from the trailing metadata of its status (see
+    mtda.access.LockDenied.metadata()); None if the call was not refused
+    because of the lock."""
+    values = {}
+    for key, value in metadata or ():
+        if isinstance(value, bytes):
+            value = value.decode(errors='replace')
+        values[key] = value
+    if CONSTS.SESSION.LOCK_OWNER not in values:
+        return None
+    remaining = values.get(CONSTS.SESSION.LOCK_REMAINING)
+    try:
+        remaining = int(remaining) if remaining is not None else None
+    except ValueError:
+        remaining = None
+    return {'owner': values[CONSTS.SESSION.LOCK_OWNER],
+            'remaining': remaining,
+            'reason': values.get(CONSTS.SESSION.LOCK_REASON) or None}
+
+
+def lock_from_error(error):
+    """Target lock that refused the gRPC call that failed with error (see
+    lock_from_metadata()), None if it was not refused because of the lock.
+    """
+    trailing = getattr(error, 'trailing_metadata', None)
+    try:
+        return lock_from_metadata(trailing() if callable(trailing) else None)
+    except Exception:
+        return None
+
+
 def strtobool(val):
     """Convert a string representation of truth to True or False.
 

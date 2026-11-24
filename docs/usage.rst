@@ -237,12 +237,19 @@ Target lock
 Exclusive access to the target is acquired with the target lock, owned by the
 session key. When the target is locked, all operations from sessions with a
 different session key are rejected at the server boundary with
-``PERMISSION_DENIED: target is locked by <name> until <time>``. Only querying
-the lock owner (``target locked``) and ``target unlock`` (which fails unless
-the key owns the lock) are permitted to every key::
+``PERMISSION_DENIED: target is locked by <name> (<n> minutes remaining)``. The
+agent also sends the owner, the remaining seconds and the reason of the lock in
+the trailing metadata of the status (``mtda-lock-owner-bin``,
+``mtda-lock-remaining``, ``mtda-lock-reason-bin``): ``mtda-cli`` and the web UI
+tell when the lock ends in their own time zone. Read-only queries of the agent
+and of the recorded status of the
+target, its power outlets and storages (e.g. ``target locked``,
+``target status``, ``agent status``, ``storage status``) and
+``target unlock`` (which fails unless the key owns the lock) are permitted to
+every key; the console, video and storage contents are not::
 
     $ mtda-cli -k other-key target locked
-    locked by user@mtda (1798s remaining, reason: debugging kernel crash)
+    locked by user@mtda until 2026-11-24 18:53:58 (30 minutes remaining, reason: debugging kernel crash)
 
 Locking requires a session key (see `Command line`_): anonymous sessions are
 refused, with or without ``--force``::
@@ -287,7 +294,7 @@ The web UI behavior while the target is locked by another key is described in
 
     # Check whether the target is locked and by whom
     $ mtda-cli -k my-secret-key target locked
-    locked by this session (user@mtda, 1798s remaining, reason: debugging kernel crash)
+    locked by this session (user@mtda) until 2026-11-24 18:53:58 (30 minutes remaining, reason: debugging kernel crash)
 
     # Unlock the target
     $ mtda-cli -k my-secret-key target unlock

@@ -64,6 +64,8 @@ def _abort(context, e):
     from mtda.access import KeyRequired, LockDenied
     if isinstance(e, (LockDenied, KeyRequired)):
         code = grpc.StatusCode.PERMISSION_DENIED
+        if isinstance(e, LockDenied):
+            context.set_trailing_metadata(e.metadata())
     elif isinstance(e, Denied):
         code = grpc.StatusCode.FAILED_PRECONDITION
     elif isinstance(e, Busy):

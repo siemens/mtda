@@ -1331,6 +1331,33 @@ SPDX-License-Identifier: MIT
         return (bytes / 1000 / 1000 / 1000).toFixed(1);
       }
 
+      // the error of a failed request (its "result" object) as shown to
+      // the user: a call refused because of the target lock tells when
+      // the lock ends in the local time of the browser (the agent sends
+      // the remaining seconds)
+      function errorText(res, fallback) {
+        const lock = res && res.lock;
+        if (!lock || !lock.owner) {
+          return (res && res.error) || fallback;
+        }
+        let text = 'target is locked by ' + lock.owner;
+        const details = [];
+        if (typeof lock.remaining === 'number') {
+          const until = new Date(Date.now() + lock.remaining * 1000);
+          const minutes = Math.max(1, Math.ceil(lock.remaining / 60));
+          text += ' until ' + until.toLocaleString();
+          details.push(minutes + (minutes === 1 ? ' minute' : ' minutes') +
+                       ' remaining');
+        }
+        if (lock.reason) {
+          details.push('reason: ' + lock.reason);
+        }
+        if (details.length) {
+          text += ' (' + details.join(', ') + ')';
+        }
+        return text;
+      }
+
       function uploadBeforeUnload(e) {
         e.preventDefault();
         e.returnValue = '';
@@ -1399,7 +1426,7 @@ SPDX-License-Identifier: MIT
         async requestError(resp, fallback) {
           const data = await resp.json().catch(() => ({}));
           const res = (data && data.result) ? data.result : (data || {});
-          return res.error || fallback;
+          return errorText(res, fallback);
         }
 
         async start() {
@@ -2098,7 +2125,7 @@ SPDX-License-Identifier: MIT
               return;
             }
             if (!resp.ok) {
-              alert(res.error || "Lock failed");
+              alert(errorText(res, "Lock failed"));
             } else {
               const ourIdentity = (sid || '').split('#')[0];
               update_lock_ui(true, ourIdentity, reason || null, true);
@@ -2125,7 +2152,7 @@ SPDX-License-Identifier: MIT
             const data = await resp.json().catch(() => ({}));
             const res = (data && data.result) ? data.result : data;
             if (!resp.ok) {
-              alert(res.error || "Unlock failed");
+              alert(errorText(res, "Unlock failed"));
             } else {
               update_lock_ui(false, null, null);
             }

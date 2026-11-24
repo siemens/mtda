@@ -146,6 +146,13 @@ class SESSION:
     DEFAULT_KEY = "default"
     # key the agent gives to anonymous sessions
     ANONYMOUS = "anonymous"
+    # trailing metadata of the PERMISSION_DENIED status of a call refused
+    # because of the target lock (see mtda.access.LockDenied.metadata()):
+    # its owner, remaining seconds (clients tell when it ends from their
+    # own clock and time zone) and reason
+    LOCK_OWNER = "mtda-lock-owner-bin"
+    LOCK_REMAINING = "mtda-lock-remaining"
+    LOCK_REASON = "mtda-lock-reason-bin"
 
 
 class STORAGE:

@@ -17,6 +17,7 @@ import pytest
 
 import mtda.constants as CONSTS
 from mtda.access import KeyRequired
+from mtda.utils import lock_from_metadata
 from mtda.grpc import mtda_pb2, mtda_pb2_grpc
 from mtda.grpc.gate import CallRegistry, GateInterceptor, _SessionContext
 from mtda.grpc.servicer import MtdaServicer
@@ -315,7 +316,11 @@ def test_gate_lock_enforcement_and_permission_denied(grpc_gate):
     with pytest.raises(grpc.RpcError) as exc:
         stub.TargetOn(mtda_pb2.Empty(), metadata=bob_meta)
     assert exc.value.code() == grpc.StatusCode.PERMISSION_DENIED
-    assert "target is locked by alice until" in exc.value.details()
+    assert "target is locked by alice (10 minutes remaining)" == \
+        exc.value.details()
+    lock = lock_from_metadata(exc.value.trailing_metadata())
+    assert lock['owner'] == 'alice' and lock['reason'] is None
+    assert 590 <= lock['remaining'] <= 600
 
 
 @pytest.mark.parametrize('force', [False, True])
@@ -388,7 +393,7 @@ def test_gate_lock_with_reason(grpc_gate):
     with pytest.raises(grpc.RpcError) as exc:
         stub.TargetOn(mtda_pb2.Empty(), metadata=bob_meta)
     assert exc.value.code() == grpc.StatusCode.PERMISSION_DENIED
-    assert "(reason: debugging test)" in exc.value.details()
+    assert "reason: debugging test)" in exc.value.details()
 
 
 def test_gate_owner_allowed_for_other_key(grpc_gate):
@@ -409,9 +414,15 @@ def test_gate_owner_allowed_for_other_key(grpc_gate):
     assert resp.reason == 'debugging test'
     assert 590 <= resp.remaining <= 600
 
+    # Read-only queries are permitted too
+    assert stub.TargetLocked(mtda_pb2.Empty(), metadata=bob_meta,
+                             timeout=5).value is True
+    stub.TargetStatus(mtda_pb2.Empty(), metadata=bob_meta, timeout=5)
+    stub.AgentStatus(mtda_pb2.Empty(), metadata=bob_meta, timeout=5)
+
     # Other operations stay rejected
     with pytest.raises(grpc.RpcError) as exc:
-        stub.TargetLocked(mtda_pb2.Empty(), metadata=bob_meta, timeout=5)
+        stub.TargetOn(mtda_pb2.Empty(), metadata=bob_meta, timeout=5)
     assert exc.value.code() == grpc.StatusCode.PERMISSION_DENIED
 
 
@@ -469,7 +480,7 @@ def test_gate_cancels_stream_on_lock_taken(grpc_gate):
     with pytest.raises(grpc.RpcError) as exc:
         stub.TargetOn(mtda_pb2.Empty(), metadata=alice_meta, timeout=5)
     assert exc.value.code() == grpc.StatusCode.PERMISSION_DENIED
-    assert "target is locked by bob until" in exc.value.details()
+    assert exc.value.details().startswith("target is locked by bob (")
 
 
 def test_gate_stream_survives_unlock(grpc_gate):
