@@ -75,11 +75,14 @@ class PowerState:
     """Power of the target: its status, the operation in progress
     (transition), since when it is on (time.monotonic()) and the status
     reported by the backend of virtual machines (None for physical
-    machines)."""
+    machines). firmware is the boot firmware of the machine (e.g. 'efi' or
+    'legacy' for QEMU), None when the backend does not support firmware;
+    it is read-only for consumers (switched by MachinePower.firmware())."""
     status: str = CONSTS.POWER.UNSURE
     transition: Optional[str] = None
     on_since: Optional[float] = None
     backend: Optional[str] = None
+    firmware: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -365,14 +368,18 @@ def _derive(state):
 
 def diff_events(old, new):
     """Events (kind, info) describing the changes from the old to the new
-    state: TARGET <status> (power of the target), POWER <name> <status>
-    (power outlets), STORAGE <name> HOST|TARGET, STORAGE
-    <name> LOCKED <reason> / UNLOCKED <location>, SESSION LOCKED|UNLOCKED
-    <session>. Resources added or removed (e.g. when the configuration is
-    loaded) and transitions are not reported."""
+    state: TARGET <status> (power of the target), FIRMWARE <mode> (boot
+    firmware of the target), POWER <name> <status> (power outlets),
+    STORAGE <name> HOST|TARGET, STORAGE <name> LOCKED <reason> / UNLOCKED
+    <location>, SESSION LOCKED|UNLOCKED <session>. Resources added or
+    removed (e.g. when the configuration is loaded), the initial firmware
+    and transitions are not reported."""
     events: List[Tuple[str, str]] = []
     if old.power.status != new.power.status:
         events.append((CONSTS.EVENTS.TARGET, new.power.status))
+    if (old.power.firmware is not None and new.power.firmware is not None
+            and old.power.firmware != new.power.firmware):
+        events.append((CONSTS.EVENTS.FIRMWARE, new.power.firmware))
     for name, outlet in new.outlets.items():
         previous = old.outlets.get(name)
         if previous is not None and previous.status != outlet.status:
