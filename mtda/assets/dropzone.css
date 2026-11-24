@@ -5,7 +5,7 @@
    ---------------------------------------------------------------------------
 */
 
-#dropzone {
+.dropzone {
     width: 100%;
     max-width: 600px;
     height: 200px;
@@ -21,7 +21,7 @@
     cursor: pointer;
 }
 
-#dropzone.hover {
+.dropzone.hover {
     border-color: #333;
     color: #333;
 }
