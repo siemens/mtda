@@ -21,7 +21,6 @@ from mtda.storage.usbf import UsbFunctionController
 def _mock_mtda():
     mtda = MagicMock()
     mtda.debug = MagicMock()
-    mtda.gadget.register = MagicMock(return_value=True)
     return mtda
 
 

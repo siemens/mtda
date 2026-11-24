@@ -9,31 +9,136 @@
 # SPDX-License-Identifier: MIT
 # ---------------------------------------------------------------------------
 
+import abc
 import atexit
 import copy
 import errno
 import os
 import stat
 import threading
+from dataclasses import dataclass
+
 import mtda.constants as CONSTS
 from mtda.state import what
 
 
-class UsbFunction:
+# -- declarations of the functions -------------------------------------------
+#
+# What a UsbFunction driver needs from the gadget (plain data, see
+# UsbFunction.usb_function()): the gadget is built from them by the machine.
+
+@dataclass(frozen=True)
+class ConsoleFunction:
+    """Serial console (ACM function) of the name console."""
+    name: str
+
+
+@dataclass(frozen=True)
+class StorageFunction:
+    """Removable mass storage (single LUN) of the name storage, exposing
+    medium_path (device or file) to the target when inserted."""
+    name: str
+    medium_path: str
+
+
+@dataclass(frozen=True)
+class NetworkFunction:
+    """Network interface (NCM function)."""
+
+
+@dataclass(frozen=True)
+class KeyboardFunction:
+    """HID keyboard."""
+
+
+@dataclass(frozen=True)
+class MouseFunction:
+    """HID mouse (absolute pointer)."""
+
+
+# -- handles -----------------------------------------------------------------
+#
+# What a UsbFunction driver gets back for its declaration (see
+# UsbFunction.bind_usb()): only what it needs of its own function.
+
+class ConsoleHandle:
+    """Handle of a console function: tty is the device node of the serial
+    port of the agent (/dev/ttyGS<n>)."""
+
+    def __init__(self, tty):
+        self.tty = tty
+
+
+class StorageHandle:
+    """Handle of a storage function."""
+
+    def __init__(self, gadget, name):
+        self._gadget = gadget
+        self.name = name
+
+    def set_medium(self, inserted):
+        """Insert the medium of the storage in its removable mass storage
+        function or eject it, at once if the gadget is installed (otherwise
+        when it gets installed). Returns False if that failed or the target
+        prevents the removal of the medium (e.g. while it has it
+        mounted)."""
+        return self._gadget._set_medium(self.name, inserted)
+
+    @property
+    def attached(self):
+        """Whether the medium could be inserted when the gadget was last
+        installed, None if it was not to be inserted (or the gadget was
+        not installed since)."""
+        return self._gadget._attached.get(self.name)
+
+
+class NetworkHandle:
+    """Handle of the network function: path is its configfs directory
+    (where the kernel reports ifname and host_addr)."""
+
+    def __init__(self, gadget, function):
+        self._gadget = gadget
+        self._function = function
+
+    @property
+    def path(self):
+        return os.path.join(self._gadget.path, "functions", self._function)
+
+
+class HidHandle:
+    """Handle of a HID function (keyboard or mouse): device is the node
+    created for it when the gadget is installed."""
+
+    def __init__(self, device):
+        self.device = device
+
+
+class UsbFunction(abc.ABC):
     """Mixin for drivers implemented as a function of the USB composite
-    gadget of the agent (e.g. a console over USB serial or a HID keyboard):
+    gadget of the machine (e.g. a console over USB serial or a HID
+    keyboard):
 
         class HidKeyboardController(UsbFunction, KeyboardController,
                                     driver='hid'):
 
-    Drivers register their function with the gadget when configured. The
-    gadget is installed before the target is powered on (when at least
-    one function driver is configured) and removed once it is powered off
-    or the power on failed, see mtda.services.composite."""
+    Drivers declare the function they need (usb_function(), from their
+    configuration). The machine builds the gadget from the declarations
+    once all drivers are configured and gives each driver the handle of
+    its function (bind_usb(), kept as self.usb). The gadget is installed
+    before the target is powered on and removed once it is powered off or
+    the power on failed, see mtda.machine.power."""
 
-    @property
-    def gadget(self):
-        return self.ctx.usb_gadget
+    usb = None
+
+    @abc.abstractmethod
+    def usb_function(self):
+        """Declaration of the function of the driver (e.g.
+        ConsoleFunction), only depends on its configuration."""
+
+    def bind_usb(self, handle):
+        """Called by the machine once the gadget was built, with the handle
+        of the function of the driver."""
+        self.usb = handle
 
     def gadget_installed(self):
         """Called once the gadget was installed, before the target is
@@ -45,9 +150,31 @@ class UsbFunction:
         called or failed). Should tolerate partial setups."""
 
 
+def build_gadget(ctx, drivers):
+    """USB composite gadget providing the functions of the UsbFunction
+    drivers among drivers (in their order), each bound to the handle of its
+    function; None if there is none. Raises ValueError if functions
+    conflict (see CompositeGadget)."""
+    drivers = [d for d in drivers if isinstance(d, UsbFunction)]
+    if not drivers:
+        return None
+    declarations = [d.usb_function() for d in drivers]
+    gadget = CompositeGadget(ctx, declarations)
+    for driver, declaration in zip(drivers, declarations):
+        driver.bind_usb(gadget.handle(declaration))
+    return gadget
+
+
 class CompositeGadget:
     """USB composite gadget (configured through configfs) providing the
-    registered USB functions to the target."""
+    declared USB functions to the target.
+
+    Built by the machine (see mtda.machine.Machine.load()) from the
+    declarations of its UsbFunction drivers, which only get the handle of
+    their function (handle()). Its layout is fixed once built. The
+    machine resets it when activated and removes it when deactivated; its
+    power installs it before the target is powered on and removes it
+    once the target is powered off (see mtda.machine.power)."""
 
     vendor_id = "0x1d6b"  # Linux Foundation
     product_id = "0x0104"  # Multifunction Composite Gadget
@@ -59,46 +186,87 @@ class CompositeGadget:
     path = "/sys/kernel/config/usb_gadget/" + product.lower().replace(" ", "_")
     sysfs_block = "/sys/class/block"
 
-    def __init__(self, ctx):
+    def __init__(self, ctx, declarations=()):
+        """Gadget providing the declared functions (see ConsoleFunction,
+        StorageFunction...). Raises ValueError on duplicates (e.g. two
+        keyboards or two storages of the same name)."""
         self.ctx = ctx
         self.lock = threading.Lock()
-        self.functions = copy.deepcopy(FUNCTIONS)
         self.installed = False
-        # registered storages by name: their device or file ("file") and
-        # whether their medium is inserted ("medium")
+        # functions of the gadget by key ("network", "keyboard", "mouse",
+        # "console:<name>", "storage:<name>"), in creation order
+        self.functions = {}
+        # storages by name: their device or file ("file") and whether
+        # their medium is inserted ("medium")
         self._storages = {}
         # whether the medium of the storages to insert could be attached
         # when the gadget was last installed (by storage name)
-        self.attached = {}
+        self._attached = {}
+        self._handles = {}
         self._atexit = False
+        self._build(list(declarations))
 
     def debug(self, level, msg):
         self.ctx.debug(level, msg)
 
-    def register(self, what, storage=None, name=None):
-        """Register (and enable) a function: "console", "network",
-        "keyboard", "mouse" or "storage" (storage being the device or file
-        to expose).
+    def _build(self, declarations):
+        # the fixed functions come first (as when they were part of the
+        # template of the gadget), then consoles and storages in
+        # declaration order
+        fixed = (NetworkFunction, KeyboardFunction, MouseFunction)
+        ordered = [d for d in declarations if isinstance(d, fixed)] + \
+            [d for d in declarations if not isinstance(d, fixed)]
+        for declaration in ordered:
+            key, function, handle = self._function(declaration)
+            if key in self.functions:
+                raise ValueError(f"USB function {key} declared twice")
+            self.functions[key] = function
+            self._handles[declaration] = handle
+            self.debug(2, f"composite: {key} provided as {function['name']}")
 
-        Each console (name, "console" if None) gets its own ACM function:
-        their index (n of /dev/ttyGS<n>) follows the order consoles are
-        registered in and is returned. Each storage (name, "storage" if
-        None) gets its own mass storage function (mass_storage.usb<n>, n
-        following the order storages are registered in)."""
-        self.debug(3, f"composite.register('{what}')")
+    def _function(self, declaration):
+        """(key, function, handle) of a declaration."""
+        if isinstance(declaration, NetworkFunction):
+            function = copy.deepcopy(NCM_FUNCTION)
+            return ('network', function,
+                    NetworkHandle(self, function['name']))
+        if isinstance(declaration, KeyboardFunction):
+            return ('keyboard', copy.deepcopy(KBD_FUNCTION),
+                    HidHandle(CONSTS.USB.HID_KEYBOARD))
+        if isinstance(declaration, MouseFunction):
+            return ('mouse', copy.deepcopy(MOUSE_FUNCTION),
+                    HidHandle(CONSTS.USB.HID_MOUSE))
+        if isinstance(declaration, ConsoleFunction):
+            # the kernel numbers /dev/ttyGS<n> in the order the serial-type
+            # (acm/gser/obex) functions are created, not after their name:
+            # consoles are the only such functions of the gadget and are
+            # created in declaration order, so <n> matches their index
+            key = f'console:{declaration.name}'
+            index = len([k for k in self.functions
+                         if k.startswith('console:')])
+            return (key, {"name": f"acm.GS{index}"},
+                    ConsoleHandle(f"/dev/ttyGS{index}"))
+        if isinstance(declaration, StorageFunction):
+            # the function of the first storage keeps the name it had when
+            # a single storage was supported (mass_storage.usb0)
+            key = f'storage:{declaration.name}'
+            index = len([k for k in self.functions
+                         if k.startswith('storage:')])
+            if key not in self.functions:
+                self._storages[declaration.name] = {
+                    'file': declaration.medium_path, 'medium': False}
+            return (key, {"name": f"mass_storage.usb{index}"},
+                    StorageHandle(self, declaration.name))
+        raise ValueError(f"unsupported USB function {declaration!r}")
 
-        with self.lock:
-            if what == 'console':
-                result = self._register_console(name or 'primary')
-            elif what == 'storage':
-                result = self._register_storage(name or 'primary', storage)
-            else:
-                result = self._register(what, storage)
-
-        self.debug(3, f"composite.register(): {result}")
-        return result
+    def handle(self, declaration):
+        """Handle of the function of a declaration given to the gadget."""
+        return self._handles[declaration]
 
     def install(self):
+        """Create the configfs tree of the functions and bind the gadget
+        to the UDC, returns True if it was installed (False if no UDC is
+        available). Also removed when the agent exits (atexit)."""
         self.debug(3, "composite.install()")
 
         with self.lock:
@@ -108,6 +276,8 @@ class CompositeGadget:
         return result
 
     def remove(self):
+        """Unbind the gadget from the UDC and remove its configfs tree
+        (tolerates a gadget that is not installed)."""
         self.debug(3, "composite.remove()")
 
         with self.lock:
@@ -134,26 +304,17 @@ class CompositeGadget:
                         self._remove_path(os.path.join(gadget_base, name))
         return True
 
-    def set_medium(self, inserted, name=None):
-        """Insert the name storage ("storage" if None) registered with
-        the gadget in its removable mass storage function or eject it, at
-        once if the gadget is installed (otherwise when it gets installed).
-        Returns False if the target prevents the removal of the medium (e.g.
-        while it has it mounted)."""
-        name = name or 'primary'
-        self.debug(3, f"composite.set_medium({inserted}, {name})")
+    def _set_medium(self, name, inserted):
+        """See StorageHandle.set_medium()."""
+        self.debug(3, f"composite.set_medium({name}, {inserted})")
 
         with self.lock:
-            storage = self._storages.get(name)
-            if storage is None:
-                self.debug(1, f"composite: storage {name} not registered")
-                result = False
-            else:
-                result = True
-                if self.installed is True:
-                    result = self._load_medium(name, inserted)
-                if result is True:
-                    storage['medium'] = inserted
+            storage = self._storages[name]
+            result = True
+            if self.installed is True:
+                result = self._load_medium(name, inserted)
+            if result is True:
+                storage['medium'] = inserted
 
         self.debug(3, f"composite.set_medium(): {result}")
         return result
@@ -210,73 +371,6 @@ class CompositeGadget:
                       f"{file if inserted else 'ejected'}")
         return True
 
-    def set_enabled(self, what, enabled, name=None):
-        """Include a registered function in the gadget or not (applied
-        when the gadget is installed). Consoles and storages are selected
-        by name (the default one if None)."""
-        if what in ('console', 'storage'):
-            what = f'{what}:{name or "primary"}'
-        with self.lock:
-            function = self.functions.get(what)
-            if function is not None and function['configured'] is True:
-                function['enabled'] = enabled
-
-    def _register_console(self, name):
-        # the kernel numbers /dev/ttyGS<n> in the order the serial-type
-        # (acm/gser/obex) functions are created, not after their name:
-        # consoles are the only such functions of the gadget and are
-        # created in registration order, so <n> matches their index
-        key = f'console:{name}'
-        consoles = [k for k in self.functions if k.startswith('console:')]
-        if key in consoles:
-            index = consoles.index(key)
-        else:
-            index = len(consoles)
-            self.functions[key] = {
-                "name": f"acm.GS{index}",
-                "configured": False,
-                "enabled": False
-            }
-        self.functions[key]['configured'] = True
-        self.functions[key]['enabled'] = True
-        self.debug(2, f"composite.register(): console {name} configured & "
-                      f"enabled as {self.functions[key]['name']}")
-        return index
-
-    def _register_storage(self, name, file):
-        # the function of the first storage keeps the name it had when a
-        # single storage was supported (mass_storage.usb0)
-        key = f'storage:{name}'
-        if key not in self.functions:
-            index = len([k for k in self.functions
-                         if k.startswith('storage:')])
-            self.functions[key] = {
-                "name": f"mass_storage.usb{index}",
-                "configured": False,
-                "enabled": False
-            }
-            self._storages[name] = {'medium': False}
-        self._storages[name]['file'] = file
-        self.functions[key]['configured'] = True
-        self.functions[key]['enabled'] = True
-        self.debug(2, f"composite.register(): storage {name} configured & "
-                      f"enabled as {self.functions[key]['name']}")
-        return True
-
-    def _register(self, what, storage):
-        result = True
-        if what in self.functions:
-            self.functions[what]['configured'] = True
-            self.functions[what]['enabled'] = True
-            self.debug(2, "composite."
-                          f"register(): {what} configured & enabled")
-        else:
-            self.debug(1, "composite.register(): "
-                          "not supported")
-            result = False
-
-        return result
-
     def _enable(self):
         self.debug(3, "composite._enable()")
 
@@ -321,18 +415,11 @@ class CompositeGadget:
             return True
 
         self._remove()
-        self.attached = {}
+        self._attached = {}
 
-        enabled = False
-        for function in self.functions.values():
-            if function['enabled'] is True:
-                enabled = True
-                break
-
-        if enabled is False:
+        if not self.functions:
             # Nothing to install
-            self.debug(2, "composite.install(): "
-                          "no functions were enabled")
+            self.debug(2, "composite.install(): no functions")
             return True
 
         if self._atexit is False:
@@ -358,8 +445,6 @@ class CompositeGadget:
         self._create_functions()
 
         for name, storage in self._storages.items():
-            if self.functions[f'storage:{name}']['enabled'] is not True:
-                continue
             # removable (like a card reader): the medium may be inserted and
             # ejected while the gadget is installed
             lun = self._lun(name)
@@ -368,15 +453,14 @@ class CompositeGadget:
             write(lun + "ro", "0")
             write(lun + "nofua", "0")
             if storage['medium'] is True:
-                self.attached[name] = self._load_medium(name, True)
+                self._attached[name] = self._load_medium(name, True)
 
-        if self.functions['keyboard']['enabled'] is True:
-            dev = path + "/functions/hid.usb0/dev"
-            self._create_node(dev, CONSTS.USB.HID_KEYBOARD)
-
-        if self.functions['mouse']['enabled'] is True:
-            dev = path + "/functions/hid.usb1/dev"
-            self._create_node(dev, CONSTS.USB.HID_MOUSE)
+        for key, node in (('keyboard', CONSTS.USB.HID_KEYBOARD),
+                          ('mouse', CONSTS.USB.HID_MOUSE)):
+            function = self.functions.get(key)
+            if function is not None:
+                dev = f"{path}/functions/{function['name']}/dev"
+                self._create_node(dev, node)
 
         self.installed = self._enable()
         return self.installed
@@ -491,12 +575,7 @@ class CompositeGadget:
     def _create_functions(self):
         for function in self.functions.values():
             name = function['name']
-            if function['configured'] is False:
-                continue
-            if function['enabled'] is False:
-                continue
-            self.debug(2, "composite."
-                          f"_create_functions: registering {name}")
+            self.debug(2, f"composite._create_functions: creating {name}")
             path = self.path + "/functions/" + name
             if not os.path.exists(path):
                 os.makedirs(path)
@@ -521,21 +600,17 @@ def write(filename, content, mode="w"):
             return fp.write(bytearray(content))
 
 
-# Functions the gadget may provide (each gadget works on a copy)
+# Templates of the fixed functions (each gadget works on a copy)
 
 # NCM rather than ECM: since Linux 6.4, an ECM function suspended before
 # the host activated it is left marked as suspended when the host resets
 # the bus (e.g. firmware handing over to the OS) and never transmits.
 NCM_FUNCTION = {
     "name": "ncm.usb0",
-    "configured": False,
-    "enabled": False
 }
 
 KBD_FUNCTION = {
     "name": "hid.usb0",
-    "configured": False,
-    "enabled": False,
     "protocol": "1",
     "subclass": "1",
     "report_length": "8",
@@ -577,8 +652,6 @@ KBD_FUNCTION = {
 
 MOUSE_FUNCTION = {
     "name": "hid.usb1",
-    "configured": False,
-    "enabled": False,
     "protocol": "0",
     "subclass": "0",
     "report_length": "5",  # 1 byte buttons + 2x 16-bit absolute coords
@@ -610,12 +683,4 @@ MOUSE_FUNCTION = {
         0xc0,              # END_COLLECTION
         0xc0               # END_COLLECTION
     ]
-}
-
-# Consoles and storages are registered dynamically ("console:<name>" and
-# "storage:<name>", see CompositeGadget.register())
-FUNCTIONS = {
-    "network": NCM_FUNCTION,
-    "keyboard": KBD_FUNCTION,
-    "mouse": MOUSE_FUNCTION,
 }

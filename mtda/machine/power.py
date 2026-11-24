@@ -48,12 +48,21 @@ class TargetHooks:
     in the order of the listeners, the same order for starting and
     stopping:
 
-    - starting: before_target_start(), the backend of virtual machines is
-      switched on, on_target_start(), the target is recorded on,
-      after_target_start(), then the power-on script;
+    - starting: before_target_start(), the USB composite gadget of the
+      machine is installed (if any, then gadget_installed() of its
+      function drivers), the backend of virtual machines is switched on,
+      on_target_start(), the target is recorded on, after_target_start(),
+      then the power-on script;
     - stopping: the power-off script, before_target_stop(),
       on_target_stop(), the backend of virtual machines is switched off,
-      then after_target_stop() if the target was switched off.
+      then, if the target was switched off, after_target_stop() and the
+      USB composite gadget is removed (gadget_removed() of its function
+      drivers first).
+
+    The gadget is not a listener: hooks run before it is installed may
+    prepare what it provides (e.g. the media of the storages) and hooks
+    run after it is removed may not rely on its functions (e.g. the serial
+    ports of the consoles are closed in before_target_stop()).
 
     Hooks signal failures by raising (preferably PowerError with a
     message for the user, reported by the machine), their return value is
@@ -110,6 +119,10 @@ class MachinePower:
     The listeners are set by the server (set_listeners()): the services
     in the order of Server.services followed by the assistant driver if
     configured. register() adds a single listener (used by tests).
+
+    The USB composite gadget of the machine (Machine.usb_gadget) is
+    installed while starting (a failure is a start failure: PowerError)
+    and removed while stopping, see TargetHooks for the sequence.
 
     The backend of virtual machines (qemu, docker) switches the target.
     The listeners may power it as well (e.g. the power outlets of physical
@@ -412,6 +425,12 @@ class MachinePower:
         first failure ends them)."""
         if not self._run_phase('before_target_start', stop_on_failure=True):
             return False
+        try:
+            self._install_gadget()
+        except Exception as e:
+            self.debug(1, f"power: USB gadget: {_reason(e)}")
+            self.server.error(_reason(e))
+            return False
         if self.virtual and not self._backend_switch(CONSTS.POWER.ON):
             return False
         if not self._run_phase('on_target_start', stop_on_failure=True):
@@ -426,6 +445,53 @@ class MachinePower:
             self.server.error(f'power on script failed: {_reason(e)}')
             return False
         return True
+
+    def _install_gadget(self):
+        """Install the USB composite gadget of the machine (if any and not
+        installed yet) once what it provides was set up (e.g. the media of
+        the storages, see the before_target_start() hooks), then tell its
+        function drivers. Raises PowerError if it could not be installed,
+        and what gadget_installed() of a function driver raises."""
+        gadget = self.machine.usb_gadget
+        if gadget is None or gadget.installed:
+            return
+        try:
+            result = gadget.install()
+            reason = 'no USB device controller' if result is not True \
+                else None
+        except Exception as e:
+            self.debug(1, f"power: USB gadget install failed: {_reason(e)}")
+            result, reason = False, _reason(e)
+        if result is not True:
+            raise PowerError('cannot power on: the USB gadget could not be '
+                             f'installed ({reason})')
+        for driver in self.machine.usb_functions:
+            driver.gadget_installed()
+
+    def _remove_gadget(self):
+        """Remove the USB composite gadget of the machine (if any) once
+        the target was stopped (after the after_target_stop() hooks: the
+        services released its functions, e.g. closed the serial ports of
+        the consoles), its function drivers are told first (also if it
+        was not installed). Failures are reported, returns whether there
+        was none."""
+        gadget = self.machine.usb_gadget
+        if gadget is None:
+            return True
+        result = True
+        for driver in self.machine.usb_functions:
+            try:
+                driver.gadget_removed()
+            except Exception as e:
+                self.debug(1, f"power: {type(driver).__name__}."
+                              f"gadget_removed() failed: {_reason(e)}")
+        try:
+            gadget.remove()
+        except Exception as e:
+            self.server.error('the USB gadget could not be removed: '
+                              f'{_reason(e)}')
+            result = False
+        return result
 
     def start_target(self):
         """Start the target (with the power reserved): a failure stops it
@@ -461,6 +527,8 @@ class MachinePower:
         if switched and status == CONSTS.POWER.OFF:
             if not self._run_phase('after_target_stop',
                                    stop_on_failure=False):
+                result = False
+            if not self._remove_gadget():
                 result = False
         else:
             # the target may still be on: what it uses is left as is

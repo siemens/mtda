@@ -74,6 +74,13 @@ class StorageController(Subsystem, kind='storage'):
         on unless configured otherwise (requires supports_hotplug())"""
         return False
 
+    def medium_attached(self):
+        """ Whether the medium of the shared storage device could be
+        attached to the target when it was last started (e.g. inserted in
+        the USB gadget when it was installed), None if it was not to be
+        attached or the driver cannot tell"""
+        return None
+
     @abc.abstractmethod
     def to_host(self):
         """ Attach the shared storage device to the host"""

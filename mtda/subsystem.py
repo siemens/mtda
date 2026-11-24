@@ -24,28 +24,19 @@ from mtda.utils import wait_for_paths
 
 class DriverContext:
     """What the agent gives its drivers (and the backends of the machine
-    and the USB composite gadget): logging and the USB composite gadget,
-    nothing else. Drivers keep it as self.ctx.
+    and the USB composite gadget): logging, nothing else. Drivers keep it
+    as self.ctx.
 
-    - debug(level, msg) and error(msg) log a message,
-    - usb_gadget is the USB composite gadget of the agent, created when
-      first used (see mtda.support.usb.UsbFunction).
+    - debug(level, msg) and error(msg) log a message.
 
     Everything else a driver reports (e.g. the progress of storage
-    writes) goes to the service owning it, see mtda.services."""
+    writes) goes to the service owning it, see mtda.services; drivers
+    implemented as USB functions get the handle of their function from the
+    machine (see mtda.support.usb.UsbFunction)."""
 
-    def __init__(self, debug, error, usb_gadget=None):
+    def __init__(self, debug, error):
         self.debug = debug
         self.error = error
-        # callable returning the gadget, so that it is only created when
-        # used
-        self._usb_gadget = usb_gadget
-
-    @property
-    def usb_gadget(self):
-        if self._usb_gadget is None:
-            raise RuntimeError('no USB composite gadget')
-        return self._usb_gadget()
 
 
 class Subsystem(TargetHooks, abc.ABC):
@@ -75,8 +66,8 @@ class Subsystem(TargetHooks, abc.ABC):
     service owning the driver is the only caller of its runtime API and
     of its TargetHooks (forwarded after the logic of the service: drivers
     are never listeners of the power of the machine, but the assistant).
-    Drivers get nothing but self.ctx from the agent (debug, error,
-    usb_gadget, see DriverContext; the assistant gets the agent itself,
+    Drivers get nothing but self.ctx from the agent (debug and error, see
+    DriverContext; the assistant gets the agent itself,
     the documented exception); what they report at runtime goes to the
     upcalls set by their service (e.g. StorageController.on_write).
 

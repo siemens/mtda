@@ -16,8 +16,7 @@ import time
 
 # Local imports
 from mtda.keyboard.controller import KeyboardController
-from mtda.support.usb import UsbFunction
-import mtda.constants as CONSTS
+from mtda.support.usb import KeyboardFunction, UsbFunction
 
 
 class HidKeyboardController(UsbFunction, KeyboardController,
@@ -39,16 +38,23 @@ class HidKeyboardController(UsbFunction, KeyboardController,
     def configure(self, conf):
         self.ctx.debug(3, "keyboard.hid.configure()")
 
-        result = self.gadget.register('keyboard')
+        result = True
         if 'device' in conf:
             self.dev = conf['device']
-        else:
-            self.dev = CONSTS.USB.HID_KEYBOARD
-        self.ctx.debug(4, "keyboard.hid."
-                          f"configure(): will use {self.dev}")
+            self.ctx.debug(4, "keyboard.hid."
+                              f"configure(): will use {self.dev}")
 
         self.ctx.debug(3, f"keyboard.hid.configure(): {result}")
         return result
+
+    def usb_function(self):
+        return KeyboardFunction()
+
+    def bind_usb(self, handle):
+        super().bind_usb(handle)
+        # the node of the HID function, unless configured
+        if self.dev is None:
+            self.dev = handle.device
 
     def probe(self):
         self.ctx.debug(3, "keyboard.hid.probe()")

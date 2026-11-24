@@ -14,8 +14,9 @@ import threading
 
 import pytest
 from conftest import (FakeBackend, FakeContext, Function, _fake_gadget,
-                      attach_console, attach_network, fake_backend, lease,
-                      make_storage_server, run_with_timeout)
+                      attach_console, attach_gadget, attach_network,
+                      fake_backend, lease, make_storage_server,
+                      run_with_timeout)
 
 import mtda.constants as CONSTS
 from mtda.session_id import Session
@@ -239,7 +240,7 @@ def test_storage_attached_before_gadget_install(storage_server):
     s = storage_server
     log = s.storage_service.driver.calls
     attach_network(s, Function(s.driver_ctx, log))
-    _fake_gadget(s.usb_gadget, log)
+    _fake_gadget(attach_gadget(s), log)
     assert s.target_on() is True
     assert log == ['to_target', 'install', 'installed']
 
@@ -393,7 +394,7 @@ def test_storage_services_follow_consoles(two_storages):
     assert consoles == sorted(consoles)
     assert storages == sorted(storages)
     assert consoles[-1] < storages[0]
-    assert storages[-1] < listeners.index(s.composite_service)
+    assert storages[-1] < listeners.index(s.input_service)
 
 
 def test_writer_events_name_their_storage(two_storages):

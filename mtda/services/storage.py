@@ -287,6 +287,30 @@ class StorageService(InstanceService):
             raise PowerError(f'cannot power on: shared {self.what()} could '
                              'not be attached to the target')
 
+    def on_target_start(self):
+        self._check_medium()
+        super().on_target_start()
+
+    def _check_medium(self):
+        """Record where the storage is once what attaches it to the target
+        was set up (e.g. the USB gadget installed, see
+        StorageController.medium_attached()): not attached to the target
+        if its medium could not be (the target is started without it),
+        attached again once it could be."""
+        attached = self.driver.medium_attached() \
+            if self.driver is not None else None
+        state = self._state()
+        if attached is None or state is None:
+            return
+        if attached is not True and \
+                state.location == CONSTS.STORAGE.ON_TARGET:
+            self.server.state.set_storage(self.name,
+                                          location=CONSTS.STORAGE.UNKNOWN)
+        elif attached is True and \
+                state.location == CONSTS.STORAGE.UNKNOWN:
+            self.server.state.set_storage(self.name,
+                                          location=CONSTS.STORAGE.ON_TARGET)
+
     def _attach_to(self, location):
         """Attach the storage to location (ON_HOST or ON_TARGET) with its
         driver, the storage being reserved by the calling thread, and

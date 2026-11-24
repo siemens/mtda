@@ -65,6 +65,56 @@ The container should be running. Hit return to get a shell prompt and run any
 shell commands available in the container selected in your ``MTDA_CONFIG``
 file.
 
+Writing a USB function driver
+-----------------------------
+
+Drivers implemented as a function of the USB composite gadget of the agent
+(``console``, ``storage`` and ``network`` ``usbf``, ``keyboard`` and ``mouse``
+``hid``) derive from the ``UsbFunction`` mixin (``mtda/support/usb.py``) in
+addition to the base class of their subsystem. The gadget is part of the
+machine (``mtda/machine``), not of a service: drivers never access it
+directly.
+
+* **Declare** the function in ``usb_function()``: return a declaration
+  (``ConsoleFunction(name)``, ``StorageFunction(name, medium_path)``,
+  ``NetworkFunction()``, ``KeyboardFunction()`` or ``MouseFunction()``).
+  It is plain data that only depends on the configuration of the driver;
+  ``configure()`` has no side effect on the gadget.
+* **Use the handle** given to ``bind_usb(handle)`` (kept as ``self.usb``).
+  Once all drivers are configured, ``Machine.load()`` builds the gadget from
+  the declarations (conflicting declarations, e.g. two keyboards, fail the
+  load) and binds each driver to the handle of its function: the serial port
+  of a console (``tty``), ``set_medium()`` / ``attached`` for a storage, the
+  configfs directory of the network function (``path``) or the node of a HID
+  function (``device``). Override ``bind_usb()`` (calling ``super()``) to
+  derive defaults from the handle.
+* **React** to the gadget in ``gadget_installed()`` and ``gadget_removed()``.
+  The power of the machine installs the gadget after the
+  ``before_target_start()`` hooks and before the target is powered on, then
+  calls ``gadget_installed()`` (a failure fails the power on). Once the target
+  is powered off (or the power on failed), after the ``after_target_stop()``
+  hooks, it calls ``gadget_removed()`` then removes the gadget:
+  ``gadget_removed()`` may be called without ``gadget_installed()`` and must
+  tolerate partial setups. Whatever keeps a function busy (e.g. open file
+  descriptors of a serial port) must be released before the gadget is
+  removed.
+
+For instance, a HID keyboard::
+
+    class HidKeyboardController(UsbFunction, KeyboardController,
+                                driver='hid'):
+
+        def usb_function(self):
+            return KeyboardFunction()
+
+        def bind_usb(self, handle):
+            super().bind_usb(handle)
+            if self.dev is None:
+                self.dev = handle.device
+
+        def gadget_removed(self):
+            self.idle()
+
 Release Process
 ---------------
 

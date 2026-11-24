@@ -485,11 +485,9 @@ def test_services_own_their_drivers(make_server):
     psu = s.power_services['psu']
     assert psu.drivers == (psu.driver,)
     assert s.input_service.drivers == ()
-    assert s.composite_service.drivers == ()
     assert s.network_service.drivers == ()
-    assert s.machine.power.listeners == (psu, s.composite_service,
-                                         s.input_service, s.video_service,
-                                         s.network_service)
+    assert s.machine.power.listeners == (psu, s.input_service,
+                                         s.video_service, s.network_service)
 
 
 # -- forwarding of the hooks to the drivers -----------------------------------

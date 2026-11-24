@@ -21,7 +21,6 @@ from mtda.config import default_config_files, load_config_files, print_debug
 from mtda.exceptions import PowerError
 from mtda.grpc.gate import CallRegistry
 from mtda.machine import Machine
-from mtda.services.composite import CompositeService
 from mtda.services.console import ConsoleService
 from mtda.services.input import InputService, InputSink
 from mtda.services.network import NetworkService
@@ -32,7 +31,6 @@ from mtda.session import SessionManager
 from mtda.state import AgentState
 from mtda.subsystem import (SUBSYSTEMS, DriverContext, default_instance,
                             is_subsystem_section)
-from mtda.support.usb import UsbFunction
 
 SECTIONS = (
     'main', 'environment', 'remote', 'security', 'timeouts', 'scripts',
@@ -60,8 +58,8 @@ class Server:
     operations from sessions locked out are refused), console logging,
     storage sharing, power outlets... Each face of a driver has a single
     caller: the machine for its device lifecycle, the owning service for
-    its runtime API and TargetHooks (CompositeService also calls the
-    gadget_installed() / gadget_removed() methods of the UsbFunction
+    its runtime API and TargetHooks (the power of the machine also calls
+    the gadget_installed() / gadget_removed() methods of the UsbFunction
     drivers). The power of the machine (mtda.machine.power) runs the
     lifecycle and power scripts of the target and lets the services
     (and the assistant driver, the documented exception) take part in it
@@ -80,9 +78,11 @@ class Server:
     The drivers created by the machine are returned once by
     Machine.load() and handed to the services owning them (see
     _build_services()), the server does not keep them (but the assistant
-    driver). Drivers, the backend of the machine and the USB gadget get a
-    DriverContext (mtda.subsystem: debug, error, usb_gadget), not the
-    server; what a driver reports at runtime goes to its service (storage
+    driver). Drivers and the backend of the machine get a DriverContext
+    (mtda.subsystem: debug, error, nothing else), not the server; the USB
+    composite gadget is part of the machine (Machine.usb_gadget), the
+    drivers implemented as USB functions only get the handle of their
+    function (see mtda.support.usb.UsbFunction); what a driver reports at runtime goes to its service (storage
     write progress through StorageController.on_write, VNC input through
     the input sink given to VideoController.connect()). The assistant
     driver (homekit) is out of scope: it gets the server and uses its
@@ -113,12 +113,10 @@ class Server:
         self.sessions = SessionManager(
             CONSTS.DEFAULTS.SESSION_TIMEOUT * 60, debug=self.debug)
 
-        # what the drivers, the backend of the machine and the USB gadget
-        # get from the agent (see mtda.subsystem.DriverContext)
-        self.driver_ctx = DriverContext(self.debug, self.error,
-                                        lambda: self.usb_gadget)
+        # what the drivers and the backend of the machine get from the
+        # agent: logging only (see mtda.subsystem.DriverContext)
+        self.driver_ctx = DriverContext(self.debug, self.error)
         self.machine = Machine(self, self.driver_ctx)
-        self._usb_gadget = None
         # the services, without drivers until the configuration is loaded
         # (see _build_services())
         self._build_services()
@@ -150,16 +148,15 @@ class Server:
     def services(self):
         """Services in the order they are started (stopped in reverse
         order) and their TargetHooks are run: consoles, storages, power
-        outlets, composite, input, video and network. The console services come
-        before the composite one so the USB serial consoles are closed
-        before the gadget is removed; the storage services so storages
-        attached to the target on power on are included in the USB gadget
-        installed before the target is powered on."""
+        outlets, input, video and network. The USB composite gadget is not
+        a service: the power of the machine installs it after the
+        before_target_start() hooks and removes it after the
+        after_target_stop() hooks (see mtda.machine.power)."""
         return (tuple(self.console_services.values()) +
                 tuple(self.storage_services.values()) +
                 tuple(self.power_services.values()) +
-                (self.composite_service, self.input_service,
-                 self.video_service, self.network_service))
+                (self.input_service, self.video_service,
+                 self.network_service))
 
     @property
     def storage_service(self):
@@ -187,7 +184,6 @@ class Server:
         self.power_services = {
             name: PowerService(self, name, driver)
             for name, driver in instances('power').items()}
-        self.composite_service = CompositeService(self, self._usb_functions)
         self.input_service = InputService(self, get('keyboard'),
                                           get('mouse'))
         # input of the video tunnels: through the target lock policy
@@ -201,23 +197,6 @@ class Server:
         # drivers), and the assistant driver: the documented exception
         assistant = () if self._assistant is None else (self._assistant,)
         self.machine.power.set_listeners((*self.services, *assistant))
-
-    def _usb_functions(self):
-        """UsbFunction drivers owned by the services (see
-        CompositeService)."""
-        return [driver for service in self.services
-                for driver in service.drivers
-                if isinstance(driver, UsbFunction)]
-
-    @property
-    def usb_gadget(self):
-        """USB composite gadget providing the functions of the UsbFunction
-        drivers to the target, created when first used by a driver (see
-        mtda.services.composite for when it is installed)."""
-        if self._usb_gadget is None:
-            from mtda.support.usb import CompositeGadget
-            self._usb_gadget = CompositeGadget(self.driver_ctx)
-        return self._usb_gadget
 
     # -- agent ---------------------------------------------------------------
 

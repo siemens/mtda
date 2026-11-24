@@ -35,6 +35,15 @@ class Machine:
     created and is activated before the drivers (deactivated after
     them).
 
+    The machine owns the USB composite gadget (usb_gadget, None if no
+    driver is a USB function): load() builds it from the functions
+    declared by the UsbFunction drivers once they are configured and gives
+    each of them the handle of its function (see mtda.support.usb),
+    activate() resets stale state of a previous run before the drivers are
+    activated, deactivate() removes it once they are deactivated. Its
+    power installs it before the target is powered on and removes it once
+    the target is powered off (see MachinePower).
+
     The backend and the drivers get the driver context (ctx, see
     mtda.subsystem.DriverContext), not the agent: the machine keeps the
     agent (mtda) for its power and the device wait timeout only (and
@@ -49,6 +58,10 @@ class Machine:
         self.type = 'physical'
         self.backend = lookup_backend(self.type)(ctx)
         self.power = MachinePower(mtda, self)
+        # USB composite gadget and the drivers providing its functions (see
+        # build_usb_gadget())
+        self.usb_gadget = None
+        self.usb_functions = []
         self.subsystems = SubsystemManager(ctx, resolve=self._resolve,
                                            agent=mtda)
 
@@ -73,7 +86,20 @@ class Machine:
         self.backend = backend
         self.backend.configure(parser)
         self.subsystems.load(parser, resolve=self._resolve)
-        return self.subsystems.drivers()
+        drivers = self.subsystems.drivers()
+        self.build_usb_gadget(drivers)
+        return drivers
+
+    def build_usb_gadget(self, drivers):
+        """Build the USB composite gadget from the functions declared by
+        the UsbFunction drivers among drivers (in their order) and bind
+        each of them to the handle of its function; no gadget if there is
+        none. Raises ValueError if their functions conflict."""
+        from mtda.support.usb import UsbFunction, build_gadget
+        drivers = [d for d in drivers if isinstance(d, UsbFunction)]
+        self.usb_gadget = build_gadget(self.ctx, drivers)
+        self.usb_functions = drivers
+        return self.usb_gadget
 
     def _resolve(self, kind, name, driver_cls, conf):
         return self.backend.resolve(kind, name, driver_cls, conf)
@@ -93,8 +119,16 @@ class Machine:
         return self.subsystems.probe()
 
     def activate(self):
-        """Start the backend then the drivers, returns False if the backend
-        or a driver could not be started."""
+        """Reset the USB composite gadget (stale state of a previous run),
+        start the backend then the drivers, returns False if the gadget
+        could not be reset or the backend or a driver could not be
+        started."""
+        if self.usb_gadget is not None:
+            try:
+                self.usb_gadget.reset()
+            except OSError as e:
+                self.ctx.error(f"the USB gadget could not be reset: {e}")
+                return False
         try:
             started = self.backend.activate()
         except (OSError, RuntimeError, ValueError,
@@ -114,7 +148,15 @@ class Machine:
         return True
 
     def deactivate(self):
+        """Stop the drivers, remove the USB composite gadget if still
+        installed (once the drivers released its functions, e.g. the
+        serial ports of the consoles) and stop the backend."""
         self.subsystems.deactivate()
+        if self.usb_gadget is not None:
+            try:
+                self.usb_gadget.remove()
+            except OSError as e:
+                self.ctx.error(f"the USB gadget could not be removed: {e}")
         self.backend.deactivate()
 
     def start(self):
