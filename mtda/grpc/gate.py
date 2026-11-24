@@ -103,7 +103,7 @@ class GateInterceptor(grpc.ServerInterceptor):
     """Server interceptor authenticating the calls and enforcing the target
     lock gate. The session of a call is resolved from its "mtda-session"
     metadata (<name>#<key>) by the SessionManager of the agent, which
-    hashes its key (see SessionManager.resolve()): the servicer and the
+    hashes its key (see SessionManager.get_session()): the servicer and the
     agent only see the resolved Session, as the mtda_session attribute of
     the context.
 
@@ -126,7 +126,7 @@ class GateInterceptor(grpc.ServerInterceptor):
             or CONSTS.SECURITY.IDENTITY_HEADER).lower()
         self._identity_warned = False
 
-    def _resolve(self, context, raw):
+    def _get_session(self, context, raw):
         """Session of a caller sending raw ("<name>#<key>"). With
         trust_proxy_identity, it is named after the verified identity
         forwarded by the reverse proxy. When the proxy did not forward one,
@@ -137,9 +137,9 @@ class GateInterceptor(grpc.ServerInterceptor):
         directly)."""
         sessions = self.agent.sessions
         if not self.trust_proxy_identity:
-            return sessions.resolve(raw)
+            return sessions.get_session(raw)
         identity = _proxy_identity(context, self.identity_header)
-        session = sessions.resolve(raw, identity)
+        session = sessions.get_session(raw, identity)
         if identity is not None:
             return session
         unverified = f"{CONSTS.SECURITY.UNVERIFIED_PREFIX}{session.name}"
@@ -171,10 +171,10 @@ class GateInterceptor(grpc.ServerInterceptor):
             if raw is None:
                 context.abort(grpc.StatusCode.INVALID_ARGUMENT,
                               "missing session token")
-            if self.agent.sessions is None:
+            if not self.agent.sessions.running:
                 context.abort(grpc.StatusCode.UNAVAILABLE,
                               "agent not started")
-            return self._resolve(context, raw)
+            return self._get_session(context, raw)
 
         skip_registry = rpc_name in ('TargetLock', 'TargetUnlock',
                                      'TargetOwner')

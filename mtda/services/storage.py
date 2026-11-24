@@ -156,6 +156,8 @@ class StorageService(InstanceService, TargetHooks):
         # resources of the current lease, only changed while the storage
         # is reserved
         self._lease = None
+        # session and lock subscriptions, made by start()
+        self._subscriptions = []
         self._register()
 
     @property
@@ -203,11 +205,48 @@ class StorageService(InstanceService, TargetHooks):
                               CONSTS.STORAGE.ON_TARGET):
                 status = None
             self._register(status)
+            self._subscriptions = [
+                self.server.sessions.subscribe(
+                    on_inactive=self.session_inactive),
+                self.server.state.add_lock_listener(self._on_lock_change),
+            ]
 
     def stop(self):
+        subscriptions, self._subscriptions = self._subscriptions, []
+        for subscription in subscriptions:
+            subscription.cancel()
         if self.driver is not None:
-            self.shutdown('agent stopped')
             self._close(timeout=FOREVER)
+
+    def _on_lock_change(self, old_owner, new_owner):
+        """End the lease of another owner than the one that locked the
+        target (once their lock is taken), in a thread of its own: lock
+        listeners must not block."""
+        if new_owner is None or new_owner.same_owner(old_owner):
+            return
+        threading.Thread(
+            target=self.release_leases,
+            args=(lambda s: not new_owner.same_owner(s),
+                  f"target locked by {new_owner.name}"),
+            name=f'lock-release-{self.name}', daemon=True).start()
+
+    @classmethod
+    def cleanup_leftovers(cls, server):
+        """Release the NBD devices and exports left behind by an agent
+        that did not stop properly (they keep the media locked)."""
+        if os.geteuid() != 0:
+            return
+        from mtda.storage import nbd
+        for leftover in nbd.cleanup():
+            server.debug(1, f"server.start(): released {leftover} left "
+                            "behind by a previous agent")
+
+    def release_leases(self, predicate, reason=None):
+        """End the lease of the storage if predicate(session) holds for
+        the session holding it."""
+        lease = self._lease
+        if lease is not None and predicate(lease.session):
+            self.session_ended(lease.session, reason)
 
     def shutdown(self, reason):
         """Release the mounts, exports and copies of the storage (new

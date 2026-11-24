@@ -51,12 +51,23 @@ class LeaseInfo:
              LEASE.EXPORT: 'exported to',
              LEASE.MOUNT: 'mounted by',
              LEASE.COPY: 'copied by'}
+    # what is done to the storage, e.g. "storage sd written"
+    ACTIONS = {LEASE.WRITE: 'written',
+               LEASE.EXPORT: 'exported',
+               LEASE.MOUNT: 'mounted',
+               LEASE.COPY: 'copied'}
 
     kind: str
     session: Optional[Session] = None
 
     def describe(self):
         return f'{self.VERBS[self.kind]} {self.session}'
+
+    @property
+    def action(self):
+        """What is done to the storage under this lease ("written",
+        "exported"...; the kind if unknown)."""
+        return self.ACTIONS.get(self.kind, self.kind)
 
 
 @dataclass(frozen=True)
@@ -273,6 +284,25 @@ def storage_locked(state, name, session=None):
     """Why the name storage may not be swapped now (by session), None if it may."""
     return (deny_reason(state, Op.TO_HOST, session, name) or
             deny_reason(state, Op.TO_TARGET, session, name))
+
+
+def storage_status_text(state, name):
+    """Status of the name storage as reported by the agent status: its
+    location followed by its lease if any, STORAGE.UNKNOWN if there is no
+    such storage."""
+    storage = state.storages.get(name)
+    if storage is None:
+        return CONSTS.STORAGE.UNKNOWN
+    if storage.lease is not None:
+        return f'{storage.location} ({storage.lease.describe()})'
+    return storage.location
+
+
+def outlet_status(state, name):
+    """Recorded status of the name outlet, POWER.UNSURE if there is no such
+    outlet."""
+    outlet = state.outlets.get(name)
+    return CONSTS.POWER.UNSURE if outlet is None else outlet.status
 
 
 def board_statuses(state):
@@ -516,6 +546,20 @@ class Reservation:
             self.abort()
 
 
+class _LockListener:
+    """Handle of a lock listener (see AgentState.add_lock_listener())."""
+
+    def __init__(self, state, listener):
+        self._state = state
+        self._listener = listener
+
+    def cancel(self):
+        """Remove the listener (idempotent)."""
+        state, self._state = self._state, None
+        if state is not None:
+            state._remove_lock_listener(self._listener)
+
+
 class AgentState:
     """Current state of the agent (see State), shared by the power of the
     machine, the outlets, the storage services and the session manager.
@@ -561,13 +605,29 @@ class AgentState:
 
     def add_lock_listener(self, listener):
         """Register a callback listener(old_owner, new_owner) invoked on
-        lock changes (Session objects, None when unlocked)."""
+        lock changes (Session objects, None when unlocked). Listeners are
+        called by the thread changing the lock, they must not block.
+        Returns a handle whose cancel() removes the listener."""
         self._lock_listeners.append(listener)
+        return _LockListener(self, listener)
+
+    def _remove_lock_listener(self, listener):
+        try:
+            self._lock_listeners.remove(listener)
+        except ValueError:
+            pass
 
     def snapshot(self):
         """Current State (snapshots are never changed)."""
         with self._cond:
             return self._state
+
+    def lease_holders(self):
+        """(storage name, LeaseInfo) of the leased storages of the current
+        snapshot, in storage order."""
+        return [(name, storage.lease)
+                for name, storage in self.snapshot().storages.items()
+                if storage.lease is not None]
 
     def held(self):
         """Whether the calling thread holds the lock of the state."""

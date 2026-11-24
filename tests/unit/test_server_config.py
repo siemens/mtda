@@ -54,8 +54,8 @@ def test_defaults(make_server):
     s = make_server('')
     assert s.ctrlport == 5556
     assert s.security_bind == CONSTS.SECURITY.BIND
-    assert s._lock_timeout == CONSTS.DEFAULTS.LOCK_TIMEOUT * 60
-    assert s._session_timeout == CONSTS.DEFAULTS.SESSION_TIMEOUT * 60
+    assert s.state.lock_timeout == CONSTS.DEFAULTS.LOCK_TIMEOUT * 60
+    assert s.sessions.timeout == CONSTS.DEFAULTS.SESSION_TIMEOUT * 60
     assert s.machine.power.timeout == CONSTS.DEFAULTS.POWER_TIMEOUT * 60
     assert s._www_port is None
     assert s.power_services == {}
@@ -72,9 +72,9 @@ def test_server_settings(make_server):
     assert s.server_tls is True
     assert s.server_cert == '/tmp/cert.pem'
     assert s.server_key == '/tmp/key.pem'
-    assert s._lock_timeout == 120
+    assert s.state.lock_timeout == 120
     assert s.machine.power.timeout == 180
-    assert s._session_timeout == 240
+    assert s.sessions.timeout == 240
     assert s.env_get('foo') == 'bar'
     assert s._www_host == '0.0.0.0'
     assert s._www_port == 8080

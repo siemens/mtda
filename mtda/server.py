@@ -10,7 +10,6 @@
 # ---------------------------------------------------------------------------
 
 # System imports
-import os
 import socket
 import sys
 import threading
@@ -28,8 +27,8 @@ from mtda.services.input import InputService
 from mtda.services.power import PowerService
 from mtda.services.storage import StorageService
 from mtda.services.video import VideoService
-from mtda.session_id import Session
-from mtda.state import AgentState
+from mtda.session import SessionManager
+from mtda.state import AgentState, outlet_status, storage_status_text
 from mtda.subsystem import SUBSYSTEMS, is_subsystem_section
 
 SECTIONS = (
@@ -76,8 +75,13 @@ class Server:
     target and lets the services and drivers registered with it take part
     in it (e.g. the power outlets, see mtda.services.power, are switched
     with the target). The server loads the configuration,
-    tracks sessions, publishes events to subscribers and exposes the
-    operations of the services and of the machine as its API.
+    publishes events to subscribers and exposes the operations of the
+    services and of the machine as its API. The sessions of the clients
+    are tracked by its SessionManager (sessions, see mtda.session): the
+    power of the machine and the services subscribe to it (and to the
+    changes of the target lock) themselves when started, the server only
+    to publish the session events, expire the target lock and end the
+    calls of other owners when the target is locked.
     mtda-service exposes it over gRPC through
     mtda.grpc.servicer.MtdaServicer; clients use mtda.client.Client.
 
@@ -109,7 +113,11 @@ class Server:
         # mtda.state), shared by the machine and the services
         self.state = AgentState(self)
         self.call_registry = CallRegistry()
-        self.state.add_lock_listener(self._on_lock_change)
+
+        # sessions of the clients (see mtda.session): the machine and the
+        # services subscribe to them when started
+        self.sessions = SessionManager(
+            CONSTS.DEFAULTS.SESSION_TIMEOUT * 60, debug=self.debug)
 
         # drivers and the services built on top of them: services register
         # with the power of the machine when created, drivers when set.
@@ -129,12 +137,8 @@ class Server:
 
         self._usb_gadget = None
 
-        # sessions and subscribers
-        self._lock_timeout = CONSTS.DEFAULTS.LOCK_TIMEOUT * 60
-        self._session_timeout = CONSTS.DEFAULTS.SESSION_TIMEOUT * 60
-        self._session_manager = None
-        self._session_timer = None
-        self._status_timer = None
+        # subscribers and the subscriptions of the server (see start())
+        self._subscriptions = []
         self._subscribers = []
         self._subscriber_lock = threading.Lock()
 
@@ -196,6 +200,7 @@ class Server:
         without instances), driver and state (recorded power status, storage
         location...; None if not tracked)."""
         self.session_ping(session)
+        snapshot = self.state.snapshot()
         result = []
         for spec in SUBSYSTEMS:
             if spec.instances:
@@ -204,24 +209,16 @@ class Server:
                 driver = self.machine.get(spec.name)
                 drivers = [(None, driver)] if driver is not None else []
             for name, driver in drivers:
+                if spec.name == 'power':
+                    state = outlet_status(snapshot, name)
+                elif spec.name == 'storage':
+                    state = storage_status_text(snapshot, name)
+                else:
+                    state = None
                 result.append({
                     'kind': spec.name, 'name': name, 'driver': driver.driver,
-                    'state': self._component_state(spec.name, name)})
+                    'state': state})
         return result
-
-    def _component_state(self, kind, name):
-        """State of the name instance of kind reported by agent_status()."""
-        if kind == 'power':
-            outlet = self.state.snapshot().outlets.get(name)
-            return CONSTS.POWER.UNSURE if outlet is None else outlet.status
-        if kind == 'storage':
-            storage = self.state.snapshot().storages.get(name)
-            if storage is None:
-                return CONSTS.STORAGE.UNKNOWN
-            if storage.lease is not None:
-                return f'{storage.location} ({storage.lease.describe()})'
-            return storage.location
-        return None
 
     def config_get(self, session=None, **kwargs):
         """Configuration files of the agent and the merged configuration
@@ -241,13 +238,7 @@ class Server:
     def config_set_session_timeout(self, timeout, **kwargs):
         self.debug(3, "server.config_set_session_timeout()")
 
-        if timeout < CONSTS.SESSION.MIN_TIMEOUT:
-            timeout = CONSTS.SESSION.MIN_TIMEOUT
-
-        result = self._session_timeout
-        self._session_timeout = timeout
-        if self._session_manager is not None:
-            self._session_manager.set_timeout(timeout)
+        result = self.sessions.set_timeout(timeout)
 
         self.debug(3, f"server.config_set_session_timeout: {result}")
         return result
@@ -338,9 +329,6 @@ class Server:
         service = self.storage_services.get(name)
         if service is not None:
             service.notify_write(size=size, seek=seek, mapped=mapped)
-
-    def _storage_event(self, status, reason="", name=None):
-        self._storage_service(name).event(status, reason)
 
     # -- instances of subsystems (consoles, storages) ------------------------
 
@@ -619,16 +607,6 @@ class Server:
     def target_uptime(self, **kwargs):
         return self.machine.power.uptime()
 
-    def _lease_sessions(self):
-        """(session, storage name, lease kind) of the current storage
-        leases."""
-        result = []
-        for name, service in self.storage_services.items():
-            lease = service._lease
-            if lease is not None:
-                result.append((lease.session, name, lease.kind))
-        return result
-
     def _users(self, session):
         """(name, why) of the sessions of other owners than session using
         the target: active within the session timeout or holding a storage
@@ -638,20 +616,14 @@ class Server:
 
         users = []
         seen_active = set()
-        if self._session_manager is not None:
-            for s, idle in self._session_manager.active_sessions(
-                    exclude=session):
-                if s.name not in seen_active:
-                    seen_active.add(s.name)
-                    users.append((s.name, f"active {_idle_str(idle)} ago"))
-        verbs = {CONSTS.LEASE.WRITE: 'written',
-                 CONSTS.LEASE.EXPORT: 'exported',
-                 CONSTS.LEASE.MOUNT: 'mounted',
-                 CONSTS.LEASE.COPY: 'copied'}
-        for s, storage, kind in self._lease_sessions():
-            if not session.same_owner(s):
-                users.append((name_of(s),
-                              f"storage {storage} {verbs.get(kind, kind)}"))
+        for s, idle in self.sessions.active_sessions(exclude=session):
+            if s.name not in seen_active:
+                seen_active.add(s.name)
+                users.append((s.name, f"active {_idle_str(idle)} ago"))
+        for name, lease in self.state.lease_holders():
+            if not session.same_owner(lease.session):
+                users.append((name_of(lease.session),
+                              f"storage {name} {lease.action}"))
         # each (name, why) once, in order
         return list(dict.fromkeys(users))
 
@@ -730,25 +702,16 @@ class Server:
         return result
 
     def _on_lock_change(self, old_owner, new_owner):
-        """End the calls and leases of the other owners than the one
-        that locked the target (once their lock is taken)."""
+        """End the calls of the other owners than the one that locked the
+        target (once their lock is taken; the storage services end their
+        leases themselves)."""
         if new_owner is None or new_owner.same_owner(old_owner):
             return
 
         def worker():
             self.call_registry.cancel(lambda k: k != new_owner.key_id)
-            self.end_sessions(lambda s: not new_owner.same_owner(s),
-                              f"target locked by {new_owner.name}")
 
         threading.Thread(target=worker, daemon=True).start()
-
-    def end_sessions(self, predicate, reason=None):
-        """End the storage leases of the sessions satisfying
-        predicate(session)."""
-        for service in self.storage_services.values():
-            lease = service._lease
-            if lease is not None and predicate(lease.session):
-                service.session_ended(lease.session, reason)
 
     # -- video (VideoService) ------------------------------------------------
 
@@ -917,10 +880,10 @@ class Server:
         self.debug(3, "server.load_timeouts_config()")
 
         s = "timeouts"
-        self._lock_timeout = int(parser.get(
+        self.state.lock_timeout = int(parser.get(
             s, "lock", fallback=CONSTS.DEFAULTS.LOCK_TIMEOUT)) * 60
-        self._session_timeout = int(parser.get(
-            s, "session", fallback=CONSTS.DEFAULTS.SESSION_TIMEOUT)) * 60
+        self.sessions.set_timeout(int(parser.get(
+            s, "session", fallback=CONSTS.DEFAULTS.SESSION_TIMEOUT)) * 60)
 
     def load_www_config(self, parser):
         self.debug(3, "server.load_www_config()")
@@ -938,18 +901,17 @@ class Server:
     def start(self):
         self.debug(3, "server.start()")
 
-        # Create session manager to support multiple users
-        from mtda.session import SessionManager
-        self.state.lock_timeout = self._lock_timeout
-        self._session_manager = SessionManager(self, self._session_timeout)
-
         if self.machine.probe() is False:
             return False
-        self._release_leftovers()
+        if self.storage_services:
+            StorageService.cleanup_leftovers(self)
         if self.machine.activate() is False:
             return False
         for service in self.services:
             service.start()
+        # subscribed after the services: they handle session events (e.g.
+        # release the leases of inactive sessions) before they are published
+        self._subscribe()
         # services are ready for the initial power state of the target
         try:
             self.machine.start()
@@ -958,25 +920,32 @@ class Server:
             self.stop()
             return False
 
-        from mtda.utils import RepeatTimer
-        self._session_timer = RepeatTimer(5, self._timer)
-        self._session_timer.start()
-        # detection of power changes made outside of the agent
-        self._status_timer = RepeatTimer(CONSTS.DEFAULTS.STATUS_INTERVAL,
-                                         self._status_check)
-        self._status_timer.daemon = True
-        self._status_timer.start()
+        self.sessions.start()
         return True
 
-    def _release_leftovers(self):
-        """Release the NBD devices and exports left behind by an agent
-        that did not stop properly (they keep the media locked)."""
-        if not self.storage_services or os.geteuid() != 0:
-            return
-        from mtda.storage import nbd
-        for leftover in nbd.cleanup():
-            self.debug(1, f"server.start(): released {leftover} left behind "
-                          "by a previous agent")
+    def _subscribe(self):
+        """Publish the session events, expire the target lock and monitor
+        the system on each check of the sessions; end the calls of other
+        owners when the target is locked."""
+        def publish(info):
+            self.notify(CONSTS.EVENTS.SESSION, info)
+
+        self._subscriptions = [
+            self.sessions.subscribe(
+                on_active=lambda s: publish(f"{CONSTS.SESSION.ACTIVE} {s}"),
+                on_inactive=lambda s: publish(
+                    f"{CONSTS.SESSION.INACTIVE} {s}"),
+                on_none=lambda: publish(CONSTS.SESSION.NONE),
+                on_running=lambda: publish(CONSTS.SESSION.RUNNING),
+                on_tick=self.state.expire_owner),
+            self.sessions.subscribe(on_tick=self._system_monitor),
+            self.state.add_lock_listener(self._on_lock_change),
+        ]
+
+    def _unsubscribe(self):
+        subscriptions, self._subscriptions = self._subscriptions, []
+        for subscription in subscriptions:
+            subscription.cancel()
 
     def release_storage(self, reason='agent stopped'):
         """Release the mounts, exports and copies of the storages and
@@ -994,17 +963,12 @@ class Server:
     def stop(self):
         self.debug(3, "server.stop()")
 
-        # stop the session and status timers
-        if self._session_timer:
-            self._session_timer.cancel()
-        if self._status_timer:
-            self._status_timer.cancel()
-            self._status_timer = None
-
+        self.sessions.stop()
         self.release_storage()
         self.machine.stop()
         for service in reversed(self.services):
             service.stop()
+        self._unsubscribe()
         self.machine.deactivate()
 
         # Unblock any active Subscribe streams
@@ -1015,40 +979,14 @@ class Server:
 
     # -- sessions ------------------------------------------------------------
 
-    @property
-    def sessions(self):
-        """SessionManager of the agent (None until started)."""
-        return self._session_manager
-
-    def session_check(self):
-        self.debug(4, "server.session_check()")
-
-        self._session_manager.check()
-        self.machine.power.check_idle()
-
-        self.debug(4, "server.session_check: exit")
-
-    def session_event(self, info):
-        self.debug(4, f"server.session_event({info})")
-
-        info = info.split()
-        event = info[0]
-        if event in (CONSTS.SESSION.NONE, CONSTS.SESSION.RUNNING):
-            self.machine.power.sessions_changed(event)
-        elif event == CONSTS.SESSION.INACTIVE:
-            # only reported by the periodic timer (see SessionManager), which
-            # holds no reservation of the agent state
-            session = Session.parse(info[1])
-            for service in self.storage_services.values():
-                service.session_inactive(session)
-
     def session_ping(self, session=None):
+        """Record the activity of session and expire the target lock of an
+        inactive owner, returns whether the agent is started."""
         self.debug(4, f"server.session_ping({session})")
 
-        result = False
-        if self._session_manager is not None:
-            self._session_manager.ping(session)
-            result = True
+        self.sessions.ping(session)
+        self.state.expire_owner()
+        result = self.sessions.running
 
         self.debug(4, f"server.session_ping: {result}")
         return result
@@ -1059,19 +997,3 @@ class Server:
             stats = f.readline().split()
             loadavg = stats[0]
         self.notify(CONSTS.EVENTS.SYSTEM, f'{loadavg}')
-
-    def _status_check(self):
-        """Record the power changes made outside of the agent (see
-        MachinePower.refresh())."""
-        try:
-            self.machine.power.refresh()
-        except Exception as e:
-            self.debug(1, f"server._status_check(): "
-                          f"{str(e) or type(e).__name__}")
-
-    def _timer(self):
-        # Check for inative sessions
-        self.session_check()
-
-        # System health checks
-        self._system_monitor()

@@ -12,7 +12,7 @@
 import time
 
 import pytest
-from conftest import FakeStorage, attach_storage
+from conftest import FakeStorage, attach_storage, fake_backend
 
 import mtda.constants as CONSTS
 from mtda.access import KeyRequired, TargetInUse
@@ -55,10 +55,10 @@ def test_lock_and_unlock_delegate_to_state_and_publish(running_server):
     assert ('EVT', b'SESSION UNLOCKED alice') in events
 
 
-def test_session_check_after_lock(running_server):
+def test_sessions_check_after_lock(running_server):
     s = running_server
     s.target_lock(session=OWNER)
-    s.session_check()
+    s.sessions.check()
     assert s.target_locked(session=OTHER) is True
 
 
@@ -139,13 +139,15 @@ def test_operations_do_not_check_sessions(running_server, monkeypatch):
     sessions are reported by the timer of the agent."""
     s = running_server
     events = []
-    monkeypatch.setattr(s, 'session_event', events.append)
+    s.sessions.subscribe(
+        on_active=lambda session: events.append(
+            f'{CONSTS.SESSION.ACTIVE} {session}'))
     s.target_lock(session=OWNER)
     s.console_send('x', session=OWNER)
     s.target_unlock(session=OWNER)
     s.target_locked(session=OTHER)
     assert events == []
-    s.session_check()
+    s.sessions.check()
     assert f'{CONSTS.SESSION.ACTIVE} {OWNER}' in events
 
 
@@ -221,7 +223,7 @@ def _write_lease(s, session):
 def _idle(s, monkeypatch):
     """Let the session timeout elapse for the sessions seen so far."""
     import mtda.session
-    later = time.monotonic() + s._session_timeout + 1
+    later = time.monotonic() + s.sessions.timeout + 1
     monkeypatch.setattr(mtda.session.time, 'monotonic', lambda: later)
 
 
@@ -330,3 +332,89 @@ def test_lock_granted_once_other_key_idle(running_server, monkeypatch):
     s.session_ping(OTHER)
     _idle(s, monkeypatch)
     assert s.target_lock(session=OWNER) is True
+
+
+def _advance_lock_clock(s, monkeypatch, seconds):
+    """Let seconds of the lock deadline elapse (see AgentState)."""
+    import mtda.state
+    later = time.time() + seconds
+    monkeypatch.setattr(mtda.state.time, 'time', lambda: later)
+
+
+def test_lock_released_by_sessions_check_when_owner_idle(running_server,
+                                                         monkeypatch):
+    s = running_server
+    q = s.subscribe()
+    assert s.target_lock(session=OWNER) is True
+    _advance_lock_clock(s, monkeypatch, s.state.lock_timeout + 1)
+    s.sessions.check()
+    assert s.state.owner_of() is None
+    events = []
+    while not q.empty():
+        events.append(q.get())
+    assert ('EVT', b'SESSION UNLOCKED alice') in events
+    assert s.state.lock(OTHER) is True
+
+
+@pytest.mark.parametrize('call', ['sessions_check', 'session_ping'])
+def test_lock_not_extended_by_activity_or_ping(running_server, monkeypatch,
+                                               call):
+    s = running_server
+    assert s.target_lock(session=OWNER) is True
+    _advance_lock_clock(s, monkeypatch, s.state.lock_timeout - 1)
+    s.session_ping(OWNER)
+    s.sessions.check()
+    assert s.state.owner_of() == 'alice'
+    _advance_lock_clock(s, monkeypatch, s.state.lock_timeout + 1)
+    if call == 'session_ping':
+        s.session_ping(OTHER)
+    else:
+        s.sessions.check()
+    assert s.state.owner_of() is None
+
+
+def test_stop_cancels_subscriptions(make_server):
+    """The server, the power of the machine and the storage services
+    subscribe to the sessions and lock changes when started and cancel
+    their subscriptions when stopped."""
+    s = make_server()
+    fake_backend(s)
+    attach_storage(s, FakeStorage(s))
+    assert s.sessions._subscriptions == []
+    assert s.state._lock_listeners == []
+    assert s.start() is True
+    assert s.sessions.running is True
+    assert len(s.sessions._subscriptions) == 4
+    assert len(s.state._lock_listeners) == 2
+    s.stop()
+    assert s.sessions.running is False
+    assert s.sessions._subscriptions == []
+    assert s.state._lock_listeners == []
+    assert s.machine.power._status_timer is None
+
+
+def test_session_events_published_after_storages(make_server):
+    """Storages end the leases of inactive sessions before the session
+    event is published (they subscribe before the server)."""
+    s = make_server()
+    fake_backend(s)
+    storage = FakeStorage(s)
+    storage.hotplug = True
+    storage.open = lambda: True
+    storage.close = lambda: True
+    attach_storage(s, storage)
+    assert s.start() is True
+    try:
+        assert s.storage_to_host(session=OTHER) is True
+        s.storage_open(1024, session=OTHER)
+        seen = []
+        s.notify = lambda what, info: seen.append(
+            (what, info, s.state.snapshot().storages['primary'].lease))
+        s.sessions._sessions[OTHER] = 0
+        s.sessions.check()
+        inactive = [lease for what, info, lease in seen
+                    if what == CONSTS.EVENTS.SESSION and
+                    info.startswith(CONSTS.SESSION.INACTIVE)]
+        assert inactive == [None]
+    finally:
+        s.stop()

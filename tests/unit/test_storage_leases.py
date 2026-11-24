@@ -49,6 +49,14 @@ def hotplug(make_server, fake_nbd):
     s.stop()
 
 
+def _inactive(s, session):
+    """Let session go inactive: its deadline passed at the next check of
+    the sessions (the storage services subscribed to it)."""
+    s.sessions.ping(session)
+    s.sessions._sessions[session] = 0
+    s.sessions.check()
+
+
 def mountpoints(fake_nbd):
     return [m[1].split('/')[-1] for m in fake_nbd]
 
@@ -259,17 +267,18 @@ def test_stop_releases_mount(make_server, fake_nbd):
 def test_leftovers_released_at_start(make_server, fake_nbd, monkeypatch):
     """NBD devices and exports of an agent that did not stop properly are
     released (requires root)."""
-    import mtda.server
+    import mtda.services.storage
     import mtda.storage.nbd
+    from mtda.services.storage import StorageService
     calls = []
     monkeypatch.setattr(mtda.storage.nbd, 'cleanup',
                         lambda: calls.append('cleanup') or ['/dev/nbd3'])
     s = make_storage_server(make_server)
-    monkeypatch.setattr(mtda.server.os, 'geteuid', lambda: 1000)
-    s._release_leftovers()
+    monkeypatch.setattr(mtda.services.storage.os, 'geteuid', lambda: 1000)
+    StorageService.cleanup_leftovers(s)
     assert calls == []
-    monkeypatch.setattr(mtda.server.os, 'geteuid', lambda: 0)
-    s._release_leftovers()
+    monkeypatch.setattr(mtda.services.storage.os, 'geteuid', lambda: 0)
+    StorageService.cleanup_leftovers(s)
     assert calls == ['cleanup']
 
 
@@ -434,10 +443,14 @@ def test_inactive_session_ends_mount(server, fake_nbd):
     s = server
     s.storage_mount(session=OWNER)
     events = []
-    s.notify = lambda what, info: events.append(info)
-    s.session_event(f'{CONSTS.SESSION.INACTIVE} {OTHER}')
+
+    def notify(what, info):
+        if what == CONSTS.EVENTS.STORAGE:
+            events.append(info)
+    s.notify = notify
+    _inactive(s, OTHER)
     assert s.storage_service.lease is not None
-    s.session_event(f'{CONSTS.SESSION.INACTIVE} {OWNER}')
+    _inactive(s, OWNER)
     assert s.storage_service.lease is None
     assert fake_nbd == []
     assert events == [f'primary {CONSTS.STORAGE.RELEASED} mount session '
@@ -455,7 +468,7 @@ def test_inactive_session_ends_export(hotplug):
     calls = []
     lease.request_fn = lambda reason: calls.append(reason)
     lease.cleanup_fn = lambda: calls.append('cleanup')
-    s.session_event(f'{CONSTS.SESSION.INACTIVE} {OWNER}')
+    _inactive(s, OWNER)
     assert calls == [f'session {OWNER_SESSION} inactive', 'cleanup']
     assert service.lease is None
 
