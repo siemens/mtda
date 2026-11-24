@@ -349,6 +349,11 @@ class MachinePower:
         self._status_timer.daemon = True
         self._status_timer.start()
 
+        # publish the boot firmware of the machine (its initial value is
+        # not reported as an event)
+        if self.backend.supports_firmware:
+            self.server.state.set_power(firmware=self.backend.firmware())
+
         # start from a known state: the agent fails to start otherwise (to
         # be restarted once the power controller is reachable)
         if self.controllable:
@@ -690,11 +695,26 @@ class MachinePower:
             except Denied as e:
                 raise Denied(f'cannot change firmware: {e.reason}') from None
             with r:
-                result = self._switch_firmware(backend, mode)
-                r.commit()
+                try:
+                    result = self._switch_firmware(backend, mode)
+                except BaseException:
+                    # a later step (e.g. powering the target on again)
+                    # may have failed after the firmware was switched
+                    r.commit(**self._probe_firmware(backend))
+                    raise
+                r.commit(firmware=result)
 
         self.debug(3, f"power.firmware(): {result}")
         return result
+
+    def _probe_firmware(self, backend):
+        """Changes recording the firmware reported by backend in the power
+        of the target (none if it cannot tell)."""
+        try:
+            return {'firmware': backend.firmware()}
+        except Exception as e:
+            self.debug(1, f"power.firmware(): {e}")
+            return {}
 
     def _switch_firmware(self, backend, mode):
         result = backend.firmware()

@@ -168,3 +168,84 @@ def test_firmware_without_lock_held(firmware_server):
     assert s.target_firmware('legacy') == 'legacy'
     assert held and not any(held)
     assert s.state.snapshot().power.transition is None
+
+
+# -- firmware in the agent state ---------------------------------------------
+
+@pytest.fixture
+def started_firmware_server(make_server):
+    """A server started with a FakeBackend supporting firmware, the events
+    it notified recorded."""
+    events, notified = [], []
+    s = make_server()
+    s.machine.backend = FakeBackend(events)
+    s.machine.power.register(Listener(events))
+    notify = s.notify
+
+    def record(what, info):
+        notified.append((what, info))
+        notify(what, info)
+
+    s.notify = record
+    assert s.start() is True
+    yield s, notified
+    s.stop()
+
+
+def _firmware_events(notified):
+    return [e for e in notified if e[0] == CONSTS.EVENTS.FIRMWARE]
+
+
+def test_firmware_in_state_after_start(started_firmware_server):
+    s, notified = started_firmware_server
+    assert s.state.snapshot().power.firmware == 'efi'
+    # the initial value is not an event
+    assert _firmware_events(notified) == []
+
+
+def test_firmware_switch_recorded_and_notified(started_firmware_server):
+    s, notified = started_firmware_server
+    assert s.target_on() is True
+    assert s.target_firmware('legacy') == 'legacy'
+    assert s.state.snapshot().power.firmware == 'legacy'
+    assert _firmware_events(notified) == [(CONSTS.EVENTS.FIRMWARE, 'legacy')]
+    # same mode: nothing changes
+    assert s.target_firmware('legacy') == 'legacy'
+    assert _firmware_events(notified) == [(CONSTS.EVENTS.FIRMWARE, 'legacy')]
+
+
+def test_firmware_switch_failure_keeps_state(started_firmware_server):
+    s, notified = started_firmware_server
+    s.machine.backend.fail_firmware = True
+    with pytest.raises(RuntimeError, match='could not be restarted'):
+        s.target_firmware('legacy')
+    assert s.state.snapshot().power.firmware == 'efi'
+    assert _firmware_events(notified) == []
+
+
+def test_firmware_recorded_when_power_on_fails(started_firmware_server):
+    s, notified = started_firmware_server
+    assert s.target_on() is True
+    power = s.machine.power
+    start_target = power.start_target
+
+    def failing():
+        raise RuntimeError('power on failed')
+
+    power.start_target = failing
+    with pytest.raises(RuntimeError, match='power on failed'):
+        s.target_firmware('legacy')
+    power.start_target = start_target
+    # the firmware was switched before the failure
+    assert s.state.snapshot().power.firmware == 'legacy'
+    assert _firmware_events(notified) == [(CONSTS.EVENTS.FIRMWARE, 'legacy')]
+    assert s.state.snapshot().power.transition is None
+
+
+def test_firmware_none_for_physical_machines(make_server):
+    s = make_server()
+    assert s.start() is True
+    try:
+        assert s.state.snapshot().power.firmware is None
+    finally:
+        s.stop()

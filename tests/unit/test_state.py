@@ -270,6 +270,20 @@ def test_diff_events_power():
     assert diff_events(new, new) == []
 
 
+def test_diff_events_firmware():
+    def power(firmware, status=OFF):
+        return State(power=PowerState(status, firmware=firmware))
+
+    assert diff_events(power('efi'), power('legacy')) == [
+        ('FIRMWARE', 'legacy')]
+    assert diff_events(power('efi', ON), power('legacy', OFF)) == [
+        ('TARGET', OFF), ('FIRMWARE', 'legacy')]
+    # the initial value is not reported, neither is its removal
+    assert diff_events(power(None), power('efi')) == []
+    assert diff_events(power('efi'), power(None)) == []
+    assert diff_events(power('efi'), power('efi')) == []
+
+
 def test_diff_events_storage():
     old = make(location=TARGET)
     new = make(lease=mount())
