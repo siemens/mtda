@@ -281,10 +281,10 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
                 "event": f"{power_status}"}})
 
             # the web UI shows all configured storages
-            storages = mtda.storage_list(session=session)
+            storages = mtda.storage_list(details=True, session=session)
             storage_list = []
             default_storage = None
-            for name, driver, default in storages:
+            for name, driver, default, cow in storages:
                 try:
                     status, _, _ = mtda.storage_status(name=name, session=session)
                 except Exception as e:
@@ -295,6 +295,7 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
                     "driver": driver,
                     "default": default,
                     "status": status,
+                    "cow": bool(cow),
                 })
                 if default:
                     default_storage = name

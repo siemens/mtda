@@ -64,7 +64,10 @@ class FakeClient:
     def storage_rollback(self, session=None, name=None):
         self.calls.append(('storage_rollback', session, name))
 
-    def storage_list(self, session=None, **kwargs):
+    def storage_list(self, session=None, details=False, **kwargs):
+        if details:
+            return [('primary', 'usbf', True, True),
+                    ('usb', 'usbf', False, False)]
         return [('primary', 'usbf', True), ('usb', 'usbf', False)]
 
     def storage_status(self, name=None, session=None, **kwargs):
@@ -439,9 +442,11 @@ def test_websocket_initializes_storage_list(mtda_www, make_handler):
     assert storages[0]['name'] == 'primary'
     assert storages[0]['default'] is True
     assert storages[0]['status'] == 'TARGET'
+    assert storages[0]['cow'] is True
     assert storages[1]['name'] == 'usb'
     assert storages[1]['default'] is False
     assert storages[1]['status'] == 'HOST'
+    assert storages[1]['cow'] is False
 
     default_msg = next((m for m in sent if 'storage-default' in m), None)
     assert default_msg == {'storage-default': {'name': 'primary'}}
