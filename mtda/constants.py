@@ -185,6 +185,11 @@ class LEASE:
     MOUNT = "mount"
     # files are copied from/to the storage
     COPY = "copy"
+    # stages of the write of an image (stage of a WRITE lease, see
+    # mtda.state.LeaseInfo): being written, written, failed
+    WRITING = "writing"
+    DONE = "done"
+    FAILED = "failed"
 
 
 def storage_suffix(name):

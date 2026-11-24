@@ -321,6 +321,42 @@ def test_diff_events_ignore_transitions_and_new_resources():
     assert diff_events(old, new) == []
 
 
+def staged(stage, reason=None, session=ALICE):
+    return LeaseInfo(LEASE.WRITE, session, stage=stage, reason=reason)
+
+
+def test_diff_events_write_stages():
+    # OPENED once the write lease appears, after LOCKED
+    assert diff_events(make(), make(lease=staged(LEASE.WRITING))) == [
+        ('STORAGE', f'storage LOCKED {in_use(write())}'),
+        ('STORAGE', f'storage OPENED {ALICE}')]
+    # end of the write
+    assert diff_events(make(lease=staged(LEASE.WRITING)),
+                       make(lease=staged(LEASE.DONE))) == [
+        ('STORAGE', 'storage INITIALIZED')]
+    assert diff_events(make(lease=staged(LEASE.WRITING)),
+                       make(lease=staged(LEASE.FAILED, 'too many retries'))) \
+        == [('STORAGE', 'storage CORRUPTED too many retries')]
+    # written but the session ended
+    assert diff_events(make(lease=staged(LEASE.DONE)),
+                       make(lease=staged(LEASE.FAILED))) == [
+        ('STORAGE', 'storage CORRUPTED')]
+    # the reason of a failure changing is not reported again
+    assert diff_events(make(lease=staged(LEASE.FAILED)),
+                       make(lease=staged(LEASE.FAILED, 'bad'))) == []
+    # the end of the lease is not a stage
+    assert diff_events(make(lease=staged(LEASE.DONE)), make()) == [
+        ('STORAGE', 'storage UNLOCKED HOST')]
+    # other leases have no stage
+    assert diff_events(make(), make(lease=mount())) == [
+        ('STORAGE', f'storage LOCKED {in_use(mount())}')]
+    # a write lease of another session is a new one
+    assert diff_events(make(lease=staged(LEASE.DONE)),
+                       make(lease=staged(LEASE.WRITING, session=BOB))) == [
+        ('STORAGE', f'storage LOCKED {in_use(write(BOB))}'),
+        ('STORAGE', f'storage OPENED {BOB}')]
+
+
 def test_lease_action():
     assert LeaseInfo(LEASE.WRITE, ALICE).action == 'written'
     assert LeaseInfo(LEASE.EXPORT, ALICE).action == 'exported'
@@ -422,6 +458,52 @@ def test_abort_clears_transitions(agent):
     with agent.reserve(Op.TO_HOST, ALICE, 'storage', timeout=0) as r:
         r.abort()
     assert agent.server.events == []
+
+
+def test_set_write_stage(agent):
+    agent.set_storage('storage', lease=staged(LEASE.WRITING))
+    agent.server.events.clear()
+    # only the write lease of the session
+    assert agent.set_write_stage('storage', BOB, LEASE.DONE) is False
+    assert agent.set_write_stage('data', ALICE, LEASE.DONE) is False
+    assert agent.set_write_stage('storage', ALICE, LEASE.DONE) is True
+    assert agent.set_write_stage('storage', ALICE, LEASE.DONE) is False
+    assert agent.snapshot().storages['storage'].lease == staged(LEASE.DONE)
+    assert agent.set_write_stage('storage', ALICE, LEASE.FAILED,
+                                 'bad') is True
+    assert agent.snapshot().storages['storage'].lease == \
+        staged(LEASE.FAILED, 'bad')
+    # a failed write stays failed
+    assert agent.set_write_stage('storage', ALICE, LEASE.DONE) is False
+    assert agent.set_write_stage('storage', ALICE, LEASE.FAILED) is False
+    assert agent.snapshot().storages['storage'].lease == \
+        staged(LEASE.FAILED, 'bad')
+    assert agent.server.events == [
+        ('STORAGE', 'storage INITIALIZED', False),
+        ('STORAGE', 'storage CORRUPTED bad', False)]
+    # no-op once the lease ended or for other leases
+    agent.set_storage('storage', lease=None)
+    assert agent.set_write_stage('storage', ALICE, LEASE.DONE) is False
+    agent.set_storage('storage', lease=mount())
+    assert agent.set_write_stage('storage', ALICE, LEASE.DONE) is False
+    assert agent.snapshot().storages['storage'].lease == mount()
+
+
+def test_set_write_stage_does_not_wait(agent):
+    """The writer thread records the end of the write while the storage
+    is reserved by the thread closing it (and waiting for the writer)."""
+    agent.set_storage('storage', lease=staged(LEASE.WRITING))
+    agent.server.events.clear()
+    with agent.reserve(Op.END, ALICE, 'storage', transition='closing') as r:
+        thread, result = in_thread(
+            lambda: agent.set_write_stage('storage', ALICE, LEASE.DONE))
+        thread.join(5)
+        assert result == [True]
+        r.commit(lease=None)
+    assert agent.snapshot().storages['storage'].lease is None
+    assert agent.server.events == [
+        ('STORAGE', 'storage INITIALIZED', False),
+        ('STORAGE', 'storage UNLOCKED HOST', False)]
 
 
 def test_waiting_operation_proceeds_after_commit(agent):

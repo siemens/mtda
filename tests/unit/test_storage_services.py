@@ -399,10 +399,14 @@ def test_storage_services_follow_consoles(two_storages):
 
 def test_writer_events_name_their_storage(two_storages):
     s = two_storages
+    s.storage_to_host()
+    s.storage_to_host(name='data')
+    lease(s.storage_services['data'], session=OWNER)
+    lease(s.storage_service, session=OWNER)
     events = []
     s.notify = lambda what, info: events.append(info)
-    s.storage_services['data'].writer._event(CONSTS.STORAGE.INITIALIZED)
-    s.storage_service.writer._event(CONSTS.STORAGE.CORRUPTED, 'bad')
+    s.storage_services['data'].write_finished(True)
+    s.storage_service.write_finished(False, 'bad')
     assert events == [f'data {CONSTS.STORAGE.INITIALIZED}',
                       f'primary {CONSTS.STORAGE.CORRUPTED} bad']
 

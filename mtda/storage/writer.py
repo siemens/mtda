@@ -23,9 +23,10 @@ from mtda.exceptions import RetryException
 class AsyncImageWriter:
     """Writes images to the storage driver from a background thread and
     reports its progress as events of the storage service it belongs to
-    (service). Not a driver: it keeps the agent (self.mtda) to record the
-    activity of the writing session, unlike drivers which only get a
-    DriverContext."""
+    (service), and the end of the write through service.write_finished()
+    (the service records it in the agent state). Not a driver: it keeps
+    the agent (self.mtda) to record the activity of the writing session,
+    unlike drivers which only get a DriverContext."""
 
     def __init__(self, mtda, storage, compression=CONSTS.IMAGE.RAW, *,
                  service):
@@ -42,7 +43,6 @@ class AsyncImageWriter:
         self._stream = None
         self._thread = None
         self._receiving = False
-        self._writing = False
         self._written = 0
         self._seeked = 0
         # number of mapped bytes, if available
@@ -192,7 +192,6 @@ class AsyncImageWriter:
         self._received = 0
         self._receiving = True
         self._written = 0
-        self._writing = True
         while self._exiting is False:
             try:
                 chunk = self._stream.pop()
@@ -242,23 +241,21 @@ class AsyncImageWriter:
                 break
 
         self._receiving = False
-        self._writing = False
 
         if self._stream:
             self._stream.close()
             self._stream = None
 
         # Issue a write event to notify subscribers about final counters
-        # This needs to happen before the INITIALIZED / CORRUPTED event,
-        # as this is used to inform the subscribers about termination of
-        # the write operation.
+        # This needs to happen before the INITIALIZED / CORRUPTED event
+        # (published by the service once it recorded the end of the
+        # write), as this is used to inform the subscribers about
+        # termination of the write operation.
         self.notify_write(force=True)
-        if self._failed is False:
-            self._event(CONSTS.STORAGE.INITIALIZED)
-        else:
+        if self._failed is not False:
             mtda.debug(1, "storage.writer.worker(): "
                           "write or decompression error!")
-            self._event(CONSTS.STORAGE.CORRUPTED, fail_reason)
+        self.service.write_finished(not self._failed, fail_reason or None)
 
         mtda.debug(3, "storage.writer.worker(): exit")
 
@@ -361,10 +358,6 @@ class AsyncImageWriter:
 
         self.mtda.debug(3, f"storage.writer.write_xz(): {str(result)}")
         return result
-
-    @property
-    def writing(self):
-        return self._writing
 
     @property
     def written(self):

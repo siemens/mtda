@@ -45,7 +45,13 @@ TARGET_LOCKED = 'target is locked'
 class LeaseInfo:
     """Exclusive use of a shared storage by a session (see LEASE): only
     its kind and session matter for the rules, its resources (NBD device,
-    mounts, export...) are held by the storage service."""
+    mounts, export...) are held by the storage service.
+
+    The stage of a WRITE lease tells how the write of the image goes
+    (LEASE.WRITING, LEASE.DONE or LEASE.FAILED, with the reason of the
+    failure if known, see AgentState.set_write_stage()); None for the
+    other kinds. They are ignored by deny_reason(), they are only
+    published (see diff_events()) and listed."""
 
     VERBS = {LEASE.WRITE: 'written by',
              LEASE.EXPORT: 'exported to',
@@ -59,6 +65,8 @@ class LeaseInfo:
 
     kind: str
     session: Optional[Session] = None
+    stage: Optional[str] = None
+    reason: Optional[str] = None
 
     def describe(self):
         return f'{self.VERBS[self.kind]} {self.session}'
@@ -366,14 +374,44 @@ def _derive(state):
     return dataclasses.replace(state, power=power), True
 
 
+def _write_events(name, old, new):
+    """Events (kind, info) describing the write of an image to the name
+    storage from its old to its new lease: STORAGE <name> OPENED <session>
+    once a WRITE lease appears, INITIALIZED once its stage becomes DONE,
+    CORRUPTED [reason] once it becomes FAILED."""
+    if new is None or new.kind != LEASE.WRITE:
+        return []
+    events = []
+    same = (old is not None and old.kind == LEASE.WRITE and
+            old.session == new.session)
+    if not same:
+        info = f'{name} {CONSTS.STORAGE.OPENED}'
+        if new.session is not None:
+            info += f' {new.session}'
+        events.append((CONSTS.EVENTS.STORAGE, info))
+    stage = old.stage if same else None
+    if new.stage != stage:
+        if new.stage == LEASE.DONE:
+            events.append((CONSTS.EVENTS.STORAGE,
+                           f'{name} {CONSTS.STORAGE.INITIALIZED}'))
+        elif new.stage == LEASE.FAILED:
+            info = f'{name} {CONSTS.STORAGE.CORRUPTED}'
+            if new.reason:
+                info += f' {new.reason}'
+            events.append((CONSTS.EVENTS.STORAGE, info))
+    return events
+
+
 def diff_events(old, new):
     """Events (kind, info) describing the changes from the old to the new
     state: TARGET <status> (power of the target), FIRMWARE <mode> (boot
     firmware of the target), POWER <name> <status> (power outlets),
     STORAGE <name> HOST|TARGET, STORAGE <name> LOCKED <reason> / UNLOCKED
-    <location>, SESSION LOCKED|UNLOCKED <session>. Resources added or
-    removed (e.g. when the configuration is loaded), the initial firmware
-    and transitions are not reported."""
+    <location>, STORAGE <name> OPENED <session> / INITIALIZED / CORRUPTED
+    [reason] (write of an image, see LeaseInfo.stage), SESSION
+    LOCKED|UNLOCKED <session>. Resources added or removed (e.g. when the
+    configuration is loaded), the initial firmware and transitions are not
+    reported."""
     events: List[Tuple[str, str]] = []
     if old.power.status != new.power.status:
         events.append((CONSTS.EVENTS.TARGET, new.power.status))
@@ -401,6 +439,7 @@ def diff_events(old, new):
                 events.append((CONSTS.EVENTS.STORAGE,
                                f'{name} {CONSTS.STORAGE.UNLOCKED} '
                                f'{storage.location}'))
+        events.extend(_write_events(name, previous.lease, storage.lease))
     old_owner = old.owner.name if old.owner is not None else None
     new_owner = new.owner.name if new.owner is not None else None
     if old_owner != new_owner:
@@ -754,6 +793,31 @@ class AgentState:
     def set_storage(self, name, **changes):
         """Change the name storage (see set_power())."""
         return self._set(storage_key(name), changes)
+
+    def set_write_stage(self, name, session, stage, reason=None):
+        """Record the stage of the write of an image to the name storage
+        (LEASE.WRITING, DONE or FAILED, see LeaseInfo) if it is leased to
+        session for a write (no-op once the lease ended or if another one
+        replaced it). Never waits: the storage may be in transition (e.g.
+        the writer thread finishing while the lease is being closed, the
+        closing thread waiting for it). A failed write stays failed (e.g.
+        the writer ending once the lease of a session that went inactive
+        is closed). Returns whether it was changed."""
+        changed = []
+
+        def change(state):
+            storage = state.storages.get(name)
+            lease = storage.lease if storage is not None else None
+            if (lease is None or lease.kind != LEASE.WRITE or
+                    lease.session != session or
+                    lease.stage == LEASE.FAILED or
+                    (lease.stage, lease.reason) == (stage, reason)):
+                return state
+            changed.append(True)
+            lease = dataclasses.replace(lease, stage=stage, reason=reason)
+            return with_resource(state, storage_key(name), lease=lease)
+        self.update(change)
+        return bool(changed)
 
     def set_outlets(self, externs):
         """Register the outlets of externs ({name: extern}), replacing the
