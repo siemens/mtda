@@ -14,7 +14,7 @@ import threading
 
 import pytest
 from conftest import (FakeBackend, FakeContext, Function, _fake_gadget,
-                      attach_console, fake_backend, lease,
+                      attach_console, attach_network, fake_backend, lease,
                       make_storage_server, run_with_timeout)
 
 import mtda.constants as CONSTS
@@ -59,7 +59,7 @@ def test_start_without_power_driver_locks_and_keeps_storage(make_server):
     assert s.start() is True
     try:
         assert s.storage_locked() is True
-        assert s.storage.calls == []
+        assert s.storage_service.driver.calls == []
         assert s.storage_status()[0] == CONSTS.STORAGE.UNKNOWN
     finally:
         s.stop()
@@ -113,7 +113,7 @@ def test_storage_swap_waits_for_power_on(storage_server, monkeypatch):
         if swapping is not None:
             swapping.join(5)
     assert errors[0].match('target is on')
-    assert s.storage.calls == ['to_target']
+    assert s.storage_service.driver.calls == ['to_target']
 
 
 def test_power_on_waits_for_storage_switch(storage_server, monkeypatch):
@@ -127,7 +127,7 @@ def test_power_on_waits_for_storage_switch(storage_server, monkeypatch):
         log.append('to_host')
         return True
 
-    monkeypatch.setattr(s.storage, 'to_host', to_host)
+    monkeypatch.setattr(s.storage_service.driver, 'to_host', to_host)
     monkeypatch.setattr(s.machine.backend, 'on', lambda: log.append('power.on') or
                         FakeBackend.on(s.machine.backend))
     thread = threading.Thread(target=s.storage_to_host, daemon=True)
@@ -149,10 +149,10 @@ def test_power_on_waits_for_storage_switch(storage_server, monkeypatch):
 
 def test_start_reads_storage_position(make_server):
     s = make_storage_server(make_server)
-    s.storage.mode = CONSTS.STORAGE.ON_HOST
+    s.storage_service.driver.mode = CONSTS.STORAGE.ON_HOST
     assert s.start() is True
     try:
-        assert s.storage.calls == []
+        assert s.storage_service.driver.calls == []
         assert s.storage_status()[0] == CONSTS.STORAGE.ON_HOST
     finally:
         s.stop()
@@ -172,11 +172,11 @@ def test_storage_attached_on_power_on(storage_server):
     s = storage_server
     assert s.storage_to_host() is True
     assert s.target_on() is True
-    assert s.storage.calls == ['to_host', 'to_target']
+    assert s.storage_service.driver.calls == ['to_host', 'to_target']
     assert s.storage_status()[0] == CONSTS.STORAGE.ON_TARGET
     s.target_off()
     s.target_on()
-    assert s.storage.calls == ['to_host', 'to_target']
+    assert s.storage_service.driver.calls == ['to_host', 'to_target']
 
 
 def test_opened_storage_refuses_power_on(storage_server, monkeypatch):
@@ -218,8 +218,8 @@ def test_hotplug_storage_behavior(make_server, capsys, hotplug, capable,
                                   setting, expected_calls, expected_locked,
                                   expected_err):
     s = make_storage_server(make_server)
-    s.storage.hotplug = hotplug
-    s.storage.capable = capable
+    s.storage_service.driver.hotplug = hotplug
+    s.storage_service.driver.capable = capable
     if setting is not None:
         configure_storage(s, setting)
     err = capsys.readouterr().err
@@ -229,7 +229,7 @@ def test_hotplug_storage_behavior(make_server, capsys, hotplug, capable,
     try:
         assert s.storage_to_host() is True
         assert s.target_on() is True
-        assert s.storage.calls == expected_calls
+        assert s.storage_service.driver.calls == expected_calls
         assert s.storage_locked() is expected_locked
     finally:
         s.stop()
@@ -237,8 +237,8 @@ def test_hotplug_storage_behavior(make_server, capsys, hotplug, capable,
 
 def test_storage_attached_before_gadget_install(storage_server):
     s = storage_server
-    log = s.storage.calls
-    s.network = Function(s, log)
+    log = s.storage_service.driver.calls
+    attach_network(s, Function(s.driver_ctx, log))
     _fake_gadget(s.usb_gadget, log)
     assert s.target_on() is True
     assert log == ['to_target', 'install', 'installed']
@@ -285,8 +285,8 @@ def test_storage_list(two_storages):
 
 def test_storage_selected_by_name(two_storages):
     s = two_storages
-    default = s.machine.storages['primary']
-    data = s.machine.storages['data']
+    default = s.storage_services['primary'].driver
+    data = s.storage_services['data'].driver
     assert s.storage_to_host(name='data') is True
     assert data.calls == ['to_host']
     assert default.calls == []
@@ -307,7 +307,7 @@ def test_no_default_storage_without_storage_section(make_server):
     assert s.storage_list() == [('data', 'fake', False),
                                 ('other', 'fake', False)]
     assert s.storage_service is None
-    assert s.storage is None
+    assert s.storage_service is None
     assert s.storage_status() == (CONSTS.STORAGE.UNKNOWN, False, 0)
     with pytest.raises(RuntimeError, match='no default storage, select one '
                                            'of: data, other'):
@@ -329,8 +329,8 @@ def test_power_on_attaches_all_storages(two_storages):
     s.storage_to_host()
     s.storage_to_host(name='data')
     assert s.target_on() is True
-    assert s.machine.storages['primary'].calls == ['to_host', 'to_target']
-    assert s.machine.storages['data'].calls == ['to_host', 'to_target']
+    assert s.storage_services['primary'].driver.calls == ['to_host', 'to_target']
+    assert s.storage_services['data'].driver.calls == ['to_host', 'to_target']
     assert s.storage_locked() is True
     assert s.storage_locked(name='data') is True
 
@@ -346,14 +346,14 @@ def test_leased_storage_blocks_power_on(two_storages, monkeypatch):
         s.target_on()
     assert log == []
     # nothing was attached to the target
-    assert s.machine.storages['primary'].calls == []
+    assert s.storage_services['primary'].driver.calls == []
 
 
 def test_storage_failure_blocks_power_on(two_storages, monkeypatch, capsys):
     s = two_storages
     log = []
     monkeypatch.setattr(s.machine.backend, 'on', lambda: log.append('power.on'))
-    monkeypatch.setattr(s.machine.storages['data'], 'to_target',
+    monkeypatch.setattr(s.storage_services['data'].driver, 'to_target',
                         lambda: False)
     s.storage_to_host(name='data')
     assert s.target_on() is False
@@ -438,8 +438,8 @@ def test_servicer_routes_storage_by_name(two_storages):
     servicer = MtdaServicer(s)
     request = mtda_pb2.StorageRequest(name='data')
     assert servicer.StorageToHost(request, FakeContext()).value is True
-    assert s.machine.storages['data'].calls == ['to_host']
-    assert s.machine.storages['primary'].calls == []
+    assert s.storage_services['data'].driver.calls == ['to_host']
+    assert s.storage_services['primary'].driver.calls == []
     r = servicer.StorageStatus(mtda_pb2.StorageRequest(), FakeContext())
     assert r.status == CONSTS.STORAGE.UNKNOWN
     r = servicer.StorageStatus(request, FakeContext())

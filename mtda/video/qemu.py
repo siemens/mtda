@@ -21,23 +21,23 @@ class QemuVideoController(VideoController, driver='qemu'):
 
     machine = 'qemu'
 
-    def __init__(self, mtda, config=None, role=None):
-        super().__init__(mtda, config, role)
+    def __init__(self, ctx, config=None, role=None):
+        super().__init__(ctx, config, role)
         self.sink = "xvimagesink"
         self.qmp = None
         self.vnc = 5900
 
     def configure(self, conf):
-        self.mtda.debug(3, "video.qemu.configure()")
+        self.ctx.debug(3, "video.qemu.configure()")
 
         result = True
         if 'sink' in conf:
             self.sink = conf['sink']
         if 'vnc' in conf:
             self.vnc = int(conf['vnc'])
-        self.qmp = QmpClient.from_config(conf, self.mtda.debug)
+        self.qmp = QmpClient.from_config(conf, self.ctx.debug)
 
-        self.mtda.debug(3, f"video.qemu.configure(): {str(result)}")
+        self.ctx.debug(3, f"video.qemu.configure(): {str(result)}")
         return result
 
     @property
@@ -45,7 +45,7 @@ class QemuVideoController(VideoController, driver='qemu'):
         return "VNC"
 
     def probe(self):
-        self.mtda.debug(3, "video.qemu.probe()")
+        self.ctx.debug(3, "video.qemu.probe()")
         return True
 
     def start(self):
@@ -58,8 +58,13 @@ class QemuVideoController(VideoController, driver='qemu'):
         super().deactivate()
         self.qmp.close()
 
-    def connect(self, session=None):
-        self.mtda.debug(3, "video.qemu.connect()")
+    def connect(self, session=None, input=None):
+        self.ctx.debug(3, "video.qemu.connect()")
+
+        # input is not used: the VNC server of qemu sends the input of
+        # the client to the target itself (sessions locked out of the
+        # target are kept out by the gate and by the release of their
+        # tunnels when the target is locked)
 
         # the VNC server of qemu only listens on the loopback interface
         sock = socket.create_connection(('127.0.0.1', self.vnc), timeout=5)
@@ -67,7 +72,7 @@ class QemuVideoController(VideoController, driver='qemu'):
         return sock
 
     def snapshot(self):
-        self.mtda.debug(3, "video.qemu.snapshot()")
+        self.ctx.debug(3, "video.qemu.snapshot()")
 
         import io
         import tempfile
@@ -82,20 +87,20 @@ class QemuVideoController(VideoController, driver='qemu'):
                 img.save(buf, format="JPEG", quality=85)
                 return (buf.getvalue(), "image/jpeg")
         except Exception as e:
-            self.mtda.debug(1, f"video.qemu.snapshot(): {e}")
+            self.ctx.debug(1, f"video.qemu.snapshot(): {e}")
             return (None, None)
 
     def url(self, host="", opts=None):
-        self.mtda.debug(3, f"video.qemu.url(host={host}, opts={opts}")
+        self.ctx.debug(3, f"video.qemu.url(host={host}, opts={opts}")
 
         if host is None or host == "":
             host = socket.getfqdn()
-            self.mtda.debug(3, f"video.qemu.url: using host='{str(host)}'")
+            self.ctx.debug(3, f"video.qemu.url: using host='{str(host)}'")
         result = f'gst-pipeline: rfbsrc host={host} port={self.vnc} ! {self.sink}'
         if opts is not None:
             if 'sink' in opts:
                 if 'name' in opts['sink']:
                     result += f" name=\"{opts['sink']['name']}\""
 
-        self.mtda.debug(3, f"video.qemu.url(): {str(result)}")
+        self.ctx.debug(3, f"video.qemu.url(): {str(result)}")
         return result

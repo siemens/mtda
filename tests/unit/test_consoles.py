@@ -10,9 +10,10 @@
 # ---------------------------------------------------------------------------
 
 import pytest
-from conftest import FakeContext, attach_console
+from conftest import FakeContext, attach_console, console_drivers
 
 import mtda.constants as CONSTS
+from mtda.subsystem import default_instance
 from mtda.session_id import Session
 
 OWNER = Session('alice')
@@ -30,15 +31,15 @@ def test_console_topic():
 
 def test_consoles_created_in_config_order(make_server):
     s = make_server(TWO_CONSOLES)
-    assert list(s.machine.consoles) == ['primary', 'debug']
+    assert list(console_drivers(s)) == ['primary', 'debug']
     assert list(s.console_services) == ['primary', 'debug']
     assert s.services[:2] == (s.console_services['primary'],
                               s.console_services['debug'])
-    assert s.machine.default_console == 'primary'
+    assert default_instance('console', s.console_services) == 'primary'
     assert s.console_list() == [('primary', 'serial', True),
                                 ('debug', 'serial', False)]
     debug = s.console_services['debug']
-    assert debug.driver is s.machine.consoles['debug']
+    assert debug.driver is s.console_services['debug'].driver
     assert debug.topic == b'CON:debug'
     assert debug.section == 'console.debug'
     # settings read from the section of the console
@@ -48,23 +49,22 @@ def test_consoles_created_in_config_order(make_server):
 
 def test_power_listener_order(make_server, fake_storages):
     # console services first, then the storage and power services, then
-    # the other services (those taking part in the lifecycle of the
-    # target), then the drivers
+    # the other services (in the order of Server.services): only services
+    # are listeners, they forward the hooks to their drivers
     s = make_server('[power.psu]\ndriver = shellcmd\n' + TWO_CONSOLES +
                     '[storage.data]\ndriver = fake\n'
                     '[storage]\ndriver = fake\n')
     assert s.machine.power.listeners == (
         s.console_services['primary'], s.console_services['debug'],
         s.storage_services['data'], s.storage_services['primary'],
-        s.power_services['psu'], s.composite_service,
-        s.machine.instances('power')['psu'], s.machine.consoles['primary'],
-        s.machine.consoles['debug'], s.machine.storages['data'],
-        s.machine.storages['primary'])
+        s.power_services['psu'], s.composite_service, s.input_service,
+        s.video_service, s.network_service)
+    assert s.machine.power.listeners == s.services
 
 
 def test_named_console_is_not_default(make_server):
     s = make_server('[console.x]\ndriver = serial\nport = /dev/ttyS0\n')
-    assert s.machine.default_console is None
+    assert default_instance('console', s.console_services) is None
     assert s.console_list() == [('x', 'serial', False)]
     with pytest.raises(RuntimeError, match='no default console, select one '
                                            'of: x'):
@@ -75,7 +75,7 @@ def test_named_console_is_not_default(make_server):
 def test_no_default_console(make_server):
     s = make_server('[console.a]\ndriver = serial\nport = /dev/ttyS0\n'
                     '[console.b]\ndriver = serial\nport = /dev/ttyS1\n')
-    assert s.machine.default_console is None
+    assert default_instance('console', s.console_services) is None
     assert [default for _, _, default in s.console_list()] == [False, False]
     with pytest.raises(RuntimeError, match='a, b'):
         s.console_lines()

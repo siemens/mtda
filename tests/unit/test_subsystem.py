@@ -16,36 +16,20 @@ import sys
 
 import pytest
 
+from conftest import FakeDriverContext, console_drivers
 from mtda.power.controller import PowerController
 from mtda.subsystem import (Subsystem, SubsystemManager,
                             default_instance, instance_section,
                             instance_sections, lookup)
-from mtda.support.usb import CompositeGadget
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
-
-
-class Agent:
-    """Minimal "mtda" object drivers call back into."""
-
-    power = None
-
-    def __init__(self):
-        self.errors = []
-        self.usb_gadget = CompositeGadget(self)
-
-    def debug(self, level, msg):
-        pass
-
-    def error(self, msg):
-        self.errors.append(msg)
 
 
 class Recorder(PowerController):
     """Power driver recording the calls made by the base class."""
 
-    def __init__(self, mtda, config=None, role=None):
-        super().__init__(mtda, config, role)
+    def __init__(self, ctx, config=None, role=None):
+        super().__init__(ctx, config, role)
         self.calls = []
 
     def pre_configure(self):
@@ -126,13 +110,13 @@ class _IncompletePower(PowerController):
 @pytest.mark.parametrize('cls', [Subsystem, _IncompletePower])
 def test_abstract_methods_enforced(cls):
     with pytest.raises(TypeError):
-        cls(Agent())
+        cls(FakeDriverContext())
 
 
 def test_constructor_stores_config_and_role():
     section = _section('[console.debug]\ndriver = x\nport = /dev/ttyS1\n',
                        'console.debug')
-    driver = Recorder(Agent(), section, 'console')
+    driver = Recorder(FakeDriverContext(), section, 'console')
     assert driver.config == {'driver': 'x', 'port': '/dev/ttyS1'}
     assert driver.parser is section.parser
     assert driver.role == 'console'
@@ -142,7 +126,7 @@ def test_constructor_stores_config_and_role():
 
 
 def test_setup_calls_hooks_in_order():
-    driver = Recorder(Agent(), _section('[power]\na = 1\n', 'power'))
+    driver = Recorder(FakeDriverContext(), _section('[power]\na = 1\n', 'power'))
     driver.setup()
     assert driver.calls == ['pre', ('configure', {'a': '1'}), 'post']
 
@@ -153,9 +137,9 @@ def test_manager_loads_configured_subsystems():
                        '[console]\ndriver = serial\nport = /dev/ttyS0\n'
                        '[console.debug]\ndriver = serial\n'
                        'port = /dev/ttyS1\n')
-    manager = SubsystemManager(Agent())
+    manager = SubsystemManager(FakeDriverContext())
     manager.load(parser)
-    console, debug = manager.consoles['primary'], manager.consoles['debug']
+    console, debug = manager.instances('console')['primary'], manager.instances('console')['debug']
     power = manager.instances('power')['psu']
     assert power.driver == 'shellcmd'
     assert (power.role, power.name) == ('power', 'psu')
@@ -176,11 +160,11 @@ def test_usbf_console_port_follows_order():
     parser = configparser.ConfigParser()
     parser.read_string('[console]\ndriver = usbf\n'
                        '[console.debug]\ndriver = usbf\n')
-    agent = Agent()
+    agent = FakeDriverContext()
     manager = SubsystemManager(agent)
     manager.load(parser)
-    assert manager.consoles['primary'].port == '/dev/ttyGS0'
-    assert manager.consoles['debug'].port == '/dev/ttyGS1'
+    assert manager.instances('console')['primary'].port == '/dev/ttyGS0'
+    assert manager.instances('console')['debug'].port == '/dev/ttyGS1'
     functions = agent.usb_gadget.functions
     assert functions['console:primary']['configured'] is True
     assert functions['console:debug']['configured'] is True
@@ -196,9 +180,9 @@ def test_manager_resolves_driver_config():
 
     parser = configparser.ConfigParser()
     parser.read_string('[console.debug]\ndriver = serial\n')
-    manager = SubsystemManager(Agent(), resolve=resolve)
+    manager = SubsystemManager(FakeDriverContext(), resolve=resolve)
     manager.load(parser)
-    debug = manager.consoles['debug']
+    debug = manager.instances('console')['debug']
     assert calls == [('console', 'debug', 'serial')]
     assert debug.port == '/dev/resolved'
     assert debug.parser is parser
@@ -233,7 +217,7 @@ def test_invalid_storage_sections(section, match):
     with pytest.raises(RuntimeError, match=match):
         instance_sections(parser, 'storage')
     with pytest.raises(RuntimeError, match=match):
-        SubsystemManager(Agent()).load(parser)
+        SubsystemManager(FakeDriverContext()).load(parser)
 
 
 def test_default_instance():
@@ -254,10 +238,10 @@ def test_manager_loads_storages(fake_storages):
     parser = _parser('[storage.data]\ndriver = fake\n'
                      '[power.psu]\ndriver = shellcmd\n'
                      '[storage]\ndriver = fake\n')
-    manager = SubsystemManager(Agent(), resolve=resolve)
+    manager = SubsystemManager(FakeDriverContext(), resolve=resolve)
     manager.load(parser)
-    assert list(manager.storages) == ['data', 'primary']
-    data, default = manager.storages['data'], manager.storages['primary']
+    assert list(manager.instances('storage')) == ['data', 'primary']
+    data, default = manager.instances('storage')['data'], manager.instances('storage')['primary']
     assert (data.role, data.name) == ('storage', 'data')
     assert (default.role, default.name) == ('storage', 'primary')
     assert ('storage', 'data') in calls and ('storage', 'primary') in calls
@@ -268,32 +252,32 @@ def test_manager_loads_storages(fake_storages):
 
 
 def test_manager_without_default_storage(fake_storages):
-    manager = SubsystemManager(Agent())
+    manager = SubsystemManager(FakeDriverContext())
     manager.load(_parser('[storage.b]\ndriver = fake\n'
                          '[storage.a]\ndriver = fake\n'))
-    assert manager.default_instance('storage') is None
+    assert default_instance('storage', manager.instances('storage')) is None
     assert manager.get('storage') is None
-    replacement = Recorder(Agent())
-    manager.set('storage', replacement)
-    assert manager.storages['primary'] is replacement
+    replacement = Recorder(FakeDriverContext())
+    manager._set('storage', replacement)
+    assert manager.instances('storage')['primary'] is replacement
     assert manager.get('storage') is replacement
-    assert manager.default_instance('storage') == 'primary'
-    other = Recorder(Agent())
-    manager.set('storage', other, 'a')
-    assert manager.storages['a'] is other
+    assert default_instance('storage', manager.instances('storage')) == 'primary'
+    other = Recorder(FakeDriverContext())
+    manager._set('storage', other, 'a')
+    assert manager.instances('storage')['a'] is other
     # replaced drivers come last
-    assert list(manager.storages) == ['b', 'primary', 'a']
+    assert list(manager.instances('storage')) == ['b', 'primary', 'a']
 
 
 def test_manager_set_instance_of_plain_subsystem():
     with pytest.raises(ValueError, match='network has no instances'):
-        SubsystemManager(Agent()).set('network', Recorder(Agent()), 'x')
+        SubsystemManager(FakeDriverContext())._set('network', Recorder(FakeDriverContext()), 'x')
 
 
 def test_single_instance_storage_driver():
     parser = _parser('[storage]\ndriver = docker\n'
                      '[storage.data]\ndriver = docker\n')
-    agent = Agent()
+    agent = FakeDriverContext()
     with pytest.raises(RuntimeError, match=r"driver 'docker' supports a "
                        r"single storage, found: \[storage\], "
                        r"\[storage.data\]"):
@@ -306,7 +290,7 @@ def test_single_instance_console_driver():
     with pytest.raises(RuntimeError, match=r"driver 'docker' supports a "
                        r"single console, found: \[console\], "
                        r"\[console.debug\]"):
-        SubsystemManager(Agent()).load(parser)
+        SubsystemManager(FakeDriverContext()).load(parser)
 
 
 def test_single_instance_rejected_by_agent(make_server):
@@ -322,7 +306,7 @@ def test_physical_machine_rejects_virtual_drivers(make_server):
         machine = 'qemu'
         driver = 'virtual'
 
-    backend = PhysicalBackend(Agent())
+    backend = PhysicalBackend(FakeDriverContext())
     with pytest.raises(ValueError, match="power driver 'virtual' requires "
                                          "a qemu machine"):
         backend.resolve('power', 'power', VirtualPower, {})
@@ -345,10 +329,10 @@ def test_unknown_machine_type(make_server):
 def test_machine_backend_wraps_drivers(make_server):
     s = make_server()
     events = []
-    power = Recorder(s)
+    power = Recorder(s.driver_ctx)
     power.activate = lambda: events.append('power on')
     power.deactivate = lambda: events.append('power off')
-    s.machine.set('power', power, 'psu')
+    s.machine.subsystems._set('power', power, 'psu')
     s.machine.backend.activate = lambda: events.append('backend on')
     s.machine.backend.deactivate = lambda: events.append('backend off')
     assert s.start() is True
@@ -371,7 +355,7 @@ def test_manager_loads_network_usbf():
                        'ipv4 = 192.168.10.1/24\n'
                        'dhcp = yes\n'
                        'gateway = no\n')
-    agent = Agent()
+    agent = FakeDriverContext()
     manager = SubsystemManager(agent)
     manager.load(parser)
     net = manager.get('network')
@@ -394,7 +378,7 @@ def test_network_usbf_imports_without_distutils():
 
 
 def test_manager_rejects_missing_driver():
-    manager = SubsystemManager(Agent())
+    manager = SubsystemManager(FakeDriverContext())
     with pytest.raises(RuntimeError, match=r'\[power\.psu\]: no driver '
                                            r'configured'):
         manager.load(_parser('[power.psu]\nfoo = bar\n'))
@@ -403,7 +387,7 @@ def test_manager_rejects_missing_driver():
 
 
 def test_manager_rejects_unknown_driver():
-    manager = SubsystemManager(Agent())
+    manager = SubsystemManager(FakeDriverContext())
     with pytest.raises(RuntimeError,
                        match=r"\[console\]: unknown console driver "
                              r"'does-not-exist'"):
@@ -422,7 +406,7 @@ def test_manager_reports_driver_import_error(monkeypatch):
         raise ImportError('No module named foo')
 
     monkeypatch.setattr(mtda.subsystem, 'lookup', broken_lookup)
-    manager = SubsystemManager(Agent())
+    manager = SubsystemManager(FakeDriverContext())
     with pytest.raises(RuntimeError,
                        match=r"\[power\.psu\]: power driver 'broken' could "
                              r"not be loaded: No module named foo"):
@@ -430,11 +414,11 @@ def test_manager_reports_driver_import_error(monkeypatch):
 
 
 def test_manager_order_and_lifecycle():
-    manager = SubsystemManager(Agent())
-    video = Recorder(Agent())
-    power = Recorder(Agent())
-    manager.set('video', video)
-    manager.set('power', power)
+    manager = SubsystemManager(FakeDriverContext())
+    video = Recorder(FakeDriverContext())
+    power = Recorder(FakeDriverContext())
+    manager._set('video', video)
+    manager._set('power', power)
     assert list(manager) == [power, video]
     events = []
     power.activate = lambda: events.append('power on')
@@ -444,20 +428,20 @@ def test_manager_order_and_lifecycle():
     manager.activate()
     manager.deactivate()
     assert events == ['power on', 'video on', 'video off', 'power off']
-    manager.set('video', None)
+    manager._set('video', None)
     assert manager.get('video') is None
 
 
 def test_manager_probe_failure():
-    agent = Agent()
+    agent = FakeDriverContext()
     manager = SubsystemManager(agent)
-    manager.set('power', Recorder(agent, {'probe': 'no'}))
+    manager._set('power', Recorder(agent, {'probe': 'no'}))
     assert manager.probe() is False
     assert agent.errors == ['probe of the power (None) failed!']
 
 
 def test_create_driver_with_role_and_name():
-    manager = SubsystemManager(Agent())
+    manager = SubsystemManager(FakeDriverContext())
     section = _section('[console.debug]\ndriver = serial\n'
                        'port = /dev/ttyS1\n', 'console.debug')
     console = manager.create('console', section, 'console', 'debug')
@@ -467,15 +451,15 @@ def test_create_driver_with_role_and_name():
 
 def test_server_exposes_drivers(make_server):
     s = make_server('[power.psu]\ndriver = shellcmd\n')
-    psu = s.machine.instances('power')['psu']
+    psu = s.power_services['psu'].driver
     assert psu.driver == 'shellcmd'
     assert s.power_services['psu'].driver is psu
     assert not hasattr(s, 'power')
-    assert s.machine.consoles == {}
+    assert console_drivers(s) == {}
 
 
 def test_no_video_console_driver():
-    manager = SubsystemManager(Agent())
+    manager = SubsystemManager(FakeDriverContext())
     with pytest.raises(RuntimeError,
                        match=r"\[console\.video\]: unknown console driver "
                              r"'video'"):
@@ -485,7 +469,7 @@ def test_no_video_console_driver():
 
 def test_server_start_fails_on_probe(make_server, capsys):
     s = make_server()
-    s.machine.set('power', Recorder(s, {'probe': 'no'}), 'psu')
+    s.machine.subsystems._set('power', Recorder(s.driver_ctx, {'probe': 'no'}), 'psu')
     assert s.start() is False
     assert 'probe of the power.psu' in capsys.readouterr().err
 
@@ -497,7 +481,7 @@ def test_shellcmd_logs_errors_on_failure(make_server, capsys, monkeypatch):
                     'on-cmd = /bin/true\n'
                     'off-cmd = /bin/true\n'
                     'check-on = /bin/true\n')
-    power = s.machine.instances('power')['psu']
+    power = s.power_services['psu'].driver
 
     def fail_proc(cmd, shell=True, capture_output=True):
         return subprocess.CompletedProcess(cmd, 2, stdout=b'', stderr=b'device failure')
@@ -533,16 +517,16 @@ class Needs(Recorder):
 
 
 def test_devices_default_empty():
-    assert Recorder(Agent()).devices() == []
+    assert Recorder(FakeDriverContext()).devices() == []
 
 
 def test_wait_for_devices_created_during_wait(tmp_path):
     import threading
-    agent = Agent()
+    agent = FakeDriverContext()
     manager = SubsystemManager(agent)
     first, second = tmp_path / 'ttyUSB0', tmp_path / 'sda'
-    manager.set('power', Needs(agent, [str(first)]), 'a')
-    manager.set('power', Needs(agent, [str(second)]), 'b')
+    manager._set('power', Needs(agent, [str(first)]), 'a')
+    manager._set('power', Needs(agent, [str(second)]), 'b')
     timers = [threading.Timer(0.05, first.write_bytes, (b'',)),
               threading.Timer(0.1, second.write_bytes, (b'',))]
     for timer in timers:
@@ -556,13 +540,13 @@ def test_wait_for_devices_created_during_wait(tmp_path):
 
 
 def test_wait_for_devices_missing(tmp_path):
-    agent = Agent()
+    agent = FakeDriverContext()
     manager = SubsystemManager(agent)
     present = tmp_path / 'present'
     present.write_bytes(b'')
     missing = str(tmp_path / 'missing')
-    manager.set('power', Needs(agent, [str(present)]), 'a')
-    manager.set('power', Needs(agent, [missing]), 'b')
+    manager._set('power', Needs(agent, [str(present)]), 'a')
+    manager._set('power', Needs(agent, [missing]), 'b')
     assert manager.wait_for_devices(0.1) is False
     assert agent.errors == [f'device {missing} of the power.b (None) '
                             'not found after 0.1s']
@@ -570,11 +554,11 @@ def test_wait_for_devices_missing(tmp_path):
 
 def test_wait_for_devices_deduplicated(tmp_path, monkeypatch):
     import mtda.subsystem
-    agent = Agent()
+    agent = FakeDriverContext()
     manager = SubsystemManager(agent)
     path = str(tmp_path / 'ttyUSB0')
-    manager.set('power', Needs(agent, [path]), 'a')
-    manager.set('power', Needs(agent, [path]), 'b')
+    manager._set('power', Needs(agent, [path]), 'a')
+    manager._set('power', Needs(agent, [path]), 'b')
     calls = []
     monkeypatch.setattr(mtda.subsystem, 'wait_for_paths',
                         lambda paths, timeout, debug: calls.append(paths)
@@ -590,18 +574,18 @@ def test_wait_for_devices_without_devices(monkeypatch):
     import mtda.subsystem
     monkeypatch.setattr(mtda.subsystem, 'wait_for_paths',
                         lambda *args: pytest.fail('not expected'))
-    agent = Agent()
+    agent = FakeDriverContext()
     manager = SubsystemManager(agent)
-    manager.set('power', Needs(agent), 'a')
+    manager._set('power', Needs(agent), 'a')
     assert manager.wait_for_devices(30) is True
 
 
 def test_activation_failure_deactivates_activated_drivers():
-    agent = Agent()
+    agent = FakeDriverContext()
     manager = SubsystemManager(agent)
     power, video = Recorder(agent), Recorder(agent)
-    manager.set('power', power, 'psu')
-    manager.set('video', video)
+    manager._set('power', power, 'psu')
+    manager._set('video', video)
 
     def fail():
         raise subprocess.CalledProcessError(1, 'dmsetup')
@@ -616,24 +600,24 @@ def test_activation_failure_deactivates_activated_drivers():
 
 
 def test_activation_returning_false_fails():
-    agent = Agent()
+    agent = FakeDriverContext()
     manager = SubsystemManager(agent)
     power = Recorder(agent)
     power.activate = lambda: False
-    manager.set('power', power, 'psu')
+    manager._set('power', power, 'psu')
     assert manager.activate() is False
     assert agent.errors == ['activation of the power.psu (None) failed!']
 
 
 def test_server_start_fails_on_driver_activation(make_server, capsys):
     s = make_server()
-    psu = Recorder(s)
+    psu = Recorder(s.driver_ctx)
 
     def fail():
         raise RuntimeError('no such device')
 
     psu.activate = fail
-    s.machine.set('power', psu, 'psu')
+    s.machine.subsystems._set('power', psu, 'psu')
     assert s.start() is False
     assert 'activation of the power.psu' in capsys.readouterr().err
 
@@ -643,31 +627,31 @@ def test_server_start_waits_for_devices(make_server, tmp_path, capsys):
     s.device_wait_timeout = 0
     missing = str(tmp_path / 'ttyUSB0')
     psu = Needs(s, [missing])
-    s.machine.set('power', psu, 'psu')
+    s.machine.subsystems._set('power', psu, 'psu')
     assert s.start() is False
     assert psu.probed is False
     assert f'device {missing} of the power.psu' in capsys.readouterr().err
 
 
 def test_serial_console_devices():
-    manager = SubsystemManager(Agent())
+    manager = SubsystemManager(FakeDriverContext())
     manager.load(_parser('[console]\ndriver = serial\n'
                          '[console.debug]\ndriver = serial\n'
                          'port = /dev/ttyS1\n'
                          '[console.usb]\ndriver = usbf\n'))
-    assert manager.consoles['primary'].devices() == ['/dev/ttyUSB0']
-    assert manager.consoles['debug'].devices() == ['/dev/ttyS1']
+    assert manager.instances('console')['primary'].devices() == ['/dev/ttyUSB0']
+    assert manager.instances('console')['debug'].devices() == ['/dev/ttyS1']
     # hotplugged consoles may show up at any time
-    assert manager.consoles['usb'].devices() == []
-    manager.consoles['debug'].hotplug = True
-    assert manager.consoles['debug'].devices() == []
+    assert manager.instances('console')['usb'].devices() == []
+    manager.instances('console')['debug'].hotplug = True
+    assert manager.instances('console')['debug'].devices() == []
 
 
 def test_ustreamer_devices(tmp_path):
-    manager = SubsystemManager(Agent())
+    manager = SubsystemManager(FakeDriverContext())
     manager.load(_parser('[video]\ndriver = ustreamer\n'))
     assert manager.get('video').devices() == ['/dev/video0']
-    manager = SubsystemManager(Agent())
+    manager = SubsystemManager(FakeDriverContext())
     manager.load(_parser('[video]\ndriver = ustreamer\n'
                          'device = /dev/video2\n'))
     video = manager.get('video')
@@ -699,9 +683,9 @@ def usbf_commands(monkeypatch):
 
 
 def _usbf_storage(text):
-    manager = SubsystemManager(Agent())
+    manager = SubsystemManager(FakeDriverContext())
     manager.load(_parser(text))
-    return list(manager.storages.values())[0]
+    return list(manager.instances('storage').values())[0]
 
 
 def test_usbf_storage_devices(usbf_commands, tmp_path):
@@ -725,7 +709,7 @@ def test_usbf_cow_set_up_on_activation(usbf_commands, tmp_path):
     assert usbf_commands == []
     assert storage.file == '/dev/mapper/mtda-cow-data'
     assert storage.base_device == '/dev/sda'
-    assert storage.mtda.usb_gadget._storages['data']['file'] == \
+    assert storage.ctx.usb_gadget._storages['data']['file'] == \
         '/dev/mapper/mtda-cow-data'
     storage.activate()
     assert usbf_commands == [
@@ -753,3 +737,95 @@ def test_usbf_cow_activation_failure(usbf_commands, monkeypatch):
     with pytest.raises(subprocess.CalledProcessError):
         storage.activate()
     assert cleanups == ['cleanup', 'cleanup']
+
+
+# -- driver context ----------------------------------------------------------
+
+def test_driver_context_members():
+    from mtda.subsystem import DriverContext
+    logged, created = [], []
+
+    def gadget():
+        created.append('gadget')
+        return 'gadget'
+
+    ctx = DriverContext(lambda level, msg: logged.append((level, msg)),
+                        lambda msg: logged.append(msg), gadget)
+    ctx.debug(2, 'hello')
+    ctx.error('oops')
+    assert logged == [(2, 'hello'), 'oops']
+    # the gadget is only created when used
+    assert created == []
+    assert ctx.usb_gadget == 'gadget'
+    assert created == ['gadget']
+    # nothing else of the agent
+    for name in ('notify_write', 'publish', 'target_on', 'keyboard'):
+        assert not hasattr(ctx, name)
+
+
+def test_server_gives_drivers_the_context(make_server):
+    from mtda.subsystem import DriverContext
+    s = make_server('[power.psu]\ndriver = shellcmd\non-cmd = true\n'
+                    'off-cmd = true\n')
+    assert isinstance(s.driver_ctx, DriverContext)
+    assert s.power_services['psu'].driver.ctx is s.driver_ctx
+    assert s.machine.backend.ctx is s.driver_ctx
+    assert s.usb_gadget is s.driver_ctx.usb_gadget
+    assert s.usb_gadget.ctx is s.driver_ctx
+    assert not hasattr(s, 'notify_write')
+
+
+def test_assistant_gets_the_agent(monkeypatch):
+    import mtda.subsystem
+
+    class FakeAssistant(Recorder):
+        kind = 'assistant'
+        driver = 'fake'
+
+    lookup = mtda.subsystem.lookup
+    monkeypatch.setattr(
+        mtda.subsystem, 'lookup',
+        lambda kind, driver: FakeAssistant
+        if (kind, driver) == ('assistant', 'fake') else lookup(kind, driver))
+    ctx, agent = FakeDriverContext(), object()
+    manager = SubsystemManager(ctx, agent=agent)
+    manager.load(_parser('[assistant]\ndriver = fake\n'
+                         '[power.psu]\ndriver = shellcmd\n'))
+    # homekit uses the agent API: documented exception
+    assert manager.get('assistant').ctx is agent
+    assert manager.instances('power')['psu'].ctx is ctx
+
+
+# -- progress of storage writes ----------------------------------------------
+
+def test_storage_driver_reports_writes_to_its_owner():
+    from mtda.storage.controller import StorageController
+
+    class Storage(StorageController):
+        def write(self, data):
+            self.notify_write(size=len(data))
+
+    # only the progress reporting is used
+    Storage.__abstractmethods__ = frozenset()
+    storage = Storage(FakeDriverContext())
+    # no owner: ignored
+    storage.write(b'abc')
+    progress = []
+    storage.on_write = lambda **kwargs: progress.append(kwargs)
+    storage.write(b'abc')
+    storage.notify_write(seek=4, mapped=8)
+    assert progress == [{'size': 3, 'seek': 0, 'mapped': 0},
+                        {'size': 0, 'seek': 4, 'mapped': 8}]
+
+
+def test_storage_service_receives_write_progress(make_server):
+    from conftest import FakeStorage, attach_storage
+    s = make_server()
+    driver = FakeStorage(s.driver_ctx)
+    service = attach_storage(s, driver, 'data')
+    progress = []
+    service.writer.notify_write = \
+        lambda **kwargs: progress.append(kwargs)
+    assert driver.on_write == service.notify_write
+    driver.on_write(size=3, seek=0, mapped=0)
+    assert progress == [{'size': 3, 'seek': 0, 'mapped': 0}]

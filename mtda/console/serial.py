@@ -19,8 +19,8 @@ from mtda.console.interface import ConsoleInterface
 
 class SerialConsole(ConsoleInterface, driver='serial'):
 
-    def __init__(self, mtda, config=None, role=None):
-        super().__init__(mtda, config, role)
+    def __init__(self, ctx, config=None, role=None):
+        super().__init__(ctx, config, role)
         self.ser = None
         self.port = "/dev/ttyUSB0"
         self.rate = 115200
@@ -29,7 +29,7 @@ class SerialConsole(ConsoleInterface, driver='serial'):
 
     """ Configure this console from the provided configuration"""
     def configure(self, conf):
-        self.mtda.debug(3, "console.serial.configure()")
+        self.ctx.debug(3, "console.serial.configure()")
 
         if 'port' in conf:
             self.port = conf['port']
@@ -43,7 +43,7 @@ class SerialConsole(ConsoleInterface, driver='serial'):
         return [self.port]
 
     def probe(self):
-        self.mtda.debug(3, "console.serial.probe()")
+        self.ctx.debug(3, "console.serial.probe()")
 
         result = True
         if self.hotplug is False:
@@ -53,31 +53,31 @@ class SerialConsole(ConsoleInterface, driver='serial'):
             self.ser.port = self.port
             self.ser.baudrate = self.rate
         else:
-            self.mtda.debug(1, "console.serial."
-                               f"probe(): {self.port} does not exist")
+            self.ctx.debug(1, "console.serial."
+                              f"probe(): {self.port} does not exist")
 
-        self.mtda.debug(3, f"console.serial.probe(): {result}")
+        self.ctx.debug(3, f"console.serial.probe(): {result}")
         return result
 
     def open(self):
-        self.mtda.debug(3, "console.serial.open()")
+        self.ctx.debug(3, "console.serial.open()")
 
         if self.ser is not None:
             if self.opened is False:
                 self.ser.open()
                 self.opened = True
             else:
-                self.mtda.debug(4, "console.serial.open(): already opened")
+                self.ctx.debug(4, "console.serial.open(): already opened")
         else:
-            self.mtda.debug(0, "serial console not setup!")
+            self.ctx.debug(0, "serial console not setup!")
 
         result = self.opened
 
-        self.mtda.debug(3, f"console.serial.open(): {str(result)}")
+        self.ctx.debug(3, f"console.serial.open(): {str(result)}")
         return result
 
     def close(self):
-        self.mtda.debug(3, "console.serial.close()")
+        self.ctx.debug(3, "console.serial.close()")
 
         if self.opened is True:
             if self.ser is not None:
@@ -85,43 +85,43 @@ class SerialConsole(ConsoleInterface, driver='serial'):
                 self.ser.close()
                 self.opened = False
             else:
-                self.mtda.debug(0, "lost handle of opened serial console!")
+                self.ctx.debug(0, "lost handle of opened serial console!")
         else:
-            self.mtda.debug(4, "console.serial.close(): already closed")
+            self.ctx.debug(4, "console.serial.close(): already closed")
 
         result = self.opened is False
-        self.mtda.debug(3, f"console.serial.close(): {result}")
+        self.ctx.debug(3, f"console.serial.close(): {result}")
         return result
 
     """ Return number of pending bytes to read"""
     def pending(self):
-        self.mtda.debug(3, "console.serial.pending()")
+        self.ctx.debug(3, "console.serial.pending()")
 
         result = 0
         if self.ser is not None and self.opened is True:
             result = self.ser.inWaiting()
 
-        self.mtda.debug(3, f"console.serial.pending(): {str(result)}")
+        self.ctx.debug(3, f"console.serial.pending(): {str(result)}")
         return result
 
     """ Read bytes from the console"""
     def read(self, n=1):
-        self.mtda.debug(3, "console.serial.read()")
+        self.ctx.debug(3, "console.serial.read()")
 
         result = None
         if self.ser is not None and self.opened is True:
             result = self.ser.read(n)
 
-        self.mtda.debug(3, f"console.serial.read(): {str(result)}")
+        self.ctx.debug(3, f"console.serial.read(): {str(result)}")
         return result
 
     """ Write to the console"""
     def write(self, data):
-        self.mtda.debug(3, f"console.serial.write(data={str(data)})")
+        self.ctx.debug(3, f"console.serial.write(data={str(data)})")
 
         result = None
         if self.ser is not None and self.opened is True:
             result = self.ser.write(data)
 
-        self.mtda.debug(3, f"console.serial.write(): {str(result)}")
+        self.ctx.debug(3, f"console.serial.write(): {str(result)}")
         return result

@@ -59,9 +59,12 @@ class VideoController(Subsystem, kind='video'):
         raise NotImplementedError(f'{self.driver} video cannot be '
                                   'streamed')
 
-    def connect(self, session=None):
+    def connect(self, session=None, input=None):
         """Open a RFB (VNC) connection to the video for session: returns
         a connected socket the RFB traffic of a client is relayed through
-        (see VideoService.tunnel())."""
+        (see VideoService.tunnel()). The key and pointer events of the
+        client are sent to input (an InputSink: press() and move(), None
+        drops them) unless the RFB server of the video handles them
+        itself."""
         raise NotImplementedError(f'{self.driver} video cannot be '
                                   'tunneled')

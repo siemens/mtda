@@ -16,8 +16,8 @@
 # MJPEG stream are sent as Tight JPEG rectangles when the client supports
 # them (the JPEG data is passed through), as Raw rectangles otherwise. The
 # key and pointer events of the client are sent to the keyboard and mouse
-# of the target (the input of sessions locked out of the target is ignored
-# by the agent).
+# of the target through an input sink (see mtda.services.input.InputSink:
+# the input of sessions locked out of the target is dropped there).
 
 # System imports
 import array
@@ -417,17 +417,21 @@ class RfbBridgeSession:
     """RFB 3.8 server (no authentication) on sock showing the frames of a
     video (frames: a MjpegStreamFrames or object with get() and close())
     and sending the input of the client to the keyboard and mouse of the
-    target through the agent (server) on behalf of session.
+    target through input (an object with press(key, ctrl, shift, alt,
+    meta, session) and move(x, y, buttons, session) such as an InputSink;
+    None drops the input) on behalf of session. debug(level, msg) logs.
 
     The framebuffer has the size of the first frame (resolution if there
     is none yet): it is resized when the frames change size and the client
     supports it, they are scaled otherwise. A black frame is shown while
     there is no video."""
 
-    def __init__(self, sock, server, session, frames,
-                 resolution=DEFAULT_RESOLUTION, name=DESKTOP_NAME):
+    def __init__(self, sock, input, session, frames,
+                 resolution=DEFAULT_RESOLUTION, name=DESKTOP_NAME,
+                 debug=None):
         self.sock = sock
-        self.server = server
+        self.input = input
+        self._debug = debug
         self.session = session
         self.frames = frames
         self.width, self.height = resolution
@@ -444,9 +448,8 @@ class RfbBridgeSession:
         self._black = None
 
     def debug(self, level, msg):
-        debug = getattr(self.server, 'debug', None)
-        if debug is not None:
-            debug(level, f"video.vnc: {msg}")
+        if self._debug is not None:
+            self._debug(level, f"video.vnc: {msg}")
 
     # -- connection --------------------------------------------------------
 
@@ -611,16 +614,18 @@ class RfbBridgeSession:
                 self.debug(1, f"input of {self.session} failed: {e}")
 
     def _input_event(self, event):
+        if self.input is None:
+            return
         if event[0] == 'key':
             _, key, ctrl, shift, alt, meta = event
-            self.server.keyboard_press(key, 1, ctrl, shift, alt, meta,
-                                       session=self.session)
+            self.input.press(key, ctrl, shift, alt, meta,
+                             session=self.session)
         else:
             _, x, y, mask = event
             nx = max(0.0, min(1.0, x / max(1, self.width - 1)))
             ny = max(0.0, min(1.0, y / max(1, self.height - 1)))
-            self.server.mouse_move(nx, ny, mouse_buttons(mask),
-                                   session=self.session)
+            self.input.move(nx, ny, mouse_buttons(mask),
+                            session=self.session)
 
     # -- frames ------------------------------------------------------------
 
@@ -703,11 +708,13 @@ class RfbBridgeSession:
         return buf.getvalue()
 
 
-def open_rfb_socket(server, session, frames, resolution=DEFAULT_RESOLUTION):
+def open_rfb_socket(input, session, frames, resolution=DEFAULT_RESOLUTION,
+                    debug=None):
     """Serve a RfbBridgeSession on one end of a socket pair (from a thread
     of its own), returns the other end."""
     agent_end, client_end = socket.socketpair()
-    bridge = RfbBridgeSession(agent_end, server, session, frames, resolution)
+    bridge = RfbBridgeSession(agent_end, input, session, frames, resolution,
+                              debug=debug)
     threading.Thread(target=bridge.run, daemon=True,
                      name='rfb-bridge').start()
     return client_end

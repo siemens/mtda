@@ -16,6 +16,7 @@ import threading
 import time
 
 import pytest
+from conftest import storage_drivers
 
 import mtda.constants as CONSTS
 from mtda.exceptions import PowerError
@@ -327,14 +328,14 @@ def qemu_server(make_server, tmp_path, monkeypatch):
     monkeypatch.setattr('mtda.storage.qemu.usb_storage_detach', detach)
     monkeypatch.setattr('mtda.storage.qemu.usb_storage_attached',
                         is_attached)
-    for storage in s.machine.storages.values():
+    for storage in storage_drivers(s).values():
         storage.qmp = FakeQmp()
     return s, attached
 
 
 def test_storage_attached_again_after_restart(qemu_server):
     s, attached = qemu_server
-    storage = s.storage
+    storage = s.storage_service.driver
     storage.activate()
     assert attached == [('usb-storage', 'shared.img', 100)]
     storage.before_target_start()
@@ -356,7 +357,7 @@ def test_storage_attached_again_after_restart(qemu_server):
 
 def test_storage_kept_when_qemu_was_not_restarted(qemu_server):
     s, attached = qemu_server
-    storage = s.storage
+    storage = s.storage_service.driver
     storage.activate()
     # the QMP connection dropped (and reconnected) but qemu kept running:
     # the device is still there and must not be added again
@@ -368,7 +369,7 @@ def test_storage_kept_when_qemu_was_not_restarted(qemu_server):
 
 def test_storage_attach_failure_cancels_power_on(qemu_server, monkeypatch):
     s, attached = qemu_server
-    storage = s.storage
+    storage = s.storage_service.driver
     storage.activate()
     storage.qmp.restart()
     monkeypatch.setattr('mtda.storage.qemu.usb_storage_attach',
@@ -379,29 +380,31 @@ def test_storage_attach_failure_cancels_power_on(qemu_server, monkeypatch):
 
 def test_second_storage_uses_its_own_device(qemu_server):
     s, attached = qemu_server
-    data = s.machine.storages['data']
-    assert data in s.machine.power.listeners
-    assert data.qmp is not s.storage.qmp
+    data = s.storage_services['data'].driver
+    # its service is a listener and forwards the hooks to it
+    assert s.storage_services['data'] in s.machine.power.listeners
+    assert s.storage_services['data'].drivers == (data,)
+    assert data.qmp is not s.storage_service.driver.qmp
     data.activate()
     assert attached == [('usb-storage-data', 'data.img', 101)]
-    s.storage.activate()
+    s.storage_service.driver.activate()
     assert attached[-1] == ('usb-storage', 'shared.img', 100)
 
     # qemu was restarted: each storage is attached again on its own
     data.qmp.restart()
     data.before_target_start()
     assert attached[-1] == ('usb-storage-data', 'data.img', 101)
-    s.storage.before_target_start()
+    s.storage_service.driver.before_target_start()
     assert len(attached) == 3
 
     assert data.to_host() is True
     assert attached[-1] == ('-usb-storage-data',)
-    assert s.storage.status() == CONSTS.STORAGE.ON_TARGET
+    assert s.storage_service.driver.status() == CONSTS.STORAGE.ON_TARGET
 
 
 def test_storage_kept_when_qemu_cannot_be_queried(qemu_server):
     s, attached = qemu_server
-    storage = s.storage
+    storage = s.storage_service.driver
     storage.activate()
     storage.qmp.alive = False
     # not handed over to the host: the target may still use it

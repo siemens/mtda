@@ -19,7 +19,23 @@ class StorageController(Subsystem, kind='storage'):
     """Driver of a shared storage: switches it between the host and the
     target and tells what it holds (medium()) when it is attached to the
     host. Writing, mounting, exporting and inspecting the medium is done
-    by the storage service (mtda.services.storage)."""
+    by the storage service (mtda.services.storage).
+
+    Drivers writing images report their progress with notify_write(),
+    forwarded to on_write (set by the storage service owning the
+    driver)."""
+
+    # called with the progress of writes (size, seek, mapped), set by the
+    # storage service owning the driver
+    on_write = None
+
+    def notify_write(self, size=0, seek=0, mapped=0):
+        """Report the progress of a write to the owner of the driver (if
+        any): size bytes written, seek bytes skipped, mapped bytes of the
+        image (bmap)."""
+        on_write = self.on_write
+        if on_write is not None:
+            on_write(size=size, seek=seek, mapped=mapped)
 
     @abc.abstractmethod
     def close(self):

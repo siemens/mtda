@@ -19,8 +19,8 @@ from mtda.power.controller import PowerController
 
 class AnelPowerController(PowerController, driver='anel'):
 
-    def __init__(self, mtda, config=None, role=None):
-        super().__init__(mtda, config, role)
+    def __init__(self, ctx, config=None, role=None):
+        super().__init__(ctx, config, role)
         self._host = None
         self._plug = None
         self._user = "admin"
@@ -81,7 +81,7 @@ class AnelPowerController(PowerController, driver='anel'):
         try:
             result = self._receive().split(':')[5+self._plug].rsplit(',', 1)[1]
         except TimeoutError:
-            self.mtda.debug(3, "power.anel._switch(): TimeoutError")
+            self.ctx.debug(3, "power.anel._switch(): TimeoutError")
 
         if result == "0":
             self._status = self.POWER_OFF

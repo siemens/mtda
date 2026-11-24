@@ -28,8 +28,8 @@ class GpioPowerController(PowerController, driver='gpio'):
     HIGH = 1
     LOW = 0
 
-    def __init__(self, mtda, config=None, role=None):
-        super().__init__(mtda, config, role)
+    def __init__(self, ctx, config=None, role=None):
+        super().__init__(ctx, config, role)
         self.dev = None
         self.lines = []
         self.gpiopair = []
@@ -40,7 +40,7 @@ class GpioPowerController(PowerController, driver='gpio'):
         self.reset = self.LOW
 
     def configure(self, conf):
-        self.mtda.debug(3, "power.gpio.configure()")
+        self.ctx.debug(3, "power.gpio.configure()")
 
         result = None
 
@@ -61,11 +61,11 @@ class GpioPowerController(PowerController, driver='gpio'):
                     )
                 self.gpiopair.append((parts[0], parts[1]))
 
-        self.mtda.debug(3, f"power.gpio.configure(): {result}")
+        self.ctx.debug(3, f"power.gpio.configure(): {result}")
         return result
 
     def probe(self):
-        self.mtda.debug(3, "power.gpio.probe()")
+        self.ctx.debug(3, "power.gpio.probe()")
 
         result = False
 
@@ -74,8 +74,8 @@ class GpioPowerController(PowerController, driver='gpio'):
 
         for chipname, pin in self.gpiopair:
             pin = int(pin)
-            self.mtda.debug(3, "power.gpio.probe(): "
-                               f"chip {chipname} pin {pin}")
+            self.ctx.debug(3, "power.gpio.probe(): "
+                              f"chip {chipname} pin {pin}")
             if GPIOD_V2 is True:
                 config = {
                     pin: gpiod.LineSettings(direction=Direction.OUTPUT)
@@ -92,20 +92,20 @@ class GpioPowerController(PowerController, driver='gpio'):
             try:
                 if GPIOD_V2 is False:
                     if not line.is_used():
-                        self.mtda.debug(3, "power.gpio line is free for use")
+                        self.ctx.debug(3, "power.gpio line is free for use")
                         line.request(consumer='mtda',
                                      type=gpiod.LINE_REQ_DIR_OUT)
                     else:
                         raise ValueError("GPIO line is in use by another service")
             except Exception as e:
-                self.mtda.debug(3, f"GPIO line request failed: {e}")
+                self.ctx.debug(3, f"GPIO line request failed: {e}")
 
         result = True
-        self.mtda.debug(3, f"power.gpio.probe(): {result}")
+        self.ctx.debug(3, f"power.gpio.probe(): {result}")
         return result
 
     def on(self):
-        self.mtda.debug(3, "power.gpio.on()")
+        self.ctx.debug(3, "power.gpio.on()")
 
         result = False
 
@@ -116,11 +116,11 @@ class GpioPowerController(PowerController, driver='gpio'):
                 line.set_value(self.trigger)
         result = self.status() == self.POWER_ON
 
-        self.mtda.debug(3, f"power.gpio.on(): {result}")
+        self.ctx.debug(3, f"power.gpio.on(): {result}")
         return result
 
     def off(self):
-        self.mtda.debug(3, "power.gpio.off()")
+        self.ctx.debug(3, "power.gpio.off()")
 
         result = False
 
@@ -131,11 +131,11 @@ class GpioPowerController(PowerController, driver='gpio'):
                 line.set_value(self.reset)
         result = self.status() == self.POWER_OFF
 
-        self.mtda.debug(3, f"power.gpio.off(): {result}")
+        self.ctx.debug(3, f"power.gpio.off(): {result}")
         return result
 
     def status(self):
-        self.mtda.debug(3, "power.gpio.status()")
+        self.ctx.debug(3, "power.gpio.status()")
 
         first = True
         result = self.POWER_UNSURE
@@ -149,12 +149,12 @@ class GpioPowerController(PowerController, driver='gpio'):
                 value = self.POWER_ON
             else:
                 value = self.POWER_OFF
-            self.mtda.debug(3, f"power.gpio.status: line {line} is {value}")
+            self.ctx.debug(3, f"power.gpio.status: line {line} is {value}")
             if first is True:
                 first = False
                 result = value
             elif value != result:
                 result = self.POWER_UNSURE
 
-        self.mtda.debug(3, f"power.gpio.status(): {result}")
+        self.ctx.debug(3, f"power.gpio.status(): {result}")
         return result

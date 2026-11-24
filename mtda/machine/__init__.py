@@ -25,25 +25,39 @@ class Machine:
     mtda.machine.backend), the drivers of its subsystems and its power
     (see mtda.machine.power).
 
+    The machine creates the drivers (load()) and runs their device
+    lifecycle (device wait, probe(), activate(), deactivate()): it owns
+    their lifetime, the services of the agent own their use. It has no
+    getters for the drivers: load() returns them once, to the server
+    which hands them to the services (see Server._build_services()).
+
     The backend resolves the configuration of each driver before it is
     created and is activated before the drivers (deactivated after
-    them)."""
+    them).
 
-    def __init__(self, mtda):
+    The backend and the drivers get the driver context (ctx, see
+    mtda.subsystem.DriverContext), not the agent: the machine keeps the
+    agent (mtda) for its power and the device wait timeout only (and
+    gives it to the assistant driver, the documented exception)."""
+
+    def __init__(self, mtda, ctx):
         # imported here: mtda.subsystem imports mtda.machine.power
         from mtda.subsystem import SubsystemManager
 
         self.mtda = mtda
+        self.ctx = ctx
         self.type = 'physical'
-        self.backend = lookup_backend(self.type)(mtda)
+        self.backend = lookup_backend(self.type)(ctx)
         self.power = MachinePower(mtda, self)
-        self.subsystems = SubsystemManager(mtda, self.power,
-                                           resolve=self._resolve)
+        self.subsystems = SubsystemManager(ctx, resolve=self._resolve,
+                                           agent=mtda)
 
     def load(self, parser):
-        """Create the backend and drivers from the configuration."""
+        """Create the backend and drivers from the configuration, returns
+        the drivers (see mtda.subsystem.Drivers): the machine runs their
+        device lifecycle, the services of the agent own their use."""
         type = parser.get('machine', 'type', fallback='physical')
-        backend = lookup_backend(type)(self.mtda)
+        backend = lookup_backend(type)(self.ctx)
         if parser.has_section('machine'):
             defaults = parser.defaults()
             own = getattr(parser, '_sections', {}).get('machine', ())
@@ -59,51 +73,10 @@ class Machine:
         self.backend = backend
         self.backend.configure(parser)
         self.subsystems.load(parser, resolve=self._resolve)
+        return self.subsystems.drivers()
 
     def _resolve(self, kind, name, driver_cls, conf):
         return self.backend.resolve(kind, name, driver_cls, conf)
-
-    # -- drivers -------------------------------------------------------------
-
-    def get(self, kind):
-        """Driver of a kind of subsystem, of its default instance for
-        subsystems having instances (consoles, storages)."""
-        return self.subsystems.get(kind)
-
-    def set(self, kind, driver, name=None):
-        """Set the driver of a kind of subsystem, of its name instance (the
-        default one if None) for subsystems having instances."""
-        self.subsystems.set(kind, driver, name)
-
-    def instances(self, kind):
-        """Drivers of the instances of a kind of subsystem by name, in
-        configuration order."""
-        return self.subsystems.instances(kind)
-
-    def default_instance(self, kind):
-        """Name of the default instance of a kind of subsystem (configured
-        in [<kind>]), None if there is none."""
-        return self.subsystems.default_instance(kind)
-
-    @property
-    def consoles(self):
-        """Console drivers by name, in configuration order."""
-        return self.instances('console')
-
-    @property
-    def default_console(self):
-        """Name of the default console, None if there is none."""
-        return self.default_instance('console')
-
-    @property
-    def storages(self):
-        """Storage drivers by name, in configuration order."""
-        return self.instances('storage')
-
-    @property
-    def default_storage(self):
-        """Name of the default storage, None if there is none."""
-        return self.default_instance('storage')
 
     # -- life cycle ----------------------------------------------------------
 
@@ -126,17 +99,17 @@ class Machine:
             started = self.backend.activate()
         except (OSError, RuntimeError, ValueError,
                 subprocess.CalledProcessError) as e:
-            self.mtda.error(f"{self.type} machine: {e}")
+            self.ctx.error(f"{self.type} machine: {e}")
             started = False
         if started is False:
-            self.mtda.error(f"{self.type} machine could not be started!")
+            self.ctx.error(f"{self.type} machine could not be started!")
             return False
         if self.subsystems.activate() is False:
             try:
                 self.backend.deactivate()
             except (OSError, RuntimeError, ValueError,
                     subprocess.CalledProcessError) as e:
-                self.mtda.error(f"{self.type} machine: {e}")
+                self.ctx.error(f"{self.type} machine: {e}")
             return False
         return True
 

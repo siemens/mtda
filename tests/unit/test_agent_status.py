@@ -26,8 +26,8 @@ from mtda.state import LeaseInfo
 @pytest.fixture
 def server(running_server):
     s = running_server
-    attach_storage(s, FakeStorage(s))
-    attach_storage(s, FakeStorage(s), 'data')
+    attach_storage(s, FakeStorage(s.driver_ctx))
+    attach_storage(s, FakeStorage(s.driver_ctx), 'data')
     s.state.set_storage('primary', location=CONSTS.STORAGE.ON_HOST)
     s.state.set_storage('data', location=CONSTS.STORAGE.ON_TARGET)
     return s
@@ -53,7 +53,7 @@ def test_outlets_listed(make_server, fake_powers):
                     '[power.probe]\ndriver = fake\nfollow = no\n'
                     'extern = yes\n')
     assert s.start() is True
-    s.machine.instances('power')['probe'].state = CONSTS.POWER.ON
+    s.power_services['probe'].driver.state = CONSTS.POWER.ON
     s.machine.power.refresh()
     states = {(c['kind'], c['name'], c['driver']): c['state']
               for c in s.agent_status()}

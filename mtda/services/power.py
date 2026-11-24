@@ -12,9 +12,8 @@
 # Local imports
 import mtda.constants as CONSTS
 from mtda.exceptions import PowerError
-from mtda.machine.power import TargetHooks
 from mtda.services import InstanceService
-from mtda.state import Busy, Denied, Op, outlet_key
+from mtda.state import Busy, Denied, Op, outlet_key, outlet_status
 
 # attempts to switch an outlet (see "retries")
 DEFAULT_RETRIES = 3
@@ -32,7 +31,7 @@ def _reason(e):
     return str(e) or type(e).__name__
 
 
-class PowerService(InstanceService, TargetHooks):
+class PowerService(InstanceService):
     """A power outlet configured in [power.<name>]: switches its driver
     (see mtda.power.controller.PowerController) and records its status in
     the agent state (see mtda.state), whose changes are published as
@@ -58,8 +57,8 @@ class PowerService(InstanceService, TargetHooks):
     OP_OFF = Op.OUTLET_OFF
     OP_TOGGLE = Op.OUTLET_TOGGLE
 
-    def __init__(self, server, name, index=None):
-        super().__init__(server, name, index)
+    def __init__(self, server, name, driver=None):
+        super().__init__(server, name, driver)
         self.follow = True
         self.extern = False
         self.retries = DEFAULT_RETRIES
@@ -78,6 +77,9 @@ class PowerService(InstanceService, TargetHooks):
         self.retries = load_retries(parser, section)
 
     # -- agent state ---------------------------------------------------------
+
+    def inventory_state(self, snapshot):
+        return outlet_status(snapshot, self.name)
 
     def _state(self):
         """State of the outlet in the agent state."""
@@ -99,10 +101,16 @@ class PowerService(InstanceService, TargetHooks):
             self.debug(1, f"power.status(): {_reason(e)}")
             return CONSTS.POWER.UNSURE
 
-    def refresh_target(self):
+    def _record_status(self):
         """Record the status reported by the driver, unless another thread
         is switching the outlet (see mtda.state.AgentState.record())."""
         self.server.state.record(self.key, 'status', self._driver_status)
+
+    def refresh_target(self):
+        """Record the status reported by the driver (see
+        _record_status()), then forward the hook to it."""
+        self._record_status()
+        super().refresh_target()
 
     # -- switching -----------------------------------------------------------
 
@@ -141,7 +149,7 @@ class PowerService(InstanceService, TargetHooks):
         """Switch the outlet to status (with the outlet reserved), unless
         it already is. Returns whether it was and the exception raised by
         the driver (None if none)."""
-        self.refresh_target()
+        self._record_status()
         if self._status() == status:
             return True, None
         if self.driver is None:
@@ -212,7 +220,7 @@ class PowerService(InstanceService, TargetHooks):
         self.debug(3, "power.toggle()")
 
         def toggle(r):
-            self.refresh_target()
+            self._record_status()
             status = self._status()
             if status == CONSTS.POWER.OFF:
                 status = CONSTS.POWER.ON
@@ -256,6 +264,10 @@ class PowerService(InstanceService, TargetHooks):
 
     def on_target_start(self):
         self._follow(CONSTS.POWER.ON)
+        super().on_target_start()
 
     def on_target_stop(self):
-        self._follow(CONSTS.POWER.OFF)
+        try:
+            self._follow(CONSTS.POWER.OFF)
+        finally:
+            super().on_target_stop()

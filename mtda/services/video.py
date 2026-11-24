@@ -64,16 +64,20 @@ class VideoTunnelEndpoint:
 
 class VideoService(Service):
     """Video output of the target (stream URL, snapshots and RFB tunnels
-    to the video)."""
+    to the video) shown by its driver (None if not configured). The input
+    of the clients of the tunnels goes to input (an InputSink, see
+    mtda.services.input), None drops it."""
 
-    def __init__(self, server):
+    def __init__(self, server, driver=None, input=None):
         super().__init__(server)
+        self.driver = driver
+        self.input = input
         self._tunnels = set()
         self._lock = threading.Lock()
 
     @property
-    def driver(self):
-        return self.server.video
+    def drivers(self):
+        return () if self.driver is None else (self.driver,)
 
     def stop(self):
         with self._lock:
@@ -123,7 +127,7 @@ class VideoService(Service):
         self.ping(session)
         if self.driver is None:
             raise RuntimeError('no video configured')
-        sock = self.driver.connect(session=session)
+        sock = self.driver.connect(session=session, input=self.input)
         result = VideoTunnelEndpoint(self, session, sock)
         with self._lock:
             self._tunnels.add(result)

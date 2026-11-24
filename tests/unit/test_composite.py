@@ -10,7 +10,8 @@
 # ---------------------------------------------------------------------------
 
 import mtda.constants as CONSTS
-from conftest import FakeStorage, Function, _fake_gadget, attach_storage
+from conftest import (FakeStorage, Function, _fake_gadget, attach_network,
+                      attach_storage, attach_video)
 from mtda.subsystem import Subsystem
 from mtda.support.usb import CompositeGadget
 
@@ -73,8 +74,8 @@ def test_no_gadget_without_function_drivers(running_server):
 def test_gadget_follows_power(running_server):
     s = running_server
     log = []
-    s.network = Function(s, log)
-    s.network.setup()
+    attach_network(s, Function(s.driver_ctx, log))
+    s.network_service.driver.setup()
     _fake_gadget(s.usb_gadget, log)
     assert s.target_on() is True
     assert s.target_off() is True
@@ -84,7 +85,7 @@ def test_gadget_follows_power(running_server):
 def test_failed_install_cancels_power_on(running_server, capsys):
     s = running_server
     log = []
-    s.network = Function(s, log)
+    attach_network(s, Function(s.driver_ctx, log))
     _fake_gadget(s.usb_gadget, log, installs=False)
     assert s.target_on() is False
     assert s.target_status() == CONSTS.POWER.OFF
@@ -98,7 +99,7 @@ def test_failed_install_cancels_power_on(running_server, capsys):
 def test_power_on_failure_removes_gadget(running_server, monkeypatch):
     s = running_server
     log = []
-    s.network = Function(s, log)
+    attach_network(s, Function(s.driver_ctx, log))
     _fake_gadget(s.usb_gadget, log, installs=True)
     monkeypatch.setattr(s.machine.backend, 'on', lambda: False)
     assert s.target_on() is False
@@ -110,7 +111,7 @@ def test_power_on_failure_removes_gadget(running_server, monkeypatch):
 def test_power_on_exception_removes_gadget(running_server, monkeypatch):
     s = running_server
     log = []
-    s.network = Function(s, log)
+    attach_network(s, Function(s.driver_ctx, log))
     _fake_gadget(s.usb_gadget, log, installs=True)
 
     def broken():
@@ -129,14 +130,14 @@ def test_power_on_exception_removes_gadget(running_server, monkeypatch):
 def test_failed_function_removes_gadget(running_server, monkeypatch):
     s = running_server
     log = []
-    s.network = Function(s, log)
+    attach_network(s, Function(s.driver_ctx, log))
     _fake_gadget(s.usb_gadget, log, installs=True)
 
     def broken():
         log.append('installed')
         raise RuntimeError('ifname does not exist')
 
-    monkeypatch.setattr(s.network, 'gadget_installed', broken)
+    monkeypatch.setattr(s.network_service.driver, 'gadget_installed', broken)
     assert s.target_on() is False
     assert s.machine.backend.state == CONSTS.POWER.OFF
     # partially set up functions are told too
@@ -146,7 +147,7 @@ def test_failed_function_removes_gadget(running_server, monkeypatch):
 def test_later_listener_raising_removes_gadget(running_server):
     s = running_server
     log = []
-    s.network = Function(s, log)
+    attach_network(s, Function(s.driver_ctx, log))
     _fake_gadget(s.usb_gadget, log, installs=True)
 
     class Broken(Subsystem):
@@ -159,7 +160,7 @@ def test_later_listener_raising_removes_gadget(running_server):
         def before_target_start(self):
             raise RuntimeError('not ready')
 
-    s.video = Broken(s)
+    attach_video(s, Broken(s))
     assert s.target_on() is False
     assert s.machine.backend.state == CONSTS.POWER.OFF
     assert log == ['install', 'installed', 'removed', 'remove']
@@ -168,7 +169,7 @@ def test_later_listener_raising_removes_gadget(running_server):
 def test_failing_power_on_script_removes_gadget(running_server, monkeypatch):
     s = running_server
     log = []
-    s.network = Function(s, log)
+    attach_network(s, Function(s.driver_ctx, log))
     _fake_gadget(s.usb_gadget, log, installs=True)
 
     def broken():
@@ -184,7 +185,7 @@ def test_failing_power_on_script_removes_gadget(running_server, monkeypatch):
 def test_unsure_status_keeps_gadget(running_server, monkeypatch):
     s = running_server
     log = []
-    s.network = Function(s, log)
+    attach_network(s, Function(s.driver_ctx, log))
     _fake_gadget(s.usb_gadget, log, installs=True)
     assert s.target_on() is True
     # the status cannot be told (e.g. power controller unreachable)
@@ -197,7 +198,7 @@ def test_unsure_status_keeps_gadget(running_server, monkeypatch):
 def test_failed_power_off_keeps_gadget(running_server, monkeypatch):
     s = running_server
     log = []
-    s.network = Function(s, log)
+    attach_network(s, Function(s.driver_ctx, log))
     _fake_gadget(s.usb_gadget, log, installs=True)
     assert s.target_on() is True
 
@@ -213,10 +214,10 @@ def test_failed_power_off_keeps_gadget(running_server, monkeypatch):
 
 def _usbf_network(s, log, monkeypatch):
     from mtda.network.usbf import UsbFunctionController
-    network = UsbFunctionController(s)
+    network = UsbFunctionController(s.driver_ctx)
     monkeypatch.setattr(network, 'up', lambda: log.append('up'))
     monkeypatch.setattr(network, 'down', lambda: log.append('down'))
-    s.network = network
+    attach_network(s, network)
     _fake_gadget(s.usb_gadget, log, installs=True)
     return network
 
@@ -258,7 +259,7 @@ def test_usbf_network_kept_while_unsure(running_server, monkeypatch):
 def test_usbf_network_down_tolerates_partial_up(make_server, monkeypatch):
     import subprocess
     from mtda.network.usbf import UsbFunctionController
-    network = UsbFunctionController(make_server())
+    network = UsbFunctionController(make_server().driver_ctx)
     network.device = 'usb0'
     calls = []
 
@@ -333,7 +334,7 @@ def test_medium_removal_prevented(make_server, tmp_path, monkeypatch):
 def test_usbf_storage_follows_medium(make_server, monkeypatch):
     from mtda.storage.usbf import UsbFunctionController
     s = make_server()
-    storage = UsbFunctionController(s)
+    storage = UsbFunctionController(s.driver_ctx)
     assert storage.supports_hotplug() is True
     assert storage.hotplug_by_default() is False
     media = []
@@ -353,7 +354,7 @@ def test_usbf_storage_follows_medium(make_server, monkeypatch):
 
 def test_usbf_resources_named_after_storage(make_server):
     from mtda.storage.usbf import UsbFunctionController
-    storage = UsbFunctionController(make_server())
+    storage = UsbFunctionController(make_server().driver_ctx)
     assert (storage.dm_base, storage.dm_cow) == ('mtda-base', 'mtda-cow')
     storage.name = 'data'
     assert (storage.dm_base, storage.dm_cow) == \
@@ -495,7 +496,7 @@ def test_install_error_cancels_power_on(running_server, monkeypatch):
     import errno
     s = running_server
     log = []
-    s.network = Function(s, log)
+    attach_network(s, Function(s.driver_ctx, log))
 
     def install():
         raise OSError(errno.ENODEV, 'no UDC')
@@ -540,7 +541,7 @@ def test_start_resets_gadget(make_server, tmp_path):
     s.usb_gadget.path = str(tmp_path / 'gadget')
     resets = []
     s.usb_gadget.reset = lambda: resets.append('reset') or True
-    s.network = Function(s, [])
+    attach_network(s, Function(s.driver_ctx, []))
     assert s.start() is True
     s.stop()
     assert resets == ['reset']
@@ -559,7 +560,7 @@ def test_usbf_probe_rejects_missing_file_without_hotplug(make_server,
                                                          tmp_path,
                                                          monkeypatch):
     from mtda.storage.usbf import UsbFunctionController
-    storage = UsbFunctionController(make_server())
+    storage = UsbFunctionController(make_server().driver_ctx)
     monkeypatch.setattr(storage, 'supports_hotplug', lambda: False)
     storage.file = str(tmp_path / 'missing.img')
     assert storage.probe() is False
@@ -569,7 +570,7 @@ def test_usbf_probe_rejects_missing_file_without_hotplug(make_server,
 
 def test_usbf_probe_needs_storage(make_server):
     from mtda.storage.usbf import UsbFunctionController
-    storage = UsbFunctionController(make_server())
+    storage = UsbFunctionController(make_server().driver_ctx)
     assert storage.file is None
     assert storage.probe() is False
 
@@ -577,7 +578,7 @@ def test_usbf_probe_needs_storage(make_server):
 def test_usbf_probe_reports_missing_medium(make_server, capsys):
     from mtda.storage.usbf import UsbFunctionController
     s = make_server()
-    storage = UsbFunctionController(s)
+    storage = UsbFunctionController(s.driver_ctx)
     storage.name = 'primary'
     storage.file = '/nonexistent/sda'
     # media may be ejected at runtime but must be present at start-up
@@ -588,7 +589,7 @@ def test_usbf_probe_reports_missing_medium(make_server, capsys):
 
 def test_usbf_probe_with_cow_checks_base_and_cow(make_server, tmp_path):
     from mtda.storage.usbf import UsbFunctionController
-    storage = UsbFunctionController(make_server())
+    storage = UsbFunctionController(make_server().driver_ctx)
     # the copy-on-write device is only created by activate()
     storage.file = '/dev/mapper/mtda-cow'
     storage.base_device = str(tmp_path / 'sda')
@@ -630,7 +631,7 @@ def test_power_on_while_unsure_reuses_installed_gadget(running_server,
                                                        monkeypatch):
     s = running_server
     log = []
-    s.network = Function(s, log)
+    attach_network(s, Function(s.driver_ctx, log))
 
     def install():
         log.append('install')
@@ -681,7 +682,9 @@ def test_remove_pauses_usbf_console_before_removing_gadget(
     logger = s.console_services['primary'].logger
     logger.pause = lambda: events.append('pause') or True
     s.usb_gadget.remove = lambda: events.append('remove')
-    s.composite_service._remove()
+    # the console services precede the composite one
+    for listener in s.machine.power.listeners:
+        listener.after_target_stop()
     assert events == ['pause', 'remove']
     s.stop()
 
@@ -691,12 +694,12 @@ def _gadget_with_medium(server, tmp_path, monkeypatch, hotplug=True):
     created) attached to the target through the gadget installed in a
     directory, along with a network function."""
     import mtda.support.usb as usb
-    storage = FakeStorage(server)
+    storage = FakeStorage(server.driver_ctx)
     storage.hotplug = hotplug
     attach_storage(server, storage)
     server.state.set_storage('primary', location=CONSTS.STORAGE.ON_TARGET)
-    server.network = Function(server, [])
-    server.network.setup()
+    attach_network(server, Function(server.driver_ctx, []))
+    server.network_service.driver.setup()
     gadget = server.usb_gadget
     gadget.path = str(tmp_path / 'gadget')
     medium = tmp_path / 'medium.img'

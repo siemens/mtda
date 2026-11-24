@@ -28,40 +28,40 @@ class HidMouseController(UsbFunction, MouseController, driver='hid'):
     # Timeout (seconds) for writes
     TIMEOUT = 1
 
-    def __init__(self, mtda, config=None, role=None):
-        super().__init__(mtda, config, role)
+    def __init__(self, ctx, config=None, role=None):
+        super().__init__(ctx, config, role)
         self.dev = None
         self.fd = None
 
     def configure(self, conf):
-        self.mtda.debug(3, "mouse.hid.configure()")
+        self.ctx.debug(3, "mouse.hid.configure()")
 
         result = self.gadget.register('mouse')
         if 'device' in conf:
             self.dev = conf['device']
         else:
             self.dev = CONSTS.USB.HID_MOUSE
-        self.mtda.debug(4, f"mouse.hid.configure(): will use {self.dev}")
+        self.ctx.debug(4, f"mouse.hid.configure(): will use {self.dev}")
 
-        self.mtda.debug(3, f"mouse.hid.configure(): {result}")
+        self.ctx.debug(3, f"mouse.hid.configure(): {result}")
         return result
 
     def probe(self):
-        self.mtda.debug(3, "mouse.hid.probe()")
+        self.ctx.debug(3, "mouse.hid.probe()")
 
         result = True
         if self.dev is None:
             result = False
-            self.mtda.debug(1, f"mouse.hid.probe(): {self.dev} not configured")
+            self.ctx.debug(1, f"mouse.hid.probe(): {self.dev} not configured")
 
-        self.mtda.debug(3, f"mouse.hid.probe(): {result}")
+        self.ctx.debug(3, f"mouse.hid.probe(): {result}")
         return result
 
     def _write(self, report):
-        self.mtda.debug(3, "mouse.hid._write()")
+        self.ctx.debug(3, "mouse.hid._write()")
 
         if self.fd is None:
-            self.mtda.debug(4, f"mouse.hid._write(): opening {self.dev}")
+            self.ctx.debug(4, f"mouse.hid._write(): opening {self.dev}")
             self.fd = open(self.dev, mode="r+b", buffering=0)
 
         outs = [self.fd]
@@ -71,32 +71,32 @@ class HidMouseController(UsbFunction, MouseController, driver='hid'):
         else:
             result = 0
 
-        self.mtda.debug(3, f"mouse.hid._write(): {result}")
+        self.ctx.debug(3, f"mouse.hid._write(): {result}")
         return result
 
     def idle(self):
-        self.mtda.debug(3, "mouse.hid.idle()")
+        self.ctx.debug(3, "mouse.hid.idle()")
 
         result = True
         if self.fd is not None:
             self.fd.close()
             self.fd = None
 
-        self.mtda.debug(3, f"mouse.hid.idle(): {result}")
+        self.ctx.debug(3, f"mouse.hid.idle(): {result}")
         return result
 
     def gadget_removed(self):
         self.idle()
 
     def move(self, x, y, buttons=0):
-        self.mtda.debug(3, f"mouse.hid.move({x}, {y}, {buttons})")
+        self.ctx.debug(3, f"mouse.hid.move({x}, {y}, {buttons})")
 
         x = int(x * CONSTS.MOUSE.MAX_X)
         y = int(y * CONSTS.MOUSE.MAX_Y)
         report = struct.pack('<BHH', buttons, x, y)
 
-        self.mtda.debug(4, f"mouse.hid.move(): {report.hex(' ')}")
+        self.ctx.debug(4, f"mouse.hid.move(): {report.hex(' ')}")
         result = self._write(report)
 
-        self.mtda.debug(3, f"mouse.hid.move(): {result}")
+        self.ctx.debug(3, f"mouse.hid.move(): {result}")
         return result

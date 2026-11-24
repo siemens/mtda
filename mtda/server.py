@@ -23,35 +23,22 @@ from mtda.grpc.gate import CallRegistry
 from mtda.machine import Machine
 from mtda.services.composite import CompositeService
 from mtda.services.console import ConsoleService
-from mtda.services.input import InputService
+from mtda.services.input import InputService, InputSink
+from mtda.services.network import NetworkService
 from mtda.services.power import PowerService
 from mtda.services.storage import StorageService
 from mtda.services.video import VideoService
 from mtda.session import SessionManager
-from mtda.state import AgentState, outlet_status, storage_status_text
-from mtda.subsystem import SUBSYSTEMS, is_subsystem_section
+from mtda.state import AgentState
+from mtda.subsystem import (SUBSYSTEMS, DriverContext, default_instance,
+                            is_subsystem_section)
+from mtda.support.usb import UsbFunction
 
 SECTIONS = (
     'main', 'environment', 'remote', 'security', 'timeouts', 'scripts',
     'www', 'machine', 'firmware', 'efi', 'legacy', 'pastebin', 'ui',
     'gateway',
 )
-
-
-def _driver(name):
-    """Property factory generating a getter/setter descriptor for a
-    subsystem driver of the machine.
-
-    Eliminates repetitive boilerplate for class-level attributes
-    (storage, network, ...).
-    """
-    def get(self):
-        return self.machine.get(name)
-
-    def set(self, driver):
-        self.machine.set(name, driver)
-
-    return property(get, set, doc=f'driver of the {name} subsystem')
 
 
 def _idle_str(seconds):
@@ -63,18 +50,23 @@ def _idle_str(seconds):
 
 
 class Server:
-    """The MTDA agent: owns the device drivers and arbitrates access to
-    the device between sessions.
+    """The MTDA agent: the composition root of the machine and the
+    services, arbitrates access to the device between sessions.
 
-    The machine (mtda.machine) owns the backend running the target and
-    the drivers (mtda.subsystem) talking to its devices while the services
-    (mtda.services) implement the policy applied on top of them: target
-    lock (write operations from sessions locked out are refused), console
-    logging, storage sharing, power outlets... The power of the machine
-    (mtda.machine.power) runs the lifecycle and power scripts of the
-    target and lets the services and drivers registered with it take part
-    in it (e.g. the power outlets, see mtda.services.power, are switched
-    with the target). The server loads the configuration,
+    The machine (mtda.machine) creates the backend running the target and
+    the drivers (mtda.subsystem) talking to its devices and runs their
+    device lifecycle; the services (mtda.services) own the drivers and
+    implement the policy applied on top of them: target lock (write
+    operations from sessions locked out are refused), console logging,
+    storage sharing, power outlets... Each face of a driver has a single
+    caller: the machine for its device lifecycle, the owning service for
+    its runtime API and TargetHooks (CompositeService also calls the
+    gadget_installed() / gadget_removed() methods of the UsbFunction
+    drivers). The power of the machine (mtda.machine.power) runs the
+    lifecycle and power scripts of the target and lets the services
+    (and the assistant driver, the documented exception) take part in it
+    (e.g. the power outlets, see mtda.services.power, are switched with
+    the target). The server loads the configuration,
     publishes events to subscribers and exposes the operations of the
     services and of the machine as its API. The sessions of the clients
     are tracked by its SessionManager (sessions, see mtda.session): the
@@ -85,16 +77,19 @@ class Server:
     mtda-service exposes it over gRPC through
     mtda.grpc.servicer.MtdaServicer; clients use mtda.client.Client.
 
-    Drivers and device scripts receive the server as their "mtda" object
-    and call back into it (debug, notify, publish, env_set, target_*,
-    console_* ...)."""
-
-    storage = _driver('storage')
-    network = _driver('network')
-    keyboard = _driver('keyboard')
-    mouse = _driver('mouse')
-    video = _driver('video')
-    assistant = _driver('assistant')
+    The drivers created by the machine are returned once by
+    Machine.load() and handed to the services owning them (see
+    _build_services()), the server does not keep them (but the assistant
+    driver). Drivers, the backend of the machine and the USB gadget get a
+    DriverContext (mtda.subsystem: debug, error, usb_gadget), not the
+    server; what a driver reports at runtime goes to its service (storage
+    write progress through StorageController.on_write, VNC input through
+    the input sink given to VideoController.connect()). The assistant
+    driver (homekit) is out of scope: it gets the server and uses its
+    API. Device scripts receive the server as their "mtda" object and call
+    back into it (debug, target_*, console_*, keyboard ...): the
+    read-only keyboard property is the keyboard driver itself, as
+    documented for device scripts (docs/fixtures.rst)."""
 
     def __init__(self):
         self.config_files = default_config_files()
@@ -119,23 +114,15 @@ class Server:
         self.sessions = SessionManager(
             CONSTS.DEFAULTS.SESSION_TIMEOUT * 60, debug=self.debug)
 
-        # drivers and the services built on top of them: services register
-        # with the power of the machine when created, drivers when set.
-        # Console, storage and power services are created for the
-        # configured consoles, storages and power outlets and placed first
-        # (see _create_instance_services()): the storage services come
-        # before the composite one, so storages attached to the target on
-        # power on are included in the USB gadget installed before the
-        # target is powered on
-        self.machine = Machine(self)
-        self.console_services = {}
-        self.storage_services = {}
-        self.power_services = {}
-        self.composite_service = CompositeService(self)
-        self.input_service = InputService(self)
-        self.video_service = VideoService(self)
-
+        # what the drivers, the backend of the machine and the USB gadget
+        # get from the agent (see mtda.subsystem.DriverContext)
+        self.driver_ctx = DriverContext(self.debug, self.error,
+                                        lambda: self.usb_gadget)
+        self.machine = Machine(self, self.driver_ctx)
         self._usb_gadget = None
+        # the services, without drivers until the configuration is loaded
+        # (see _build_services())
+        self._build_services()
 
         # subscribers and the subscriptions of the server (see start())
         self._subscriptions = []
@@ -161,23 +148,74 @@ class Server:
         self._www_workers = None
 
     @property
-    def subsystems(self):
-        return self.machine.subsystems
-
-    @property
     def services(self):
         """Services in the order they are started (stopped in reverse
-        order)."""
+        order) and their TargetHooks are run: consoles, storages, power
+        outlets, composite, input, video and network. The console services come
+        before the composite one so the USB serial consoles are closed
+        before the gadget is removed; the storage services so storages
+        attached to the target on power on are included in the USB gadget
+        installed before the target is powered on."""
         return (tuple(self.console_services.values()) +
                 tuple(self.storage_services.values()) +
                 tuple(self.power_services.values()) +
                 (self.composite_service, self.input_service,
-                 self.video_service))
+                 self.video_service, self.network_service))
 
     @property
     def storage_service(self):
         """Service of the default storage, None if there is none."""
-        return self.storage_services.get(self.machine.default_storage)
+        return self.storage_services.get(
+            default_instance('storage', self.storage_services))
+
+    @property
+    def keyboard(self):
+        """Keyboard driver of the target (None if not configured): the
+        API of the device scripts (see docs/fixtures.rst), e.g.
+        mtda.keyboard.esc(5). Read-only, owned by the input service."""
+        return self.input_service.keyboard
+
+    def _build_services(self, drivers=None):
+        """Create the services with the drivers they own (drivers from
+        Machine.load(), none if None) and make them the listeners of the
+        power of the machine, in the order of services, followed by the
+        assistant driver if configured (out of scope of the services)."""
+        def instances(kind):
+            return drivers.instances(kind) if drivers is not None else {}
+
+        def get(kind):
+            return drivers.get(kind) if drivers is not None else None
+
+        self.console_services = {
+            name: ConsoleService(self, name, driver)
+            for name, driver in instances('console').items()}
+        self.storage_services = {
+            name: StorageService(self, name, driver)
+            for name, driver in instances('storage').items()}
+        self.power_services = {
+            name: PowerService(self, name, driver)
+            for name, driver in instances('power').items()}
+        self.composite_service = CompositeService(self, self._usb_functions)
+        self.input_service = InputService(self, get('keyboard'),
+                                          get('mouse'))
+        # input of the video tunnels: through the target lock policy
+        self.video_service = VideoService(
+            self, get('video'),
+            InputSink(self.state, self.input_service, self.debug))
+        self.network_service = NetworkService(self, get('network'))
+        # out of scope of the services: uses the agent API
+        self._assistant = get('assistant')
+        # only the services are listeners (they forward the hooks to their
+        # drivers), and the assistant driver: the documented exception
+        assistant = () if self._assistant is None else (self._assistant,)
+        self.machine.power.set_listeners((*self.services, *assistant))
+
+    def _usb_functions(self):
+        """UsbFunction drivers owned by the services (see
+        CompositeService)."""
+        return [driver for service in self.services
+                for driver in service.drivers
+                if isinstance(driver, UsbFunction)]
 
     @property
     def usb_gadget(self):
@@ -186,7 +224,7 @@ class Server:
         mtda.services.composite for when it is installed)."""
         if self._usb_gadget is None:
             from mtda.support.usb import CompositeGadget
-            self._usb_gadget = CompositeGadget(self)
+            self._usb_gadget = CompositeGadget(self.driver_ctx)
         return self._usb_gadget
 
     # -- agent ---------------------------------------------------------------
@@ -198,27 +236,18 @@ class Server:
         """Status of the drivers of the agent (in configuration order):
         dicts with their kind, name (of the instance, None for subsystems
         without instances), driver and state (recorded power status, storage
-        location...; None if not tracked)."""
+        location...; None if not tracked), as reported by the services
+        owning them (see Service.inventory())."""
         self.session_ping(session)
         snapshot = self.state.snapshot()
-        result = []
-        for spec in SUBSYSTEMS:
-            if spec.instances:
-                drivers = list(self.machine.instances(spec.name).items())
-            else:
-                driver = self.machine.get(spec.name)
-                drivers = [(None, driver)] if driver is not None else []
-            for name, driver in drivers:
-                if spec.name == 'power':
-                    state = outlet_status(snapshot, name)
-                elif spec.name == 'storage':
-                    state = storage_status_text(snapshot, name)
-                else:
-                    state = None
-                result.append({
-                    'kind': spec.name, 'name': name, 'driver': driver.driver,
-                    'state': state})
-        return result
+        rows = [row for service in self.services
+                for row in service.inventory(snapshot)]
+        if self._assistant is not None:
+            rows.append({'kind': 'assistant', 'name': None,
+                         'driver': self._assistant.driver, 'state': None})
+        order = {spec.name: index for index, spec in enumerate(SUBSYSTEMS)}
+        return sorted(rows, key=lambda row: order.get(row['kind'],
+                                                      len(order)))
 
     def config_get(self, session=None, **kwargs):
         """Configuration files of the agent and the merged configuration
@@ -321,22 +350,13 @@ class Server:
         self.debug(4, f"server.notify: {result}")
         return result
 
-    def notify_write(self, size=0, seek=0, mapped=0, name=None):
-        """Called by the storage drivers to report the progress of writes
-        (ignored for drivers not used by a storage service)."""
-        if name is None:
-            name = self.machine.default_storage
-        service = self.storage_services.get(name)
-        if service is not None:
-            service.notify_write(size=size, seek=seek, mapped=mapped)
-
     # -- instances of subsystems (consoles, storages) ------------------------
 
     def _instance_service(self, kind, services, name=None):
         """Service of the name instance of kind, of the default instance if
         None."""
         if name is None:
-            name = self.machine.default_instance(kind)
+            name = default_instance(kind, services)
             if name is None:
                 if not services:
                     raise RuntimeError(f'no {kind} configured')
@@ -355,9 +375,12 @@ class Server:
         configuration order, default being True for the instance used when
         no name is given."""
         self.session_ping(session)
-        default = self.machine.default_instance(kind)
-        return [(name, driver.driver, name == default)
-                for name, driver in self.machine.instances(kind).items()]
+        services = {'console': self.console_services,
+                    'storage': self.storage_services}[kind]
+        default = default_instance(kind, services)
+        return [(name, service.driver.driver, name == default)
+                for name, service in services.items()
+                if service.driver is not None]
 
     # -- console (ConsoleService) --------------------------------------------
 
@@ -517,7 +540,8 @@ class Server:
         return self._storage_service(name).rollback(session)
 
     def storage_status(self, session=None, name=None, **kwargs):
-        if name is None and self.machine.default_storage is None:
+        if name is None and \
+                default_instance('storage', self.storage_services) is None:
             # no default storage: reported as unknown rather than failing
             self.session_ping(session)
             return CONSTS.STORAGE.UNKNOWN, False, 0
@@ -755,16 +779,8 @@ class Server:
             self.load_security_config(parser)
         self.load_timeouts_config(parser)
 
-        # drivers, then the services built on top of them
-        self.machine.load(parser)
-        self.console_services = self._create_instance_services(
-            'console', ConsoleService, self.console_services, 0)
-        self.storage_services = self._create_instance_services(
-            'storage', StorageService, self.storage_services,
-            len(self.console_services))
-        self.power_services = self._create_instance_services(
-            'power', PowerService, self.power_services,
-            len(self.console_services) + len(self.storage_services))
+        # drivers, then the services owning them
+        self._build_services(self.machine.load(parser))
         self.state.retain_storages(self.storage_services)
         if parser.has_section('environment'):
             self.load_environment(parser)
@@ -777,18 +793,6 @@ class Server:
         # web-based UI
         if parser.has_section('www'):
             self.load_www_config(parser)
-
-    def _create_instance_services(self, kind, cls, previous, first):
-        """One service of class cls per instance of kind of the machine,
-        replacing the previous ones. Their power hooks are run in
-        configuration order, starting at position first among the
-        listeners of the power of the machine: console services come
-        first, then storage services and power services (before the other
-        services and the drivers)."""
-        for service in previous.values():
-            self.machine.power.unregister(service)
-        return {name: cls(self, name, first + index)
-                for index, name in enumerate(self.machine.instances(kind))}
 
     def load_main_config(self, parser):
         self.debug(3, "server.load_main_config()")

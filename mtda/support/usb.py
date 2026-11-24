@@ -33,7 +33,7 @@ class UsbFunction:
 
     @property
     def gadget(self):
-        return self.mtda.usb_gadget
+        return self.ctx.usb_gadget
 
     def gadget_installed(self):
         """Called once the gadget was installed, before the target is
@@ -59,8 +59,8 @@ class CompositeGadget:
     path = "/sys/kernel/config/usb_gadget/" + product.lower().replace(" ", "_")
     sysfs_block = "/sys/class/block"
 
-    def __init__(self, mtda):
-        self.mtda = mtda
+    def __init__(self, ctx):
+        self.ctx = ctx
         self.lock = threading.Lock()
         self.functions = copy.deepcopy(FUNCTIONS)
         self.installed = False
@@ -73,7 +73,7 @@ class CompositeGadget:
         self._atexit = False
 
     def debug(self, level, msg):
-        self.mtda.debug(level, msg)
+        self.ctx.debug(level, msg)
 
     def register(self, what, storage=None, name=None):
         """Register (and enable) a function: "console", "network",
@@ -187,8 +187,8 @@ class CompositeGadget:
         if inserted and not self._is_storage_ready(file):
             state = 'not found' if not file or not os.path.exists(file) \
                 else 'not ready (0 bytes)'
-            self.mtda.error(f"medium {file} of {what(name)} {state}, it "
-                            "could not be attached to the target")
+            self.ctx.error(f"medium {file} of {what(name)} {state}, it "
+                           "could not be attached to the target")
             return False
 
         # an empty line ejects the medium (an empty write would be ignored)
@@ -200,8 +200,8 @@ class CompositeGadget:
                 self.debug(1, "composite: the target prevents the removal of "
                               "the storage medium")
             elif inserted:
-                self.mtda.error(f"medium {file} of {what(name)} could not be "
-                                f"attached to the target: {e}")
+                self.ctx.error(f"medium {file} of {what(name)} could not be "
+                               f"attached to the target: {e}")
             else:
                 self.debug(1, "composite: failed to eject "
                               f"storage medium {file}: {e}")

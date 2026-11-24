@@ -22,8 +22,8 @@ import mtda.constants as CONSTS
 
 class UsbRelayPowerController(PowerController, driver='usbrelay'):
 
-    def __init__(self, mtda, config=None, role=None):
-        super().__init__(mtda, config, role)
+    def __init__(self, ctx, config=None, role=None):
+        super().__init__(ctx, config, role)
         self.dev = None
         self.exe = "/usr/bin/usbrelay"
         self.lines = []
@@ -41,8 +41,8 @@ class UsbRelayPowerController(PowerController, driver='usbrelay'):
             statuses = self._get_lines()
             if len(statuses) == 1:
                 line = next(iter(statuses.keys()))
-                self.mtda.debug(2, "power.usbrelay."
-                                   f"using default line: {line}")
+                self.ctx.debug(2, "power.usbrelay."
+                                  f"using default line: {line}")
                 self.lines = [line]
             else:
                 raise ValueError("usbrelay: 'lines' not configured!")
@@ -72,8 +72,8 @@ class UsbRelayPowerController(PowerController, driver='usbrelay'):
                 value = self.POWER_ON
             else:
                 value = self.POWER_OFF
-            self.mtda.debug(3, "power.usbrelay."
-                               f"status: line {line} is {value}")
+            self.ctx.debug(3, "power.usbrelay."
+                              f"status: line {line} is {value}")
             if first is True:
                 first = False
                 result = value

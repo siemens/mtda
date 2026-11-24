@@ -21,6 +21,10 @@ import mtda.constants as CONSTS
 
 
 class ConsoleLogger:
+    """Reads the console driver from a background thread and publishes
+    its output. Not a driver: it belongs to its console service
+    (mtda.services.console) and keeps the agent (self.mtda) to publish
+    events, unlike drivers which only get a DriverContext."""
 
     def __init__(self, mtda, console, socket=None, topic=None):
         self.mtda = mtda

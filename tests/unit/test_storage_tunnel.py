@@ -75,7 +75,7 @@ def server(make_server, fake_nbd, monkeypatch, tmp_path):
 
     monkeypatch.setattr(mtda.services.storage, 'NbdExport', Export)
     s = make_storage_server(make_server)
-    s.storage.hotplug = True
+    s.storage_service.driver.hotplug = True
     assert run_with_timeout(s.start) is True
     s.exports = exports
     yield s
@@ -156,9 +156,9 @@ def agent(make_server, tmp_path, monkeypatch):
     monkeypatch.setattr(CONSTS.STORAGE, 'RUN_DIR', str(tmp_path / 'run'))
 
     s = make_storage_server(make_server)
-    s.storage.hotplug = True
-    s.storage.mode = CONSTS.STORAGE.ON_HOST
-    s.storage.format = 'qcow2'
+    s.storage_service.driver.hotplug = True
+    s.storage_service.driver.mode = CONSTS.STORAGE.ON_HOST
+    s.storage_service.driver.format = 'qcow2'
     monkeypatch.setattr(FakeStorage, 'medium',
                         lambda self: Medium(str(cow)))
     assert s.start() is True

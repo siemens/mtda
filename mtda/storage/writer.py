@@ -23,7 +23,9 @@ from mtda.exceptions import RetryException
 class AsyncImageWriter:
     """Writes images to the storage driver from a background thread and
     reports its progress as events of the storage service it belongs to
-    (service)."""
+    (service). Not a driver: it keeps the agent (self.mtda) to record the
+    activity of the writing session, unlike drivers which only get a
+    DriverContext."""
 
     def __init__(self, mtda, storage, compression=CONSTS.IMAGE.RAW, *,
                  service):

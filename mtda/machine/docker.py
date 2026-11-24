@@ -35,8 +35,8 @@ class DockerBackend(Backend, type='docker'):
     supports_power = True
     OPTIONS = ('name', 'base-image', 'image', 'command')
 
-    def __init__(self, mtda):
-        super().__init__(mtda)
+    def __init__(self, ctx):
+        super().__init__(ctx)
         self.name = "mtda-docker"
         self.base_image = "alpine"
         self.image = None
@@ -47,7 +47,7 @@ class DockerBackend(Backend, type='docker'):
     # -- configuration -------------------------------------------------------
 
     def configure(self, parser):
-        self.mtda.debug(3, "machine.docker.configure()")
+        self.ctx.debug(3, "machine.docker.configure()")
 
         conf = parser['machine'] if parser.has_section('machine') else {}
         self.name = conf.get('name', self.name)
@@ -69,40 +69,40 @@ class DockerBackend(Backend, type='docker'):
     # -- life cycle ----------------------------------------------------------
 
     def probe(self):
-        self.mtda.debug(3, "machine.docker.probe()")
+        self.ctx.debug(3, "machine.docker.probe()")
 
         try:
             self._client = docker_support.client()
             result = self._client.ping() is True
         except (docker.errors.DockerException, OSError) as e:
-            self.mtda.error(f"docker engine not available: {e}")
+            self.ctx.error(f"docker engine not available: {e}")
             result = False
 
-        self.mtda.debug(3, f"machine.docker.probe(): {result}")
+        self.ctx.debug(3, f"machine.docker.probe(): {result}")
         return result
 
     def activate(self):
-        self.mtda.debug(3, "machine.docker.activate()")
+        self.ctx.debug(3, "machine.docker.activate()")
 
         try:
             docker_support.pull_image(self._client, self.base_image)
             docker_support.remove_container(self._client, self.name)
             result = True
         except docker.errors.DockerException as e:
-            self.mtda.error(f"docker machine: {e}")
+            self.ctx.error(f"docker machine: {e}")
             result = False
 
-        self.mtda.debug(3, f"machine.docker.activate(): {result}")
+        self.ctx.debug(3, f"machine.docker.activate(): {result}")
         return result
 
     def deactivate(self):
-        self.mtda.debug(3, "machine.docker.deactivate()")
+        self.ctx.debug(3, "machine.docker.deactivate()")
 
         if self._client is not None:
             try:
                 docker_support.remove_container(self._client, self.name)
             except docker.errors.DockerException as e:
-                self.mtda.error(f"docker machine: {e}")
+                self.ctx.error(f"docker machine: {e}")
 
     # -- power ---------------------------------------------------------------
 
@@ -112,7 +112,7 @@ class DockerBackend(Backend, type='docker'):
         return self._client
 
     def power_on(self):
-        self.mtda.debug(3, "machine.docker.power_on()")
+        self.ctx.debug(3, "machine.docker.power_on()")
 
         result = True
         with self._lock:
@@ -126,14 +126,14 @@ class DockerBackend(Backend, type='docker'):
                     client, self.name, image, self.command)
                 container.start()
             except docker.errors.DockerException as e:
-                self.mtda.debug(1, f"machine.docker.power_on(): {e}")
+                self.ctx.debug(1, f"machine.docker.power_on(): {e}")
                 result = False
 
-        self.mtda.debug(3, f"machine.docker.power_on(): {result}")
+        self.ctx.debug(3, f"machine.docker.power_on(): {result}")
         return result
 
     def power_off(self):
-        self.mtda.debug(3, "machine.docker.power_off()")
+        self.ctx.debug(3, "machine.docker.power_off()")
 
         result = True
         with self._lock:
@@ -145,14 +145,14 @@ class DockerBackend(Backend, type='docker'):
             except docker.errors.NotFound:
                 pass
             except docker.errors.DockerException as e:
-                self.mtda.debug(1, f"machine.docker.power_off(): {e}")
+                self.ctx.debug(1, f"machine.docker.power_off(): {e}")
                 result = False
 
-        self.mtda.debug(3, f"machine.docker.power_off(): {result}")
+        self.ctx.debug(3, f"machine.docker.power_off(): {result}")
         return result
 
     def power_status(self):
-        self.mtda.debug(3, "machine.docker.power_status()")
+        self.ctx.debug(3, "machine.docker.power_status()")
 
         result = CONSTS.POWER.OFF
         with self._lock:
@@ -160,7 +160,7 @@ class DockerBackend(Backend, type='docker'):
                 container = docker_support.get_container(self._docker(),
                                                          self.name)
             except docker.errors.DockerException as e:
-                self.mtda.debug(1, f"machine.docker.power_status(): {e}")
+                self.ctx.debug(1, f"machine.docker.power_status(): {e}")
                 container = None
                 result = CONSTS.POWER.UNSURE
 
@@ -169,8 +169,8 @@ class DockerBackend(Backend, type='docker'):
             if status == "running":
                 result = CONSTS.POWER.ON
             elif status not in ("created", "exited"):
-                self.mtda.debug(1, "machine.docker.power_status(): unknown "
-                                   f"status: {status}")
+                self.ctx.debug(1, "machine.docker.power_status(): unknown "
+                                  f"status: {status}")
 
-        self.mtda.debug(3, f"machine.docker.power_status(): {result}")
+        self.ctx.debug(3, f"machine.docker.power_status(): {result}")
         return result

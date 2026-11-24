@@ -22,6 +22,32 @@ from mtda.machine.power import TargetHooks
 from mtda.utils import wait_for_paths
 
 
+class DriverContext:
+    """What the agent gives its drivers (and the backends of the machine
+    and the USB composite gadget): logging and the USB composite gadget,
+    nothing else. Drivers keep it as self.ctx.
+
+    - debug(level, msg) and error(msg) log a message,
+    - usb_gadget is the USB composite gadget of the agent, created when
+      first used (see mtda.support.usb.UsbFunction).
+
+    Everything else a driver reports (e.g. the progress of storage
+    writes) goes to the service owning it, see mtda.services."""
+
+    def __init__(self, debug, error, usb_gadget=None):
+        self.debug = debug
+        self.error = error
+        # callable returning the gadget, so that it is only created when
+        # used
+        self._usb_gadget = usb_gadget
+
+    @property
+    def usb_gadget(self):
+        if self._usb_gadget is None:
+            raise RuntimeError('no USB composite gadget')
+        return self._usb_gadget()
+
+
 class Subsystem(TargetHooks, abc.ABC):
     """Base class of the MTDA device drivers.
 
@@ -36,13 +62,23 @@ class Subsystem(TargetHooks, abc.ABC):
 
         class GpioPowerController(PowerController, driver='gpio'):
 
-    A driver is created with the agent it calls back into ("mtda"), its
-    configuration section and its role (the subsystem name, e.g.
+    A driver is created with its context (see DriverContext, kept as
+    self.ctx), its configuration section and its role (the subsystem name, e.g.
     "console"); its name is the name of the instance (e.g. "debug" for a
     console configured in [console.debug]) and defaults to the role.
     setup() then configures it. Drivers only deal with their device: the
     policy applied on top of them (sessions, locking, events...) is
     implemented by the services of the agent (see mtda.services).
+
+    The machine (mtda.machine) is the only caller of the device lifecycle
+    (configure(), devices(), probe(), activate(), deactivate()); the
+    service owning the driver is the only caller of its runtime API and
+    of its TargetHooks (forwarded after the logic of the service: drivers
+    are never listeners of the power of the machine, but the assistant).
+    Drivers get nothing but self.ctx from the agent (debug, error,
+    usb_gadget, see DriverContext; the assistant gets the agent itself,
+    the documented exception); what they report at runtime goes to the
+    upcalls set by their service (e.g. StorageController.on_write).
 
     Drivers of virtual targets declare the type of machine they require
     (e.g. machine = 'qemu'), see mtda.machine. Drivers of kinds having
@@ -64,8 +100,8 @@ class Subsystem(TargetHooks, abc.ABC):
             cls.driver = driver
             Subsystem._registry[(cls.kind, driver)] = cls
 
-    def __init__(self, mtda, config=None, role=None):
-        self.mtda = mtda
+    def __init__(self, ctx, config=None, role=None):
+        self.ctx = ctx
         self.config = dict(config) if config is not None else {}
         # the whole configuration, for drivers using other sections
         self.parser = getattr(config, 'parser', None)
@@ -210,19 +246,48 @@ def default_instance(kind, names):
     return DEFAULT_INSTANCE if DEFAULT_INSTANCE in names else None
 
 
+class Drivers:
+    """Read side of the drivers created by a SubsystemManager, handed out
+    once by Machine.load() to build the services: the driver of a
+    subsystem (get()), the instances of a subsystem having instances
+    (instances()) and all drivers in SUBSYSTEMS order (iteration)."""
+
+    def __init__(self, manager):
+        self._manager = manager
+
+    def __iter__(self):
+        return iter(self._manager)
+
+    def get(self, name):
+        """Driver of the name subsystem, of its default instance for
+        subsystems having instances (None if not configured)."""
+        return self._manager.get(name)
+
+    def instances(self, name):
+        """Drivers of the instances of the name subsystem by instance name,
+        in configuration order."""
+        return dict(self._manager.instances(name))
+
+
 class SubsystemManager:
     """Creates the configured drivers and holds them by subsystem name, the
-    drivers of subsystems having instances (see Spec) by instance name.
+    drivers of subsystems having instances (see Spec) by instance name,
+    and runs their device lifecycle (device wait, probe, activation and
+    deactivation). It is owned by the machine and not exposed: the
+    drivers are handed out once (see drivers(), returned by
+    Machine.load()) to the services owning them. It does not register
+    the drivers with the power of the machine (see Server._build_services()).
 
-    Drivers are registered with the power of the machine (if given, see
-    mtda.machine.power.MachinePower) to take part in the lifecycle of the
-    target (see mtda.machine.power.TargetHooks). The configuration of a driver
-    may be resolved (see mtda.machine.backend.Backend.resolve) before it
-    is created."""
+    The configuration of a driver may be resolved (see
+    mtda.machine.backend.Backend.resolve) before it is created.
 
-    def __init__(self, mtda, machine_power=None, resolve=None):
-        self.mtda = mtda
-        self.machine_power = machine_power
+    Drivers are created with the given context (see DriverContext),
+    except the assistant which gets agent (if given): it uses the agent
+    API and is out of scope of the driver context."""
+
+    def __init__(self, ctx, resolve=None, agent=None):
+        self.ctx = ctx
+        self.agent = agent
         self.resolve = resolve
         self._drivers = {}
         self._instances = {spec.name: {} for spec in SUBSYSTEMS
@@ -246,25 +311,14 @@ class SubsystemManager:
                       if item[0] not in _ORDER)
         return result
 
+    def drivers(self):
+        """Read side of the drivers (see Drivers)."""
+        return Drivers(self)
+
     def instances(self, name):
         """Drivers of the instances of the name subsystem by instance name,
         in configuration order."""
         return self._instances[name]
-
-    def default_instance(self, name):
-        """Name of the default instance of the name subsystem, None if it
-        is not configured."""
-        return default_instance(name, self._instances[name])
-
-    @property
-    def consoles(self):
-        """Console drivers by name, in configuration order."""
-        return self.instances('console')
-
-    @property
-    def storages(self):
-        """Storage drivers by name, in configuration order."""
-        return self.instances('storage')
 
     def get(self, name):
         """Driver of the name subsystem, of its default instance for
@@ -273,25 +327,19 @@ class SubsystemManager:
             return self._instances[name].get(DEFAULT_INSTANCE)
         return self._drivers.get(name)
 
-    def set(self, name, driver, instance=None):
+    def _set(self, name, driver, instance=None):
         """Set (remove if None) the driver of the name subsystem, of its
         instance (the default one if None) for subsystems having
         instances."""
         if name in self._instances:
-            self._replace(self._instances[name], instance or DEFAULT_INSTANCE, driver)
+            drivers, key = self._instances[name], instance or DEFAULT_INSTANCE
         elif instance is not None:
             raise ValueError(f'{name} has no instances')
         else:
-            self._replace(self._drivers, name, driver)
-
-    def _replace(self, drivers, name, driver):
-        previous = drivers.pop(name, None)
-        if previous is not None and self.machine_power is not None:
-            self.machine_power.unregister(previous)
+            drivers, key = self._drivers, name
+        drivers.pop(key, None)
         if driver is not None:
-            drivers[name] = driver
-            if self.machine_power is not None:
-                self.machine_power.register(driver)
+            drivers[key] = driver
 
     def create(self, kind, section, role=None, name=None, resolve=None):
         """Create and configure a driver from a configuration section.
@@ -305,7 +353,11 @@ class SubsystemManager:
         conf = section
         if resolve is not None:
             conf = resolve(kind, name or role or kind, cls, section)
-        driver = cls(self.mtda, conf, role)
+        ctx = self.ctx
+        if kind == 'assistant' and self.agent is not None:
+            # documented exception: homekit uses the agent API
+            ctx = self.agent
+        driver = cls(ctx, conf, role)
         driver.parser = getattr(section, 'parser', None)
         if name is not None:
             driver.name = name
@@ -333,11 +385,11 @@ class SubsystemManager:
                     driver = self._load(spec.kind, parser[section],
                                         spec.name, name)
                     if driver is not None:
-                        self.set(spec.name, driver, name)
+                        self._set(spec.name, driver, name)
             elif parser.has_section(spec.name):
                 driver = self._load(spec.kind, parser[spec.name], spec.name)
                 if driver is not None:
-                    self.set(spec.name, driver)
+                    self._set(spec.name, driver)
 
     @staticmethod
     def _check_drivers(parser, sections):
@@ -400,7 +452,7 @@ class SubsystemManager:
         try:
             return self.create(kind, section, role, name)
         except RuntimeError:
-            self.mtda.error(f"configuration of {label} failed!")
+            self.ctx.error(f"configuration of {label} failed!")
         return None
 
     def wait_for_devices(self, timeout):
@@ -413,20 +465,20 @@ class SubsystemManager:
                 users.setdefault(path, (name, driver))
         if not users:
             return True
-        missing = wait_for_paths(list(users), timeout, self.mtda.debug)
+        missing = wait_for_paths(list(users), timeout, self.ctx.debug)
         for path in missing:
             name, driver = users[path]
-            self.mtda.error(f"device {path} of the {name} "
-                            f"({driver.driver}) not found after "
-                            f"{timeout}s")
+            self.ctx.error(f"device {path} of the {name} "
+                           f"({driver.driver}) not found after "
+                           f"{timeout}s")
         return not missing
 
     def probe(self):
         """Probe all drivers, returns False if one of them failed."""
         for name, driver in self.items():
             if driver.probe() is False:
-                self.mtda.error(f"probe of the {name} "
-                                f"({driver.driver}) failed!")
+                self.ctx.error(f"probe of the {name} "
+                               f"({driver.driver}) failed!")
                 return False
         return True
 
@@ -439,13 +491,13 @@ class SubsystemManager:
                 result = driver.activate()
             except (OSError, RuntimeError, ValueError,
                     subprocess.CalledProcessError) as e:
-                self.mtda.error(f"activation of the {name} "
-                                f"({driver.driver}) failed: {e}")
+                self.ctx.error(f"activation of the {name} "
+                               f"({driver.driver}) failed: {e}")
                 result = False
             else:
                 if result is False:
-                    self.mtda.error(f"activation of the {name} "
-                                    f"({driver.driver}) failed!")
+                    self.ctx.error(f"activation of the {name} "
+                                   f"({driver.driver}) failed!")
             if result is False:
                 for other in reversed(activated):
                     self._deactivate(other)
@@ -459,8 +511,8 @@ class SubsystemManager:
             driver.deactivate()
         except (OSError, RuntimeError, ValueError,
                 subprocess.CalledProcessError) as e:
-            self.mtda.error(f"deactivation of the {name} "
-                            f"({driver.driver}) failed: {e}")
+            self.ctx.error(f"deactivation of the {name} "
+                           f"({driver.driver}) failed: {e}")
 
     def deactivate(self):
         for driver in reversed(list(self)):
