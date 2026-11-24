@@ -17,7 +17,8 @@ from mtda.constants import LEASE
 from mtda.session_id import Session
 from mtda.state import (Busy, Denied, IdleState, LeaseInfo, Op,
                         OutletState, PowerState, State, StorageState,
-                        deny_reason, diff_events, idle_deadline,
+                        deny_reason, describe_state, diff_events,
+                        idle_deadline,
                         outlet_status, has_board_power, storage_locked,
                         storage_status_text, target_status)
 
@@ -355,6 +356,64 @@ def test_diff_events_write_stages():
                        make(lease=staged(LEASE.WRITING, session=BOB))) == [
         ('STORAGE', f'storage LOCKED {in_use(write(BOB))}'),
         ('STORAGE', f'storage OPENED {BOB}')]
+
+
+def test_describe_state():
+    import json
+    import time
+    alice = Session('alice', 'key-alice')
+    state = State(
+        power=PowerState(ON, on_since=time.monotonic() - 10,
+                         backend=ON, firmware='efi'),
+        outlets={'hub': OutletState(ON, extern=True),
+                 'psu': OutletState(OFF, transition='outlet on')},
+        storages={'storage': StorageState(
+            HOST, lease=staged(LEASE.FAILED, 'disk full', session=alice)),
+            'data': StorageState(TARGET, hotplug=True,
+                                 transition='to host')},
+        owner=alice, owner_deadline=1100, owner_reason='flashing',
+        idle=IdleState(timeout=60, deadline=500))
+    described = describe_state(state, now=1000)
+    assert json.loads(json.dumps(described)) == described
+    assert 10 <= described['power'].pop('uptime') < 20
+    assert described == {
+        'power': {'status': ON, 'transition': None, 'backend': ON,
+                  'firmware': 'efi'},
+        'outlets': {'hub': {'status': ON, 'transition': None,
+                            'extern': True},
+                    'psu': {'status': OFF, 'transition': 'outlet on',
+                            'extern': False}},
+        'storages': {
+            'storage': {'location': HOST, 'hotplug': False,
+                        'lease': {'kind': LEASE.WRITE, 'session': 'alice',
+                                  'stage': LEASE.FAILED,
+                                  'reason': 'disk full'},
+                        'transition': None},
+            'data': {'location': TARGET, 'hotplug': True, 'lease': None,
+                     'transition': 'to host'}},
+        # locked: the timeout after the end of the lock
+        'idle': {'timeout': 60, 'remaining': 160},
+        'lock': {'owner': 'alice', 'remaining': 100, 'reason': 'flashing'},
+        'stopping': False}
+    unlocked = dataclasses.replace(state, owner=None, owner_deadline=None,
+                                   owner_reason=None)
+    assert describe_state(unlocked, now=400)['idle'] == {
+        'timeout': 60, 'remaining': 100}
+    assert describe_state(unlocked, now=1000)['lock'] == {
+        'owner': None, 'remaining': None, 'reason': None}
+
+
+def test_describe_empty_state():
+    import json
+    described = describe_state(State(), now=1000)
+    assert described == {
+        'power': {'status': UNSURE, 'transition': None, 'uptime': None,
+                  'backend': None, 'firmware': None},
+        'outlets': {}, 'storages': {},
+        'idle': {'timeout': 0, 'remaining': None},
+        'lock': {'owner': None, 'remaining': None, 'reason': None},
+        'stopping': False}
+    assert json.loads(json.dumps(described)) == described
 
 
 def test_lease_action():
