@@ -902,6 +902,9 @@ were made, in order:
 
 * ``TARGET <status>``: the power of the target changed (``ON``, ``OFF`` or
   ``???``).
+* ``FIRMWARE <mode>``: the boot firmware of the target was switched (e.g.
+  ``efi`` or ``legacy`` for QEMU machines); the initial firmware is not
+  reported.
 * ``POWER <name> <status>``: the power of the ``<name>`` outlet changed.
 * ``STORAGE <name> HOST|TARGET``: the storage was attached to the host or to
   the target.
@@ -909,16 +912,19 @@ were made, in order:
   sessions not holding the target lock), e.g. ``target is on`` or ``shared
   storage in use (mounted by alice)``; sent again when the reason changes.
 * ``STORAGE <name> UNLOCKED <location>``: the storage may be swapped again.
+* ``STORAGE <name> OPENED <session>``: an image is about to be written
+  (sent after ``LOCKED``), ``INITIALIZED`` or ``CORRUPTED [reason]`` the
+  end of the write (``CORRUPTED`` is also sent when the session writing it
+  went inactive).
 * ``SESSION LOCKED|UNLOCKED <name>``: the target lock was taken or
   released (also when its deadline expired), ``<name>`` being the public
   identity of the owner (without its key).
 
 The other events describe actions:
 
-* ``STORAGE <name> OPENED <session>``: an image is about to be written,
-  ``WRITING <read> <total> <speed> <written>`` reports the progress and
-  ``INITIALIZED`` or ``CORRUPTED [reason]`` the end of the write
-  (``CORRUPTED`` is also sent when the session writing it went inactive).
+* ``STORAGE <name> WRITING <read> <total> <speed> <written>``: progress of
+  the write of an image (the last one is sent before ``INITIALIZED`` or
+  ``CORRUPTED``).
 * ``STORAGE <name> RELEASED <lease> <reason>``: the mount, export or copy
   (``<lease>``) was ended by the agent or another session, e.g. ``released
   by bob (forced)``, ``session alice inactive`` or ``agent stopped``.
