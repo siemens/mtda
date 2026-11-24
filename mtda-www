@@ -113,6 +113,25 @@ def _rpc_code(error):
     return error.code() if hasattr(error, 'code') else None
 
 
+def rpc_error_response(error):
+    """HTTP status and response (the "result" object sent to the browser)
+    for the gRPC error of a remote call."""
+    code = _rpc_code(error)
+    if code == grpc.StatusCode.PERMISSION_DENIED:
+        response = {"error": error.details() or "Permission denied"}
+        lock = lock_from_error(error)
+        if lock is not None:
+            # the browser tells when the lock ends in its own time zone
+            # from the remaining seconds
+            response["lock"] = lock
+        return 403, response
+    if code == grpc.StatusCode.INVALID_ARGUMENT:
+        return 400, {"error": error.details() or "Invalid argument"}
+    if code == grpc.StatusCode.FAILED_PRECONDITION:
+        return 409, {"error": error.details() or "Conflict"}
+    return 504, {"error": "Remote service timed out."}
+
+
 # ---------------------------------------------------------------------------
 # Core Tornado Handlers (not directly interacting with MTDA)
 # ---------------------------------------------------------------------------
@@ -174,27 +193,14 @@ class RemoteCallHandler(BaseHandler):
             if response is not None:
                 self.result_as_json(response)
         except grpc.RpcError as e:
-            code = e.code() if hasattr(e, 'code') else None
-            if code == grpc.StatusCode.PERMISSION_DENIED:
-                self.set_status(403)
-                response = {"error": e.details() or "Permission denied"}
-                lock = lock_from_error(e)
-                if lock is not None:
-                    # the browser tells when the lock ends in its own time
-                    # zone from the remaining seconds
-                    response["lock"] = lock
-                self.result_as_json(response)
-            elif code == grpc.StatusCode.INVALID_ARGUMENT:
-                self.set_status(400)
-                self.result_as_json({"error": e.details() or "Invalid argument"})
-            elif code == grpc.StatusCode.FAILED_PRECONDITION:
-                self.set_status(409)
-                self.result_as_json({"error": e.details() or "Conflict"})
-            else:
+            status, response = rpc_error_response(e)
+            self.set_status(status)
+            if status == 504:  # Gateway Timeout
                 logger.warning("Remote service timed out for "
                                f"{self.__class__.__name__}")
-                self.set_status(504)  # Gateway Timeout
-                self.write({"error": "Remote service timed out."})
+                self.write(response)
+            else:
+                self.result_as_json(response)
         except Exception as e:
             logger.exception(f"Unhandled error in {self.__class__.__name__}: {e}")
             self.set_status(500)
@@ -621,6 +627,160 @@ class VideoWebSocketHandler(tornado.websocket.WebSocketHandler):
         channel, self._channel = getattr(self, '_channel', None), None
         if channel is not None:
             await channel.close()
+
+# ---------------------------------------------------------------------------
+# /storage-write: WebSocket writing an image to a storage
+# ---------------------------------------------------------------------------
+
+
+@remote_call
+def _storage_compression(mtda, compr, session, name=None):
+    return mtda.storage_compression(compr, session=session, name=name)
+
+
+@remote_call
+def _storage_open(mtda, size, session, name=None):
+    return mtda.storage_open(size, session=session, name=name)
+
+
+@remote_call
+def _storage_close(mtda, session, name=None):
+    return mtda.storage_close(session=session, name=name)
+
+
+class StorageWriteHandler(tornado.websocket.WebSocketHandler):
+    """Write of an image to a storage, one WebSocket per write.
+
+    Arguments: session (required), name (storage, the default one if
+    missing), file (its extension gives the compression) and size (bytes).
+
+    Opening the socket opens the storage: {"opened": true} is sent, or
+    {"error": str, "lock"?: {...}} (as the result of the REST handlers)
+    and the socket is closed. Binary frames are then the data of the image
+    and an empty one ends it. The text {"close": true} releases the
+    storage, {"closed": true} is sent and the socket closed. The storage
+    is otherwise released once the socket is closed (e.g. lost); if the
+    data were not ended, after releasing it, so that the truncated image
+    is not taken as a complete write.
+
+    The data are sent from a thread of this socket (in order, without
+    blocking the IOLoop or using the executor of the REST handlers), one
+    frame at a time (the next one is not read until it was sent)."""
+
+    _data = None
+    _ended = False
+    _released = False
+    _closed = False
+    _executor = None
+    _sid = None
+    _name = None
+
+    async def blocking_call(self, func, *args, **kwargs):
+        return await tornado.ioloop.IOLoop.current().run_in_executor(
+            self.application.executor,
+            functools.partial(func, *args, **kwargs)
+        )
+
+    def _write(self, message):
+        try:
+            self.write_message(message)
+        except tornado.websocket.WebSocketClosedError:
+            logger.debug(f"www.storage-write: {self._name} is closed")
+
+    async def open(self):
+        self.set_nodelay(True)
+        self._sid = self.get_argument('session', None)
+        self._name = self.get_argument('name', None) or None
+        file = self.get_argument('file', None)
+        try:
+            size = int(self.get_argument('size', 0))
+        except (TypeError, ValueError):
+            size = 0
+        self._executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix='www-storage-write')
+        self._data = None
+        self._ended = False
+        self._released = False
+        if not self._sid:
+            self._write({"error": "missing session"})
+            self.close()
+            return
+        logger.debug(f"www.storage-write.open(name={self._name}, "
+                     f"file={file}, size={size})")
+        try:
+            if file:
+                await self.blocking_call(_storage_compression,
+                                         Compression.from_extension(file),
+                                         session=self._sid, name=self._name)
+            data = await self.blocking_call(_storage_open, size,
+                                            session=self._sid,
+                                            name=self._name)
+        except grpc.RpcError as e:
+            self._write(rpc_error_response(e)[1])
+            self.close()
+            return
+        except Exception as e:
+            logger.exception(f"cannot open storage {self._name}: {e}")
+            self._write({"error": str(e)})
+            self.close()
+            return
+        self._data = data
+        if self._closed:
+            # lost while opening
+            await self._release()
+            return
+        self._write({"opened": True})
+
+    async def on_message(self, message):
+        if isinstance(message, bytes):
+            if self._data is None or self._ended or self._released:
+                return
+            if not message:
+                self._ended = True
+            try:
+                await asyncio.get_running_loop().run_in_executor(
+                    self._executor, self._data.send, message)
+            except Exception as e:
+                logger.warning(f"write to storage {self._name} failed: {e}")
+                self._write({"error": str(e)})
+                await self._release()
+                self.close()
+            return
+        try:
+            data = json.loads(message)
+        except ValueError:
+            data = None
+        if isinstance(data, dict) and data.get('close') is True:
+            await self._release()
+            self._write({"closed": True})
+            self.close()
+        else:
+            logger.debug(f"www.storage-write: ignored message {message!r}")
+
+    async def _release(self):
+        """Release the storage (once)."""
+        if self._released or self._data is None:
+            return
+        self._released = True
+        try:
+            await self.blocking_call(_storage_close, session=self._sid,
+                                     name=self._name)
+        except Exception as e:
+            logger.warning(f"cannot close storage {self._name}: {e}")
+        if not self._ended:
+            # let the StorageWrite stream end (the agent drops the data
+            # once the storage was closed)
+            self._ended = True
+            try:
+                await asyncio.get_running_loop().run_in_executor(
+                    self._executor, self._data.send, b'')
+            except Exception as e:
+                logger.debug(f"end of storage {self._name} stream: {e}")
+        self._executor.shutdown(wait=False)
+
+    def on_close(self):
+        self._closed = True
+        tornado.ioloop.IOLoop.current().add_callback(self._release)
 
 # ---------------------------------------------------------------------------
 # /console-clear
@@ -1976,6 +2136,7 @@ class Service:
             }),
             (r"/mtda", WebSocketHandler),
             (r"/video", VideoWebSocketHandler),
+            (r"/storage-write", StorageWriteHandler),
             (r"/console-clear", ConsoleClearHandler),
             (r"/console-dump", ConsoleDumpHandler),
             (r"/console-flush", ConsoleFlushHandler),
