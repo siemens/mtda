@@ -76,7 +76,7 @@ class ConsoleLogger:
         self.rx_alive = False
         self.pause()
         with self.rx_lock:
-            self.rx_cond.notify()
+            self.rx_cond.notify_all()
         # wake the reader up so it exits
         self.rx_active.set()
 
@@ -138,6 +138,8 @@ class ConsoleLogger:
         return p
 
     def run(self, cmd, timeout=30):
+        """Send cmd and return its output (received until the prompt).
+        Not exclusive: rx_lock is released while waiting."""
         self.rx_lock.acquire()
         try:
             self._clear()
@@ -181,28 +183,27 @@ class ConsoleLogger:
             line = self._tail()
         return line
 
-    def _match_any(self):
+    def _match_any(self, what):
         self.mtda.debug(3, "console.logger._match_any()")
 
         result = False
         line = self._tail(False)
-        if line is not None and self._what in line:
-            self.mtda.debug(2, f"matched '{str(self._what)}'")
+        if line is not None and what in line:
+            self.mtda.debug(2, f"matched '{str(what)}'")
             result = True
 
         self.mtda.debug(3, f"console.logger._match_any: {str(result)}")
         return result
 
     def wait(self, what, timeout=None):
+        """Wait until the last line received contains what (each call
+        waits for its own pattern: concurrent waits do not interfere)."""
         self.mtda.debug(3, "console.logger.wait()")
-        self.rx_lock.acquire()
 
         # Wait for specified string
-        self._what = what
-        try:
-            result = self.rx_cond.wait_for(self._match_any, timeout)
-        finally:
-            self.rx_lock.release()
+        with self.rx_lock:
+            result = self.rx_cond.wait_for(
+                lambda: self._match_any(what), timeout)
 
         self.mtda.debug(3, f"console.logger.wait: {str(result)}")
         return result
@@ -303,8 +304,9 @@ class ConsoleLogger:
             else:
                 linefeeds = 0
 
-        # Notify threads waiting on data
-        self.rx_cond.notify()
+        # Notify all threads waiting on data (each waits for its own
+        # condition, see wait() and run())
+        self.rx_cond.notify_all()
 
         # Release access to the RX buffers
         self.rx_lock.release()
