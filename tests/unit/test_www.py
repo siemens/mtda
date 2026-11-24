@@ -260,6 +260,231 @@ def test_storage_open_handler_locked(mtda_www, www_client, make_handler):
         'lock': {'owner': 'bob@pc', 'remaining': 90, 'reason': 'flashing'}}}
 
 
+# ---------------------------------------------------------------------------
+# /storage-write
+# ---------------------------------------------------------------------------
+
+
+class _DataSocket:
+    """Data socket returned by storage_open (records what it is sent)."""
+
+    def __init__(self, name):
+        self.name = name
+        self.sent = []
+
+    def send(self, data, flags=0):
+        self.sent.append(data)
+
+
+@pytest.fixture
+def write_handler(mtda_www, www_client, make_handler):
+    """Make /storage-write handlers: storage_open returns a _DataSocket
+    per call (www_client.data_sockets), messages sent to the browser are
+    recorded (handler.sent, handler.closed)."""
+    www_client.data_sockets = []
+
+    def storage_open(size=0, session=None, name=None):
+        www_client.calls.append(('storage_open', size, session, name))
+        sock = _DataSocket(name)
+        www_client.data_sockets.append(sock)
+        return sock
+
+    www_client.storage_open = storage_open
+
+    def _make(args):
+        handler = make_handler(mtda_www.StorageWriteHandler, args)
+        handler.sent = []
+        handler.closed = 0
+        handler.write_message = handler.sent.append
+
+        def close(*args):
+            handler.closed += 1
+        handler.close = close
+        handler.set_nodelay = lambda value: None
+        return handler
+
+    return _make
+
+
+def _closes(client):
+    return [c for c in client.calls if c[0] == 'storage_close']
+
+
+def test_storage_write_open(mtda_www, www_client, write_handler):
+    ws = write_handler({'session': 'sess-123', 'name': 'usb',
+                        'file': 'image.raw', 'size': '1024'})
+    asyncio.run(ws.open())
+    assert www_client.calls == [
+        ('storage_compression', CONSTS.IMAGE.RAW.value, 'sess-123', 'usb'),
+        ('storage_open', 1024, 'sess-123', 'usb')]
+    assert ws.sent == [{'opened': True}]
+    assert ws.closed == 0
+    assert ws._data is www_client.data_sockets[0]
+
+
+def test_storage_write_open_conflict(mtda_www, www_client, write_handler):
+    details = 'shared storage in use (written by x#y)'
+
+    def storage_open(size=0, session=None, name=None):
+        raise _RpcError(grpc.StatusCode.FAILED_PRECONDITION, details)
+
+    ws = write_handler({'session': 'sess-123', 'file': 'image.raw'})
+    www_client.storage_open = storage_open
+    asyncio.run(ws.open())
+    assert ws.sent == [{'error': details}]
+    assert ws.closed == 1
+    # nothing opened: nothing to release
+    asyncio.run(ws._release())
+    assert _closes(www_client) == []
+
+
+def test_storage_write_open_locked(mtda_www, www_client, write_handler):
+    details = 'target is locked by bob@pc (2 minutes remaining)'
+    trailing = ((CONSTS.SESSION.LOCK_OWNER, 'bob@pc'.encode()),
+                (CONSTS.SESSION.LOCK_REMAINING, '90'))
+
+    def storage_compression(compr, session=None, name=None):
+        raise _RpcError(grpc.StatusCode.PERMISSION_DENIED, details, trailing)
+
+    www_client.storage_compression = storage_compression
+    ws = write_handler({'session': 'sess-123', 'file': 'image.raw'})
+    asyncio.run(ws.open())
+    assert ws.sent == [{'error': details,
+                        'lock': {'owner': 'bob@pc', 'remaining': 90,
+                                 'reason': None}}]
+    assert ws.closed == 1
+    assert not any(c[0] == 'storage_open' for c in www_client.calls)
+
+
+def test_storage_write_open_without_session(mtda_www, www_client,
+                                            write_handler):
+    ws = write_handler({'file': 'image.raw'})
+    asyncio.run(ws.open())
+    assert ws.sent == [{'error': 'missing session'}]
+    assert ws.closed == 1
+    assert www_client.calls == []
+
+
+def test_storage_write_data(mtda_www, www_client, write_handler):
+    ws = write_handler({'session': 'sess-123', 'name': 'usb'})
+
+    async def run():
+        await ws.open()
+        for chunk in (b'one', b'two', b'three', b''):
+            await ws.on_message(chunk)
+        # ignored once ended
+        await ws.on_message(b'late')
+    asyncio.run(run())
+    assert www_client.data_sockets[0].sent == [b'one', b'two', b'three', b'']
+    assert ws._ended is True
+
+
+def test_storage_write_close(mtda_www, www_client, write_handler):
+    ws = write_handler({'session': 'sess-123', 'name': 'usb'})
+
+    async def run():
+        await ws.open()
+        await ws.on_message(b'data')
+        await ws.on_message(b'')
+        await ws.on_message(json.dumps({'close': True}))
+        # on_close() after {"close": true}: released once
+        await ws._release()
+    asyncio.run(run())
+    assert _closes(www_client) == [('storage_close', 'sess-123', 'usb')]
+    assert ws.sent == [{'opened': True}, {'closed': True}]
+    assert ws.closed == 1
+    assert www_client.data_sockets[0].sent == [b'data', b'']
+
+
+def test_storage_write_lost(mtda_www, www_client, write_handler):
+    """Closed without the end of the data: the storage is released, then
+    the stream of the data ended."""
+    ws = write_handler({'session': 'sess-123', 'name': 'usb'})
+    data_socket = []
+
+    def storage_close(session=None, name=None):
+        # released before the end of the stream
+        data_socket.append(list(www_client.data_sockets[0].sent))
+        www_client.calls.append(('storage_close', session, name))
+
+    www_client.storage_close = storage_close
+
+    async def run():
+        await ws.open()
+        await ws.on_message(b'data')
+        await ws._release()
+        await ws._release()
+    asyncio.run(run())
+    assert _closes(www_client) == [('storage_close', 'sess-123', 'usb')]
+    assert data_socket == [[b'data']]
+    assert www_client.data_sockets[0].sent == [b'data', b'']
+
+
+def test_storage_write_ignores_other_text(mtda_www, www_client,
+                                          write_handler):
+    ws = write_handler({'session': 'sess-123'})
+
+    async def run():
+        await ws.open()
+        await ws.on_message('not json')
+        await ws.on_message(json.dumps({'other': 1}))
+    asyncio.run(run())
+    assert ws.sent == [{'opened': True}]
+    assert ws.closed == 0
+    assert _closes(www_client) == []
+
+
+def test_storage_write_send_error(mtda_www, www_client, write_handler):
+    ws = write_handler({'session': 'sess-123', 'name': 'usb'})
+
+    async def run():
+        await ws.open()
+
+        def send(data, flags=0):
+            raise RuntimeError('stream broken')
+        ws._data.send = send
+        await ws.on_message(b'data')
+    asyncio.run(run())
+    assert ws.sent == [{'opened': True}, {'error': 'stream broken'}]
+    assert ws.closed == 1
+    assert _closes(www_client) == [('storage_close', 'sess-123', 'usb')]
+
+
+def test_storage_write_parallel(mtda_www, www_client, write_handler):
+    """Two writes of a session to different storages have their own data
+    socket."""
+    usb = write_handler({'session': 'sess-123', 'name': 'usb'})
+    sd = write_handler({'session': 'sess-123', 'name': 'sd'})
+
+    async def run():
+        await usb.open()
+        await sd.open()
+        await usb.on_message(b'u1')
+        await sd.on_message(b's1')
+        await usb.on_message(b'u2')
+        await sd.on_message(b'')
+        await usb.on_message(b'')
+    asyncio.run(run())
+    usb_data, sd_data = www_client.data_sockets
+    assert (usb_data.name, sd_data.name) == ('usb', 'sd')
+    assert usb_data.sent == [b'u1', b'u2', b'']
+    assert sd_data.sent == [b's1', b'']
+
+
+def test_storage_write_route(mtda_www):
+    with open(os.path.join(ROOT, 'mtda-www')) as f:
+        source = f.read()
+    assert '(r"/storage-write", StorageWriteHandler)' in source
+
+
+def test_rpc_error_response(mtda_www):
+    error = _RpcError(grpc.StatusCode.UNAVAILABLE, 'down')
+    assert mtda_www.rpc_error_response(error) == (
+        504, {'error': 'Remote service timed out.'})
+    error = _RpcError(grpc.StatusCode.INVALID_ARGUMENT, 'bad')
+    assert mtda_www.rpc_error_response(error) == (400, {'error': 'bad'})
+
+
 def test_storage_to_host_and_target_handler(mtda_www, www_client,
                                             call_handler):
     args = {'session': 'sess-123', 'name': 'usb'}
