@@ -46,7 +46,10 @@ class LeaseResources:
 
     @property
     def info(self):
-        return LeaseInfo(self.kind, self.session)
+        """The lease as recorded in the agent state (a write starts in
+        the WRITING stage)."""
+        stage = LEASE.WRITING if self.kind == LEASE.WRITE else None
+        return LeaseInfo(self.kind, self.session, stage=stage)
 
     def describe(self):
         return self.info.describe()
@@ -120,11 +123,13 @@ class StorageService(InstanceService):
     ("storage" for [storage], "<name>" for [storage.<name>]): swaps it
     between the host and the target, leases it to sessions (to write
     images to it, mount it, export it...) and publishes the storage events
-    describing actions ("STORAGE <name> OPENED|RELEASED|CORRUPTED ...").
+    describing actions ("STORAGE <name> RELEASED ...") and the progress of
+    writes ("STORAGE <name> WRITING ...").
 
     The location and lease of the storage are part of the agent state
     (see mtda.state), whose rules decide what may be done and whose
-    changes are published as events (location, LOCKED/UNLOCKED). Each
+    changes are published as events (location, LOCKED/UNLOCKED, the stages
+    of writes: OPENED, INITIALIZED, CORRUPTED, see write_finished()). Each
     operation reserves the storage in the state, acts without any lock
     held and commits its changes: operations on the same storage wait for
     each other, sessions may use different storages at the same time. A
@@ -343,11 +348,12 @@ class StorageService(InstanceService):
         if lease.kind == LEASE.WRITE:
             # If a session was writing to the shared storage device but
             # has gone quiet, close it to let others grab it. Let's assume
-            # that its content is corrupted: send a storage event that UIs
-            # may use to display a warning
+            # that its content is corrupted: the write fails (CORRUPTED
+            # event that UIs may use to display a warning)
             self.debug(2, "closing storage for ended session "
                           f"{session}, storage may be corrupted!")
-            self.event(CONSTS.STORAGE.CORRUPTED)
+            self.server.state.set_write_stage(self.name, lease.session,
+                                              LEASE.FAILED)
             self._close(session, FOREVER)
         else:
             self._revoke(lease, reason or f'session {session} ended', 0)
@@ -365,6 +371,22 @@ class StorageService(InstanceService):
     def notify_write(self, size=0, seek=0, mapped=0):
         if self.writer:
             self.writer.notify_write(size=size, seek=seek, mapped=mapped)
+
+    def write_finished(self, ok, reason=None):
+        """Called by the writer (from its thread) once the write of the
+        image ended: records its stage (DONE if ok, FAILED with reason
+        otherwise) on the WRITE lease, which publishes INITIALIZED or
+        CORRUPTED [reason]. Never waits (the lease may be being closed,
+        waiting for the writer)."""
+        lease = self._lease
+        if lease is None or lease.kind != LEASE.WRITE:
+            return
+        if ok:
+            self.server.state.set_write_stage(self.name, lease.session,
+                                              LEASE.DONE)
+        else:
+            self.server.state.set_write_stage(self.name, lease.session,
+                                              LEASE.FAILED, reason or None)
 
     # -- leases --------------------------------------------------------------
 
@@ -897,8 +919,8 @@ class StorageService(InstanceService):
 
         self.ping(session)
         with self._reserve(Op.LEASE_WRITE, session, 'opening') as r:
+            # publishes OPENED
             self._lease_to(r, LEASE.WRITE, session, setup)
-        self.event(CONSTS.STORAGE.OPENED, session)
         result = self._start_writer(session, size, stream)
 
         self.debug(3, f'storage.open(): {result}')
@@ -919,9 +941,10 @@ class StorageService(InstanceService):
             self.debug(4, "storage.status(): no shared storage device")
             result = CONSTS.STORAGE.UNKNOWN, False, 0
         else:
-            result = (state.location,
-                      self.writer.writing,
-                      self.writer.written)
+            lease = state.lease
+            writing = (lease is not None and lease.kind == LEASE.WRITE and
+                       lease.stage == LEASE.WRITING)
+            result = (state.location, writing, self.writer.written)
 
         self.debug(3, f"storage.status(): {str(result)}")
         return result

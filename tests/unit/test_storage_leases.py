@@ -678,3 +678,145 @@ def test_power_on_raising_to_target(server, fake_nbd, monkeypatch, capsys):
     assert storage_state(s).transition is None
     assert 'cannot switch storage to target: to_target failed' in \
         capsys.readouterr().err
+
+
+# -- write stages ---------------------------------------------------------------
+
+def writable(s, monkeypatch, write=None):
+    """Let the storage of s be opened and written (with write(data) if
+    given), returns the data written."""
+    driver = s.storage_service.driver
+    written = []
+
+    def record(data):
+        written.append(data)
+        return len(data)
+    monkeypatch.setattr(driver, 'open', lambda: True, raising=False)
+    monkeypatch.setattr(driver, 'write', write or record, raising=False)
+    return written
+
+
+def storage_events(s):
+    """STORAGE events published by s from now on (without the progress of
+    the writes)."""
+    events = []
+
+    def notify(what, info):
+        if what == CONSTS.EVENTS.STORAGE:
+            events.append(info.replace(' WRITING ', ' WRITING:', 1)
+                          .split(':')[0])
+    s.notify = notify
+    return events
+
+
+def end_of_write(s, data=b''):
+    """Let the writer of s write data and complete (empty chunk), wait for
+    it."""
+    writer = s.storage_service.writer
+    if data:
+        writer.enqueue(data)
+    writer.enqueue(b'')
+    return run_with_timeout(lambda: s.storage_flush(len(data),
+                                                    session=OWNER))
+
+
+def write_stage(s):
+    lease = storage_state(s).lease
+    return None if lease is None else (lease.kind, lease.stage, lease.reason)
+
+
+def test_write_stages(server, fake_nbd, monkeypatch):
+    s = server
+    written = writable(s, monkeypatch)
+    s.storage_to_host()
+    events = storage_events(s)
+    s.storage_open(4, session=OWNER)
+    assert write_stage(s) == (LEASE.WRITE, LEASE.WRITING, None)
+    assert s.storage_status()[:2] == (CONSTS.STORAGE.ON_HOST, True)
+    assert end_of_write(s, b'data') is True
+    assert written == [b'data']
+    assert write_stage(s) == (LEASE.WRITE, LEASE.DONE, None)
+    assert s.storage_status()[1] is False
+    assert s.storage_close(session=OWNER) is True
+    # no stage once the lease ended
+    assert write_stage(s) is None
+    assert s.storage_status()[1] is False
+    assert events == [
+        f'primary LOCKED shared storage in use (written by {OWNER_SESSION})',
+        f'primary OPENED {OWNER_SESSION}',
+        'primary WRITING',
+        'primary INITIALIZED',
+        'primary UNLOCKED HOST']
+
+
+def test_failed_write(server, fake_nbd, monkeypatch):
+    s = server
+
+    def failing_write(data):
+        raise OSError('disk full')
+    writable(s, monkeypatch, failing_write)
+    s.storage_to_host()
+    events = storage_events(s)
+    s.storage_open(4, session=OWNER)
+    assert end_of_write(s, b'data') is False
+    assert write_stage(s) == (LEASE.WRITE, LEASE.FAILED, 'disk full')
+    assert s.storage_status()[1] is False
+    assert events[-2:] == ['primary WRITING', 'primary CORRUPTED disk full']
+
+
+def test_inactive_session_corrupts_write(server, fake_nbd, monkeypatch):
+    s = server
+    writable(s, monkeypatch)
+    s.storage_to_host()
+    s.storage_open(4, session=OWNER)
+    events = storage_events(s)
+    _inactive(s, OWNER)
+    assert write_stage(s) is None
+    # the writer ending once the lease is closed does not report success
+    assert events == ['primary CORRUPTED', 'primary WRITING',
+                      'primary UNLOCKED HOST']
+
+
+def test_inactive_session_after_write(server, fake_nbd, monkeypatch):
+    """The image is reported as corrupted even if it was written (as
+    before the write stages were recorded)."""
+    s = server
+    writable(s, monkeypatch)
+    s.storage_to_host()
+    s.storage_open(4, session=OWNER)
+    assert end_of_write(s, b'data') is True
+    events = storage_events(s)
+    _inactive(s, OWNER)
+    assert events == ['primary CORRUPTED', 'primary UNLOCKED HOST']
+
+
+def test_writer_ending_while_closed(server, fake_nbd, monkeypatch):
+    """The writer records the end of the write while the storage is
+    reserved by close(), which waits for the writer: no deadlock."""
+    s = server
+    entered, go = threading.Event(), threading.Event()
+
+    def blocking_write(data):
+        entered.set()
+        go.wait(5)
+        return len(data)
+    writable(s, monkeypatch, blocking_write)
+    s.storage_to_host()
+    s.storage_open(4, session=OWNER)
+    events = storage_events(s)
+    s.storage_service.writer.enqueue(b'data')
+    assert entered.wait(5)
+    closing = threading.Thread(target=lambda: s.storage_close(session=OWNER),
+                               daemon=True)
+    closing.start()
+    for _ in range(100):
+        if storage_state(s).transition == 'closing':
+            break
+        time.sleep(0.01)
+    assert storage_state(s).transition == 'closing'
+    go.set()
+    closing.join(5)
+    assert not closing.is_alive(), 'deadlock'
+    assert write_stage(s) is None
+    assert events == ['primary WRITING', 'primary CORRUPTED',
+                      'primary UNLOCKED HOST']
