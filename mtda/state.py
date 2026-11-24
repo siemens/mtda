@@ -477,6 +477,58 @@ def diff_events(old, new):
     return events
 
 
+def _name(session):
+    return session.name if session is not None else None
+
+
+def _remaining(deadline, now):
+    if deadline is None:
+        return None
+    return max(0, int(round(deadline - now)))
+
+
+def describe_state(state, now=None):
+    """JSON-serializable description of state for consumers: the power of
+    the target (uptime in seconds, None when off), the outlets, the
+    storages and their leases, the idle power off and the target lock
+    (remaining seconds at now, time.time() if None). Sessions are given
+    by their name only."""
+    now = time.time() if now is None else now
+    power = state.power
+    uptime = None
+    if power.on_since is not None:
+        uptime = max(0.0, time.monotonic() - power.on_since)
+    storages = {}
+    for name, storage in state.storages.items():
+        lease = storage.lease
+        if lease is not None:
+            lease = {'kind': lease.kind, 'session': _name(lease.session),
+                     'stage': lease.stage, 'reason': lease.reason}
+        storages[name] = {'location': storage.location,
+                          'hotplug': storage.hotplug,
+                          'lease': lease,
+                          'transition': storage.transition}
+    return {
+        'power': {'status': power.status,
+                  'transition': power.transition,
+                  'uptime': uptime,
+                  'backend': power.backend,
+                  'firmware': power.firmware},
+        'outlets': {name: {'status': outlet.status,
+                           'transition': outlet.transition,
+                           'extern': outlet.extern}
+                    for name, outlet in state.outlets.items()},
+        'storages': storages,
+        'idle': {'timeout': state.idle.timeout,
+                 'remaining': _remaining(idle_deadline(state), now)},
+        'lock': {'owner': _name(state.owner),
+                 'remaining': (_remaining(state.owner_deadline, now)
+                               if state.owner is not None else None),
+                 'reason': state.owner_reason},
+        'stopping': state.stopping,
+    }
+
+
 # -- AgentState ---------------------------------------------------------------
 
 class Denied(RuntimeError):
