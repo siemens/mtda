@@ -1322,6 +1322,8 @@ SPDX-License-Identifier: MIT
       // at most this many bytes may be sent but not yet received by the
       // agent (as reported by its STORAGE ... WRITING events)
       const UPLOAD_WINDOW = 128 * 1024 * 1024;
+      // how long to wait for the server to release a storage
+      const CLOSE_TIMEOUT = 30000;
       let selectedFile = null;
       let selectedBmapFile = null;
       // the running UploadJob (at most one), null when there is none
@@ -1388,7 +1390,10 @@ SPDX-License-Identifier: MIT
           this.file = file;
           this.bmapFile = bmapFile;
           this.session = null;
-          this.socket = null;
+          // the /storage-write socket of this job (see open())
+          this.ws = null;
+          this.openWaiter = null;
+          this.closeWaiter = null;
           this.state = 'new';
           this.opened = false;
           this.sent = 0;
@@ -1432,7 +1437,6 @@ SPDX-License-Identifier: MIT
         async start() {
           activeUpload = this;
           this.session = localStorage.getItem('session');
-          this.socket = socket;
           window.addEventListener('beforeunload', uploadBeforeUnload);
 
           $("#xferProgress").css("stroke-dashoffset", 251.2);
@@ -1485,14 +1489,14 @@ SPDX-License-Identifier: MIT
           if (this.storage) {
             params.name = this.storage;
           }
-          try {
-            const resp = await fetch('./storage-open?' + new URLSearchParams(params));
-            if (!resp.ok) {
-              return this.finish('failed', await this.requestError(
-                  resp, 'Opening the storage failed'));
-            }
-          } catch (err) {
-            return this.finish('failed', 'storage-open request failed: ' + err);
+          const res = await this.open(params);
+          if (this.stopped) {
+            // finish() closed the socket: the server releases the storage
+            // if it was opened meanwhile
+            return;
+          }
+          if (res.error) {
+            return this.finish('failed', res.error);
           }
           // the storage was opened even if the job got stopped meanwhile:
           // it has to be closed again
@@ -1503,6 +1507,92 @@ SPDX-License-Identifier: MIT
           this.state = 'sending';
           this.setStatus(`Writing 0.0 / ${formatGB(this.size)} GB`);
           await this.send();
+        }
+
+        // Open the storage over a /storage-write socket of this job.
+        // Resolves {} once the server sent {"opened": true}, or {error}
+        // if it refused to open the storage or the socket got closed.
+        open(params) {
+          return new Promise((resolve) => {
+            this.openWaiter = resolve;
+            let ws;
+            try {
+              ws = new WebSocket(wsEndpoint('storage-write') + '?' +
+                                 new URLSearchParams(params));
+            } catch (err) {
+              this.openWaiter = null;
+              resolve({error: 'Opening the storage failed: ' + err});
+              return;
+            }
+            ws.binaryType = 'arraybuffer';
+            ws.onmessage = (event) => this.onSocketMessage(event);
+            ws.onclose = () => this.onSocketClose();
+            ws.onerror = (event) => console.error('storage-write socket error:', event);
+            this.ws = ws;
+          });
+        }
+
+        // {"opened": true}, {"closed": true} or {"error": ..., "lock"?: ...}
+        // from the server on our /storage-write socket
+        onSocketMessage(event) {
+          if (typeof event.data !== 'string') {
+            return;
+          }
+          let msg;
+          try {
+            msg = JSON.parse(event.data);
+          } catch (err) {
+            console.error('storage-write: invalid message', event.data);
+            return;
+          }
+          if (!msg || typeof msg !== 'object') {
+            return;
+          }
+          if (this.openWaiter) {
+            const resolve = this.openWaiter;
+            if (msg.opened) {
+              this.openWaiter = null;
+              resolve({});
+            } else if (msg.error) {
+              this.openWaiter = null;
+              resolve({error: errorText(msg, 'Opening the storage failed')});
+            }
+            return;
+          }
+          if (msg.closed) {
+            this.wakeClose();
+          } else if (msg.error) {
+            if (!this.finished) {
+              this.finish('failed', errorText(msg, 'Writing the storage failed'));
+            } else {
+              console.error('storage-write:', msg.error);
+            }
+          }
+        }
+
+        onSocketClose() {
+          if (this.openWaiter) {
+            const resolve = this.openWaiter;
+            this.openWaiter = null;
+            resolve({error: 'Opening the storage failed (connection closed)'});
+            return;
+          }
+          this.wakeClose();
+          if (!this.finished) {
+            this.finish('failed', 'connection lost');
+          }
+        }
+
+        wakeClose() {
+          const waiter = this.closeWaiter;
+          this.closeWaiter = null;
+          if (waiter) {
+            waiter();
+          }
+        }
+
+        socketOpen() {
+          return this.ws && this.ws.readyState === WebSocket.OPEN;
         }
 
         // Send the file in CHUNK_SIZE slices, paced by the progress of the
@@ -1517,7 +1607,7 @@ SPDX-License-Identifier: MIT
               if (this.stopped) {
                 return;
               }
-              if (this.socket !== socket || this.socket.readyState !== WebSocket.OPEN) {
+              if (!this.socketOpen()) {
                 return this.finish('failed', 'connection lost');
               }
               if (this.sent - this.acked >= UPLOAD_WINDOW) {
@@ -1529,20 +1619,20 @@ SPDX-License-Identifier: MIT
               if (this.stopped) {
                 return;
               }
-              if (this.socket !== socket || this.socket.readyState !== WebSocket.OPEN) {
+              if (!this.socketOpen()) {
                 return this.finish('failed', 'connection lost');
               }
-              this.socket.send(data);
+              this.ws.send(data);
               offset += data.byteLength;
               this.sent = offset;
             }
             if (this.stopped) {
               return;
             }
-            if (this.socket !== socket || this.socket.readyState !== WebSocket.OPEN) {
+            if (!this.socketOpen()) {
               return this.finish('failed', 'connection lost');
             }
-            this.socket.send(new Uint8Array([]));
+            this.ws.send(new ArrayBuffer(0));
             this.state = 'finishing';
             this.setStatus('Finishing…');
           } catch (err) {
@@ -1587,18 +1677,35 @@ SPDX-License-Identifier: MIT
           return this.finish('cancelled');
         }
 
+        // Ask the server to release the storage ({"close": true}) and wait
+        // for {"closed": true} or the socket to close (at most
+        // CLOSE_TIMEOUT), then close the socket. If the socket is no
+        // longer open, the server already released the storage when it
+        // got closed.
         async closeStorage() {
+          const ws = this.ws;
+          if (!ws) {
+            return;
+          }
           try {
-            const resp = await fetch('./storage-close?' + new URLSearchParams({
-              session: this.session,
-              name: this.storage
-            }));
-            if (!resp.ok) {
-              console.error('storage-close failed:', resp.status, resp.statusText);
+            if (ws.readyState === WebSocket.OPEN) {
+              let timer = null;
+              await new Promise((resolve) => {
+                this.closeWaiter = resolve;
+                timer = setTimeout(() => {
+                  console.error('storage-write: no reply to close, closing the socket');
+                  this.wakeClose();
+                }, CLOSE_TIMEOUT);
+                ws.send(JSON.stringify({close: true}));
+              });
+              clearTimeout(timer);
             }
           } catch (err) {
             // a close error must not hide the result of the write
-            console.error('storage-close request failed:', err);
+            console.error('storage-write close failed:', err);
+          } finally {
+            this.closeWaiter = null;
+            ws.close();
           }
         }
 
@@ -1617,6 +1724,10 @@ SPDX-License-Identifier: MIT
             this.setStatus('Closing…');
             renderStorageList();
             await this.closeStorage();
+          } else if (this.ws) {
+            // still opening: the server releases the storage if it gets
+            // opened after all (see onSocketClose() for start())
+            this.ws.close();
           }
           this.state = result;
           if (activeUpload === this) {
@@ -1706,7 +1817,10 @@ SPDX-License-Identifier: MIT
       // origin root) so it keeps working when served through a reverse
       // proxy under a path prefix (e.g. mtda-tv's [gateway] support).
       const wsScheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
-      const wsUrl = `${wsScheme}://${window.location.host}${window.MTDA_BASE}mtda`;
+      function wsEndpoint(path) {
+        return `${wsScheme}://${window.location.host}${window.MTDA_BASE}${path}`;
+      }
+      const wsUrl = wsEndpoint('mtda');
 
       // Reconnect when the connection is lost (e.g. the services got
       // restarted): the server then sends the current state again
@@ -2189,7 +2303,8 @@ SPDX-License-Identifier: MIT
         // and UNLOCKED <location> describe the state of the storage, the
         // others actions on it (OPENED, WRITING, RELEASED...).
         // OPENED is informational only: the upload starts once our own
-        // /storage-open request succeeds (see UploadJob.start()), as the
+        // /storage-write socket reports the storage opened (see
+        // UploadJob.start()), as the
         // session published with OPENED carries the key_id and not the
         // raw key, so it cannot be matched with our session.
         // Write progress (WRITING) and the end of a write (INITIALIZED,
