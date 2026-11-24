@@ -179,6 +179,20 @@ def test_usbf_resources_named_after_storage(make_server):
         ('mtda-base-data', 'mtda-cow-data')
 
 
+def test_storage_has_cow(make_server):
+    from mtda.storage.qemu import QemuController
+    from mtda.storage.usbf import UsbFunctionController
+    ctx = make_server().driver_ctx
+    usbf = UsbFunctionController(ctx)
+    assert usbf.has_cow() is False
+    usbf.cow_device = '/dev/sdb'
+    assert usbf.has_cow() is True
+    qemu = QemuController(ctx)
+    assert qemu.has_cow() is False
+    qemu.cow = '/tmp/cow.qcow2'
+    assert qemu.has_cow() is True
+
+
 def _usbf_with_cow(make_server, monkeypatch, statuses):
     """usbf storage with a copy-on-write device whose dmsetup status
     reports statuses in turn; returns (storage, commands run, sleeps)."""

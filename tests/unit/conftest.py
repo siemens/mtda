@@ -175,6 +175,7 @@ class FakeStorage(Subsystem):
         self.hotplug = False
         self.mode = CONSTS.STORAGE.UNKNOWN
         self.format = 'raw'
+        self.cow = False
         self.calls = []
 
     def configure(self, conf):
@@ -182,6 +183,9 @@ class FakeStorage(Subsystem):
 
     def probe(self):
         return True
+
+    def has_cow(self):
+        return self.cow
 
     def supports_hotplug(self):
         return self.capable or self.hotplug

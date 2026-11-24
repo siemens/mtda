@@ -178,6 +178,9 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
             self.cleanup_cow()
             raise
 
+    def has_cow(self):
+        return self.cow_device is not None
+
     def rollback(self, ignore_missing=False):
         if self.cow_device is None:
             if ignore_missing:

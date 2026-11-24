@@ -60,7 +60,7 @@ class FakeStub:
         'StorageList': mtda_pb2.StorageListResponse(storages=[
             mtda_pb2.StorageInfo(name='storage', driver='qemu',
                                  default=True),
-            mtda_pb2.StorageInfo(name='data', driver='usbf')]),
+            mtda_pb2.StorageInfo(name='data', driver='usbf', cow=True)]),
         'StorageMount': mtda_pb2.StorageMountResponse(
             mountpoints=['/media/mtda/storage/p1']),
         'StorageOpen': mtda_pb2.StorageOpenResponse(),
@@ -250,6 +250,8 @@ def test_console_list(impl):
 def test_storage_list(impl):
     assert impl.storage_list() == [('storage', 'qemu', True),
                                    ('data', 'usbf', False)]
+    assert impl.storage_list(details=True) == [
+        ('storage', 'qemu', True, False), ('data', 'usbf', False, True)]
 
 
 def test_power_list(impl):

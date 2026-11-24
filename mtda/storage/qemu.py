@@ -137,6 +137,9 @@ class QemuController(Image, driver='qemu'):
                                          'could not be attached to the '
                                          'target')
 
+    def has_cow(self):
+        return self.cow is not None
+
     def commit(self, ignore_missing=False):
         if self.cow is None:
             if ignore_missing:

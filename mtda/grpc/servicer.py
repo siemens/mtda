@@ -615,11 +615,12 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
 
     def StorageList(self, request, context):
         try:
-            storages = self._agent.storage_list(session=_session(context))
+            storages = self._agent.storage_list(session=_session(context),
+                                                details=True)
             return mtda_pb2.StorageListResponse(storages=[
                 mtda_pb2.StorageInfo(name=name, driver=driver or '',
-                                     default=default)
-                for name, driver, default in storages])
+                                     default=default, cow=cow)
+                for name, driver, default, cow in storages])
         except Exception as e:
             _abort(context, e)
 
