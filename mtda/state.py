@@ -10,12 +10,13 @@
 # ---------------------------------------------------------------------------
 #
 # The state of the resources the agent arbitrates between sessions: the
-# power of the target, the power outlets, the shared storages and their
-# leases, the target lock and whether the agent is stopping. It is
-# described by immutable snapshots (State);
+# power of the target (and its boot firmware), the power outlets, the
+# shared storages and their leases (with the stage of the write of an
+# image), the target lock, the idle power off and whether the agent is
+# stopping. It is described by immutable snapshots (State);
 # deny_reason() holds the rules deciding whether an operation (Op) is
 # allowed in a given state and diff_events() derives the events describing
-# a change of state.
+# a change of state. describe_state() describes a snapshot for consumers.
 #
 # AgentState holds the current snapshot behind the only lock of the state
 # (a condition variable), never held during I/O: operations reserve the
@@ -23,6 +24,16 @@
 # for it to end), act without the lock (drivers, hooks, scripts...) and
 # commit their changes (Reservation.commit()). Leases are stable states:
 # operations conflicting with them are refused, not waited for.
+#
+# Principles:
+# - state that consumers list lives in State, without shadow copies in
+#   the services or mechanisms (e.g. the writer, the power controller);
+# - events describing the state are derived by diff_events(), services
+#   only notify() telemetry (e.g. WRITING) and actions (e.g. RELEASED);
+# - only services change the agent state, mechanisms (e.g. the image
+#   writer) report to their service which records it;
+# - only values changing at the pace of the lifecycle enter State (no
+#   counters, no per-tick writes).
 
 # System imports
 import dataclasses
@@ -708,7 +719,13 @@ class AgentState:
     backend and of the board outlets when they are recorded while the
     power is not in transition (changes made outside of the agent, see
     target_status()): the power observer (see set_power_observer()) is
-    then called. A power operation in progress sets the status itself."""
+    then called. A power operation in progress sets the status itself.
+
+    Besides the resources, the state records facts for consumers that
+    no rule uses: the boot firmware (PowerState.firmware), the stage of
+    the write of an image (LeaseInfo.stage, see set_write_stage()) and
+    the idle power off (State.idle, see set_idle(); the countdown is
+    postponed when the target lock is released, see idle_deadline())."""
 
     def __init__(self, server=None):
         self.server = server
