@@ -58,7 +58,7 @@ SPDX-License-Identifier: MIT
         border-radius: 8px;
         box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
         min-width: 270px;
-        max-width: 320px;
+        max-width: 380px;
         padding: 12px 14px;
         z-index: 1000;
         color: #222;
@@ -332,6 +332,12 @@ SPDX-License-Identifier: MIT
         color: #FF5F57;
         font-size: 20px;
       }
+      .input-lock-toast.success {
+        border-left-color: #28C840;
+      }
+      .input-lock-toast.success i {
+        color: #28C840;
+      }
       @keyframes lock-pulse {
         0% { transform: scale(1); }
         50% { transform: scale(1.3); }
@@ -346,6 +352,10 @@ SPDX-License-Identifier: MIT
     <div id="input-lock-toast" class="input-lock-toast">
       <i class="material-icons">lock</i>
       <span id="input-lock-message"></span>
+    </div>
+    <div id="storage-toast" class="input-lock-toast">
+      <i id="storage-toast-icon" class="material-icons">error</i>
+      <span id="storage-toast-message"></span>
     </div>
     <div class="menu">
       <div class="title" id="mtda_title">MTDA</div>
@@ -1093,6 +1103,7 @@ SPDX-License-Identifier: MIT
               driver: s.driver,
               default: s.default,
               status: s.status,
+              cow: !!s.cow,
               locked: s.status === 'LOCKED',
               reason: ''
             };
@@ -1126,6 +1137,53 @@ SPDX-License-Identifier: MIT
           pct = Math.min(100, Math.floor((job.acked * 100) / job.size));
         }
         return `WRITING ${pct}%`;
+      }
+
+      let storageNoticeTimer = null;
+
+      // Short notice of the outcome of a storage operation
+      function showStorageNotice(text, ok) {
+        const toast = document.getElementById('storage-toast');
+        const icon = document.getElementById('storage-toast-icon');
+        const msg = document.getElementById('storage-toast-message');
+        if (!toast || !msg) return;
+        msg.textContent = text;
+        if (icon) icon.textContent = ok ? 'check_circle' : 'error';
+        toast.classList.toggle('success', ok);
+        toast.classList.add('show');
+        toast.onclick = () => toast.classList.remove('show');
+        if (storageNoticeTimer) {
+          clearTimeout(storageNoticeTimer);
+        }
+        storageNoticeTimer = setTimeout(() => toast.classList.remove('show'),
+                                        ok ? 3000 : 6000);
+      }
+
+      // Run the storage operation of url on storage name from button btn
+      // (busy until the agent replied) and tell its outcome
+      async function storageChange(btn, url, name, done, failed) {
+        btn.disabled = true;
+        const iconEl = btn.querySelector('i');
+        if (iconEl) iconEl.classList.add('rotating');
+        try {
+          const params = new URLSearchParams({
+            name: name,
+            session: localStorage.getItem('session')
+          });
+          const resp = await fetch(url + '?' + params.toString());
+          if (resp.ok) {
+            showStorageNotice(done, true);
+          } else {
+            const data = await resp.json().catch(() => ({}));
+            const res = (data && data.result) ? data.result : data;
+            showStorageNotice(errorText(res, failed), false);
+          }
+        } catch (err) {
+          showStorageNotice(`${failed}: ${err}`, false);
+        } finally {
+          btn.disabled = false;
+          if (iconEl) iconEl.classList.remove('rotating');
+        }
       }
 
       function renderStorageList() {
@@ -1204,6 +1262,10 @@ SPDX-License-Identifier: MIT
           }
 
           const defaultBadge = st.default ? '<span class="storage-flyout-tag">default</span>' : '';
+          // commit/rollback are refused while the storage is written or
+          // leased (the agent tells why otherwise, e.g. target running)
+          const canChange = !uploadLabel && !st.locked;
+          const changeTitle = uploadLabel ? 'Storage is being written' : 'Storage is locked';
 
           item.innerHTML = `
             <div class="storage-flyout-info">
@@ -1220,6 +1282,13 @@ SPDX-License-Identifier: MIT
               <button type="button" class="storage-action-btn storage-upload-action" title="${runningJob(st.name) ? 'Show the running upload' : 'Upload image to ' + st.name}">
                 <i class="material-icons">upload_file</i>
               </button>
+              ${st.cow ? `
+              <button type="button" class="storage-action-btn storage-commit-action" title="${canChange ? 'Commit changes of ' + st.name : changeTitle}" ${canChange ? '' : 'disabled'}>
+                <i class="material-icons">check_circle</i>
+              </button>
+              <button type="button" class="storage-action-btn storage-rollback-action" title="${canChange ? 'Roll back changes of ' + st.name : changeTitle}" ${canChange ? '' : 'disabled'}>
+                <i class="material-icons">restore</i>
+              </button>` : ''}
             </div>
           `;
 
@@ -1245,6 +1314,29 @@ SPDX-License-Identifier: MIT
             uploadBtn.addEventListener('click', (e) => {
               e.stopPropagation();
               openUploadForStorage(st.name);
+            });
+          }
+
+          const commitBtn = item.querySelector('.storage-commit-action');
+          if (commitBtn && canChange) {
+            commitBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              storageChange(commitBtn, './storage-commit', st.name,
+                            `${st.name}: changes committed`,
+                            `Committing ${st.name} failed`);
+            });
+          }
+
+          const rollbackBtn = item.querySelector('.storage-rollback-action');
+          if (rollbackBtn && canChange) {
+            rollbackBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              if (!confirm(`Discard all changes on ${st.name} since the last commit?`)) {
+                return;
+              }
+              storageChange(rollbackBtn, './storage-rollback', st.name,
+                            `${st.name}: changes rolled back`,
+                            `Rolling back ${st.name} failed`);
             });
           }
 
@@ -2408,6 +2500,7 @@ SPDX-License-Identifier: MIT
             driver: '',
             default: (name === storageDefault),
             status: event,
+            cow: false,
             locked: false,
             reason: ''
           };
