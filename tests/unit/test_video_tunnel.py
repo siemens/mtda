@@ -426,7 +426,7 @@ def test_service_tunnel_input_policy(make_server):
         client.type(ord('a'))
         client.pointer(1, 63, 47)
         assert wait_for(lambda: s.input_service.mouse.moves == [(1.0, 1.0, 1)])
-        assert s.keyboard.written == ['a']
+        assert s.input_service.keyboard.written == ['a']
         assert len(dropped) == 2
     finally:
         for tunnel in tunnels:

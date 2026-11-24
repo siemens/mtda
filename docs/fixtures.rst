@@ -30,11 +30,14 @@ This may be used in a ``power on`` script like the following::
     power on:
         import time
         time.sleep(5)
-        mtda.keyboard.esc(5)
+        mtda.keyboard_press('<esc>', repeat=5)
         time.sleep(0.5)
-        mtda.keyboard.down()
-        mtda.keyboard.enter()
-        mtda.keyboard.idle()
+        mtda.keyboard_press('<down>')
+        mtda.keyboard_press('<enter>')
+
+Special keys are named between angle brackets (``<esc>``, ``<f2>``,
+``<down>``...). A sequence of keys may also be typed with
+``mtda.keyboard_write('<right><down><enter>')``.
 
 Key events are sent blindly. When the Operating System comes up on the DUT, it
 may detect the USB ACM function and open a serial console (such as ``agetty``)

@@ -48,8 +48,7 @@ class Service(TargetHooks):
     (mtda.state): its rules decide what may be done and its single lock
     is never held while drivers are called. Power scripts and device
     scripts (mtda.scripts) are not services: they use the API of the
-    agent like clients do (device scripts also use the keyboard driver
-    directly, see Server.keyboard)."""
+    agent like clients do."""
 
     def __init__(self, server):
         self.server = server
