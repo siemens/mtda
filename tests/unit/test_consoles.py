@@ -119,6 +119,33 @@ def test_console_calls_routed_by_name(running_server):
     assert [name for name, _, _ in s.console_list()] == ['primary', 'debug']
 
 
+def test_concurrent_logger_waits_match_own_pattern(running_server):
+    import threading
+    from mtda.console.logger import ConsoleLogger
+    logger = ConsoleLogger(running_server, None)
+    results = {}
+    waiting = threading.Barrier(3)
+
+    def wait(what):
+        waiting.wait(5)
+        results[what] = logger.wait(what, timeout=5)
+
+    threads = [threading.Thread(target=wait, args=(what,))
+               for what in ('login:', 'Password:')]
+    for t in threads:
+        t.start()
+    waiting.wait(5)
+    # a waiter that is not blocked yet checks its pattern on entry, so
+    # each one matches whether it waits before or after the data came
+    logger.process_rx(b'host login: ')
+    threads[0].join(5)
+    assert results == {'login:': True}
+    logger.process_rx(b'\nPassword: ')
+    threads[1].join(5)
+    assert results == {'login:': True, 'Password:': True}
+    assert not hasattr(logger, '_what')
+
+
 def test_unknown_console(running_server):
     with pytest.raises(RuntimeError, match="unknown console 'nope'"):
         running_server.console_send('x', name='nope')
