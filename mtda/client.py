@@ -534,7 +534,12 @@ class _GrpcStorageSocket:
     an internal queue.  send() enqueues a chunk (blocking on back-pressure);
     an empty bytes sentinel (b'') signals end-of-transfer and causes the
     stream to be closed when close() is called. The first chunk names the
-    storage written to (name, the default storage if None)."""
+    storage written to (name, the default storage if None). Once the call
+    ended (e.g. cancelled by the agent when the target got locked by
+    another key), send() raises ConnectionError instead of blocking."""
+
+    # how often a send() blocked by back-pressure checks the call
+    POLL_SECONDS = 0.5
 
     def __init__(self, stub, session, timeout, name=None):
         self._stub = stub
@@ -544,6 +549,7 @@ class _GrpcStorageSocket:
         hwm = int(CONSTS.WRITER.HIGH_WATER_MARK / CONSTS.WRITER.READ_SIZE)
         self._queue = queue.Queue(maxsize=hwm)
         self._result = None
+        self._error = None
         self._thread = threading.Thread(target=self._run, daemon=True,
                                         name='grpc-storage-write')
         self._thread.start()
@@ -566,12 +572,26 @@ class _GrpcStorageSocket:
                 timeout=None,  # no timeout for streaming bulk transfer
             )
             self._result = resp.ok
-        except Exception:
+        except Exception as e:
+            details = getattr(e, 'details', None)
+            self._error = (details() if callable(details) else None) or str(e)
             self._result = False
 
+    def _check(self):
+        if not self._thread.is_alive():
+            raise ConnectionError('storage write ended: '
+                                  f'{self._error or "call completed"}')
+
     def send(self, data, flags=0):
-        """Enqueue a chunk.  Blocks if the queue is full (back-pressure)."""
-        self._queue.put(data)
+        """Enqueue a chunk. Blocks if the queue is full (back-pressure)
+        while the call is running, raises ConnectionError once it ended."""
+        while True:
+            self._check()
+            try:
+                self._queue.put(data, timeout=self.POLL_SECONDS)
+                return
+            except queue.Full:
+                pass
 
     def close(self):
         """Wait for the streaming RPC to finish."""

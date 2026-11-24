@@ -9,6 +9,8 @@
 # SPDX-License-Identifier: MIT
 # ---------------------------------------------------------------------------
 
+import threading
+
 import pytest
 
 from mtda.client import Client, _GrpcImpl
@@ -448,6 +450,51 @@ def test_storage_chunks_name_storage():
     sock.close()
     # the first chunk names the storage
     assert stub.names == ['data', '', '']
+
+
+def test_storage_chunks_call_ended():
+    # once the call ended (e.g. cancelled by the agent as the target got
+    # locked by another key), send() raises instead of blocking forever on
+    # the full queue
+    from mtda.client import _GrpcStorageSocket
+
+    class Cancelled(Exception):
+        def details(self):
+            return 'target locked by alice'
+
+    class Stub:
+        def StorageWrite(self, chunks, metadata=None, timeout=None):
+            next(chunks)
+            raise Cancelled()
+
+    sock = _GrpcStorageSocket(Stub(), SESSION, TIMEOUT)
+    sock.POLL_SECONDS = 0.01
+    sock.send(b'a')
+    sock._thread.join(5)
+    with pytest.raises(ConnectionError, match='target locked by alice'):
+        for _ in range(sock._queue.maxsize + 2):
+            sock.send(b'b')
+    assert sock._result is False
+
+
+def test_storage_chunks_call_ended_while_blocked():
+    from mtda.client import _GrpcStorageSocket
+
+    release = threading.Event()
+
+    class Stub:
+        def StorageWrite(self, chunks, metadata=None, timeout=None):
+            release.wait(5)
+            raise RuntimeError('cancelled')
+
+    sock = _GrpcStorageSocket(Stub(), SESSION, TIMEOUT)
+    sock.POLL_SECONDS = 0.01
+    for _ in range(sock._queue.maxsize):
+        sock.send(b'a')
+    release.set()
+    # the queue is full: blocked until the call ended
+    with pytest.raises(ConnectionError, match='cancelled'):
+        sock.send(b'b')
 
 
 def test_storage_copy(impl, stub):
