@@ -15,8 +15,8 @@ import time
 # Local imports
 import mtda.constants as CONSTS
 from mtda.exceptions import PowerError
-from mtda.state import (Busy, Denied, Op, POWER_KEY,
-                        deny_reason, has_board_power, target_status)
+from mtda.state import (Busy, Denied, Op, POWER_KEY, deny_reason,
+                        has_board_power, idle_deadline, target_status)
 
 # longest wait for a power operation in progress when the agent stops
 STOP_TIMEOUT = 30
@@ -152,10 +152,8 @@ class MachinePower:
     def __init__(self, server, machine):
         self.server = server
         self.machine = machine
-        self.timeout = CONSTS.DEFAULTS.POWER_TIMEOUT * 60
         self.on_script = None
         self.off_script = None
-        self._expiry = None
         self._listeners = []
         # session subscription and status timer, set up by start()
         self._subscription = None
@@ -239,11 +237,11 @@ class MachinePower:
     def load_config(self, parser):
         self.debug(3, "power.load_config()")
 
-        self.timeout = int(parser.get(
-            'timeouts', 'power',
-            fallback=CONSTS.DEFAULTS.POWER_TIMEOUT)) * 60
-
         state = self.server.state
+        state.set_idle(timeout=int(parser.get(
+            'timeouts', 'power',
+            fallback=CONSTS.DEFAULTS.POWER_TIMEOUT)) * 60)
+
         if not self.virtual:
             state.set_power(backend=None)
         elif state.snapshot().power.backend is None:
@@ -412,7 +410,6 @@ class MachinePower:
     def _changed(self, status):
         """End of a start or stop: the listeners learn the new status
         (already recorded in the agent state)."""
-        self._expiry = None
         self._notify(status)
 
     def _notify(self, status):
@@ -742,58 +739,54 @@ class MachinePower:
         return time.monotonic() - on_since
 
     def set_timeout(self, timeout):
-        """Change the idle timeout, returns the previous one."""
-        result = self.timeout
-        self.timeout = timeout
+        """Change the idle timeout (disarming the countdown if 0), returns
+        the previous one."""
+        changes = {'timeout': timeout}
         if timeout == 0:
-            self._expiry = None
-        return result
+            changes['deadline'] = None
+        return self.server.state.set_idle(**changes).timeout
 
     def start_idle_countdown(self):
-        """Arm the auto power-off timer (called when the last session is
-        gone). The timer is postponed while the target is locked (see
-        check_idle())."""
-        if self.timeout > 0:
-            self._expiry = time.monotonic() + self.timeout
+        """Arm the auto power-off countdown (called when the last session
+        is gone). The power off is postponed while the target is locked
+        (see mtda.state.idle_deadline())."""
+        timeout = self.server.state.snapshot().idle.timeout
+        if timeout > 0:
+            self.server.state.set_idle(deadline=time.time() + timeout)
             self.debug(2, "device will be powered down in "
-                          f"{self.timeout} seconds")
+                          f"{timeout} seconds")
 
     def cancel_idle_countdown(self):
-        """Disarm the auto power-off timer (called when sessions are active
-        again)."""
-        self._expiry = None
+        """Disarm the auto power-off countdown (called when sessions are
+        active again)."""
+        self.server.state.set_idle(deadline=None)
 
     def check_idle(self):
-        """Power the target off when the auto power-off timer armed by
-        start_idle_countdown() expired (retried later if a power operation
-        is in progress or it failed). Outlets not following the target are
-        left as they are.
+        """Power the target off once the auto power-off countdown armed by
+        start_idle_countdown() expired (see mtda.state.idle_deadline(),
+        retried later if a power operation is in progress or it failed).
+        Outlets not following the target are left as they are.
 
-        While the target is locked an armed timer is pushed to the full
-        timeout from now: the target is powered off once the timeout
-        elapsed after the lock ended (unless sessions became active)."""
-        if self._expiry is None:
+        Nothing is changed while the target is locked: the target is
+        powered off once the timeout elapsed after the lock ended (unless
+        sessions became active)."""
+        snapshot = self.server.state.snapshot()
+        if snapshot.idle.deadline is None or snapshot.owner is not None:
             return
-        if self.server.state.snapshot().owner is not None:
-            # locked: postpone, the countdown restarts once the lock ends
-            self._expiry = time.monotonic() + self.timeout
+        if time.time() < idle_deadline(snapshot):
             return
-        if time.monotonic() > self._expiry:
-            expiry = self._expiry
-            try:
-                result = self._system_off('powering off (idle)', timeout=0)
-            except Busy:
-                return
-            except Exception as e:
-                # retried at the next check
-                self.debug(1, f"idle power off failed: {e}")
-                self._expiry = expiry
-                return
-            if result is not True:
-                # retried at the next check
-                self.debug(1, "idle power off failed")
-                self._expiry = expiry
-                return
-            self._expiry = None
-            self.debug(2, "device powered down after "
-                          f"{self.timeout} seconds of inactivity")
+        try:
+            result = self._system_off('powering off (idle)', timeout=0)
+        except Busy:
+            return
+        except Exception as e:
+            # retried at the next check
+            self.debug(1, f"idle power off failed: {e}")
+            return
+        if result is not True:
+            # retried at the next check
+            self.debug(1, "idle power off failed")
+            return
+        self.server.state.set_idle(deadline=None)
+        self.debug(2, "device powered down after "
+                      f"{snapshot.idle.timeout} seconds of inactivity")

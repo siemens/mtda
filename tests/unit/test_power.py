@@ -19,7 +19,7 @@ from conftest import (FakeContext, attach_input, attach_video, fake_backend,
 import mtda.constants as CONSTS
 from mtda.exceptions import PowerError
 from mtda.session_id import Session
-from mtda.state import LeaseInfo, Op
+from mtda.state import IdleState, LeaseInfo, Op, idle_deadline
 from mtda.subsystem import Subsystem
 
 OWNER = Session('alice')
@@ -39,6 +39,15 @@ OUTLETS = ('[power.hub]\ndriver = fake\nextern = yes\n'
 PSUS = ('[power.psu1]\ndriver = fake\n'
         '[power.psu2]\ndriver = fake\n'
         '[power.probe]\ndriver = fake\nfollow = no\nextern = yes\n')
+
+
+def expire_idle(s):
+    """Arm the idle countdown of s, already expired."""
+    s.state.set_idle(deadline=0)
+
+
+def idle(s):
+    return s.state.snapshot().idle
 
 
 class Hooks(Subsystem):
@@ -277,7 +286,7 @@ def test_idle_power_off_follows_target(request, fixture_name, non_follower,
     s = request.getfixturevalue(fixture_name)
     s.target_on()
     s.power_on(non_follower)
-    s.machine.power._expiry = 0
+    expire_idle(s)
     s.machine.power.check_idle()
     # the outlet that does not follow the target is left on
     assert _states(s) == expected
@@ -562,7 +571,7 @@ def test_physical_without_board_outlets_assumed_on(make_server, fake_powers):
     # switched by hand only
     assert s.power_on('probe') is True
     assert s.target_status() == CONSTS.POWER.ON
-    s.machine.power._expiry = 0
+    expire_idle(s)
     s.machine.power.check_idle()
     assert s.power_services['probe'].driver.state == CONSTS.POWER.ON
     s.stop()
@@ -884,7 +893,7 @@ def test_idle_power_off_retried_when_busy(outlets):
     thread.start()
     thread.join(5)
     try:
-        s.machine.power._expiry = 0
+        expire_idle(s)
         s.machine.power.check_idle()
         assert s.machine.backend.state == CONSTS.POWER.ON
     finally:
@@ -892,7 +901,31 @@ def test_idle_power_off_retried_when_busy(outlets):
             reserved[0].abort()
     s.machine.power.check_idle()
     assert s.machine.backend.state == CONSTS.POWER.OFF
-    assert s.machine.power._expiry is None
+    assert idle(s).deadline is None
+
+
+def at(monkeypatch, now):
+    """Let the power of the machine see now as the current time."""
+    import types
+    monkeypatch.setattr('mtda.machine.power.time', types.SimpleNamespace(
+        time=lambda: now, monotonic=time.monotonic))
+
+
+def test_idle_power_off_after_timeout(outlets, monkeypatch):
+    s = outlets
+    power = s.machine.power
+    s.target_on()
+    assert idle(s).timeout == CONSTS.DEFAULTS.POWER_TIMEOUT * 60
+    at(monkeypatch, 1000)
+    power.start_idle_countdown()
+    assert idle(s).deadline == 1000 + idle(s).timeout
+    at(monkeypatch, 1000 + idle(s).timeout - 1)
+    power.check_idle()
+    assert s.machine.backend.state == CONSTS.POWER.ON
+    at(monkeypatch, 1000 + idle(s).timeout)
+    power.check_idle()
+    assert s.machine.backend.state == CONSTS.POWER.OFF
+    assert idle(s).deadline is None
 
 
 def test_idle_power_off_postponed_while_locked(outlets):
@@ -900,32 +933,38 @@ def test_idle_power_off_postponed_while_locked(outlets):
     power = s.machine.power
     s.target_on()
     assert s.target_lock(session=LOCKER) is True
-    power._expiry = 0
-    before = time.monotonic()
-    power.check_idle()
+    expire_idle(s)
+    snapshot = s.state.snapshot()
+    for _ in range(3):
+        power.check_idle()
     assert s.machine.backend.state == CONSTS.POWER.ON
-    # restarted with the full timeout
-    assert power._expiry >= before + power.timeout
+    # nothing is written while locked
+    assert s.state.snapshot() is snapshot
+    # powered off once the timeout elapsed after the end of the lock
+    assert idle_deadline(snapshot) == \
+        snapshot.owner_deadline + idle(s).timeout
 
 
-def test_idle_power_off_after_unlock(outlets):
+def test_idle_power_off_after_unlock(outlets, monkeypatch):
     s = outlets
     power = s.machine.power
     s.target_on()
     assert s.target_lock(session=LOCKER) is True
-    power._expiry = 0
+    expire_idle(s)
     power.check_idle()
     assert s.machine.backend.state == CONSTS.POWER.ON
+    before = time.time()
     assert s.target_unlock(session=LOCKER) is True
-    # the countdown is still armed after the lock ended
-    assert power._expiry is not None
+    # the countdown is still armed, with the full timeout from the unlock
+    deadline = idle(s).deadline
+    assert before + idle(s).timeout <= deadline <= \
+        time.time() + idle(s).timeout
     power.check_idle()
     assert s.machine.backend.state == CONSTS.POWER.ON
-    # the timeout elapsed after the unlock
-    power._expiry = 0
+    at(monkeypatch, deadline)
     power.check_idle()
     assert s.machine.backend.state == CONSTS.POWER.OFF
-    assert power._expiry is None
+    assert idle(s).deadline is None
 
 
 def test_idle_power_off_after_lock_expiry(outlets):
@@ -934,13 +973,14 @@ def test_idle_power_off_after_lock_expiry(outlets):
     s.target_on()
     # deadline already in the past, not released yet
     assert s.state.lock(OWNER, duration=1, now=time.time() - 120) is True
-    power._expiry = 0
+    expire_idle(s)
     power.check_idle()
     assert s.machine.backend.state == CONSTS.POWER.ON
-    assert power._expiry > 0
+    assert idle(s).deadline == 0
     s.state.expire_owner()
     assert s.state.snapshot().owner is None
-    power._expiry = 0
+    assert idle(s).deadline > time.time()
+    expire_idle(s)
     power.check_idle()
     assert s.machine.backend.state == CONSTS.POWER.OFF
 
@@ -950,13 +990,25 @@ def test_idle_power_off_unlocked_unchanged(outlets):
     power = s.machine.power
     s.target_on()
     power.start_idle_countdown()
-    assert power._expiry is not None
+    assert idle(s).deadline is not None
     power.check_idle()
     assert s.machine.backend.state == CONSTS.POWER.ON
-    power._expiry = 0
+    expire_idle(s)
     power.check_idle()
     assert s.machine.backend.state == CONSTS.POWER.OFF
-    assert power._expiry is None
+    assert idle(s).deadline is None
+
+
+def test_idle_timeout_zero_disarms(outlets):
+    s = outlets
+    power = s.machine.power
+    s.target_on()
+    power.start_idle_countdown()
+    assert idle(s).deadline is not None
+    assert power.set_timeout(0) == CONSTS.DEFAULTS.POWER_TIMEOUT * 60
+    assert idle(s) == IdleState(timeout=0, deadline=None)
+    power.check_idle()
+    assert s.machine.backend.state == CONSTS.POWER.ON
 
 
 def test_idle_power_off_disabled_while_locked(outlets):
@@ -966,9 +1018,9 @@ def test_idle_power_off_disabled_while_locked(outlets):
     power.set_timeout(0)
     assert s.target_lock(session=LOCKER) is True
     power.start_idle_countdown()
-    assert power._expiry is None
+    assert idle(s).deadline is None
     power.check_idle()
-    assert power._expiry is None
+    assert idle(s).deadline is None
     assert s.machine.backend.state == CONSTS.POWER.ON
 
 
@@ -1154,14 +1206,15 @@ def test_idle_power_off_exception_retried(outlets, monkeypatch):
         raise OSError('relay gone')
 
     monkeypatch.setattr(s.machine.backend, 'off', broken)
-    s.machine.power._expiry = 0
+    expire_idle(s)
     s.machine.power.check_idle()
-    assert s.machine.power._expiry == 0
+    # kept for the next check
+    assert idle(s).deadline == 0
     assert s.state.snapshot().power.status == CONSTS.POWER.ON
     monkeypatch.undo()
     s.machine.power.check_idle()
     assert s.machine.backend.state == CONSTS.POWER.OFF
-    assert s.machine.power._expiry is None
+    assert idle(s).deadline is None
 
 
 def test_outlet_exception_recorded(outlets, monkeypatch, capsys):

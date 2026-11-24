@@ -15,10 +15,10 @@ import pytest
 import mtda.constants as CONSTS
 from mtda.constants import LEASE
 from mtda.session_id import Session
-from mtda.state import (Busy, Denied, LeaseInfo, Op,
+from mtda.state import (Busy, Denied, IdleState, LeaseInfo, Op,
                         OutletState, PowerState, State, StorageState,
-                        deny_reason, diff_events, outlet_status,
-                        has_board_power, storage_locked,
+                        deny_reason, diff_events, idle_deadline,
+                        outlet_status, has_board_power, storage_locked,
                         storage_status_text, target_status)
 
 ON, OFF, UNSURE = CONSTS.POWER.ON, CONSTS.POWER.OFF, CONSTS.POWER.UNSURE
@@ -696,6 +696,68 @@ def test_target_lock_with_secret_key(agent):
         ('SESSION', 'LOCKED alice@laptop'),
         ('SESSION', 'UNLOCKED alice@laptop'),
     ]
+
+
+# -- idle power off ------------------------------------------------------------
+
+def test_set_idle_during_power_transition(agent):
+    with agent.reserve(Op.POWER_OFF, ALICE, transition='powering off'):
+        assert agent.set_idle(timeout=60) == IdleState()
+        assert agent.set_idle(deadline=100) == IdleState(timeout=60)
+    assert agent.snapshot().idle == IdleState(timeout=60, deadline=100)
+    # no change, no new snapshot and no events
+    snapshot = agent.snapshot()
+    agent.set_idle(deadline=100)
+    assert agent.snapshot() is snapshot
+    assert agent.server.events == []
+
+
+def test_idle_deadline():
+    unlocked = State(idle=IdleState(timeout=60, deadline=100))
+    assert idle_deadline(unlocked) == 100
+    assert idle_deadline(State(idle=IdleState(timeout=60))) is None
+    # the timeout after the end of the lock while locked
+    locked = dataclasses.replace(unlocked, owner=ALICE, owner_deadline=500)
+    assert idle_deadline(locked) == 560
+    extended = dataclasses.replace(locked, owner_deadline=900)
+    assert idle_deadline(extended) == 960
+    # not armed while locked
+    assert idle_deadline(dataclasses.replace(
+        locked, idle=IdleState(timeout=60))) is None
+
+
+def test_unlock_postpones_idle_deadline(agent):
+    agent.set_idle(timeout=60, deadline=100)
+    agent.lock(ALICE, duration=10, now=50)
+    assert agent.unlock(ALICE, now=200) is True
+    assert agent.snapshot().idle == IdleState(timeout=60, deadline=260)
+
+
+def test_expire_owner_postpones_idle_deadline(agent):
+    agent.set_idle(timeout=60, deadline=100)
+    agent.lock(ALICE, duration=10, now=50)
+    deadline = agent.snapshot().owner_deadline
+    expected = idle_deadline(agent.snapshot())
+    agent.expire_owner(now=deadline)
+    assert agent.snapshot().owner is None
+    assert agent.snapshot().idle.deadline == deadline + 60 == expected
+
+
+def test_lock_release_without_idle_countdown(agent):
+    agent.set_idle(timeout=60)
+    agent.lock(ALICE, duration=10, now=50)
+    agent.unlock(ALICE, now=200)
+    assert agent.snapshot().idle == IdleState(timeout=60)
+    agent.lock(ALICE, duration=10, now=50)
+    agent.expire_owner(now=10000)
+    assert agent.snapshot().idle == IdleState(timeout=60)
+
+
+def test_lock_release_keeps_later_idle_deadline(agent):
+    agent.set_idle(timeout=60, deadline=1000)
+    agent.lock(ALICE, duration=10, now=50)
+    agent.unlock(ALICE, now=200)
+    assert agent.snapshot().idle.deadline == 1000
 
 
 def test_registration(agent):
