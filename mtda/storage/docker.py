@@ -28,8 +28,8 @@ class DockerController(StorageController, driver='docker'):
     # the machine runs a single image
     single_instance = True
 
-    def __init__(self, mtda, config=None, role=None):
-        super().__init__(mtda, config, role)
+    def __init__(self, ctx, config=None, role=None):
+        super().__init__(ctx, config, role)
         self._image = "mtda-docker:latest"
         self._lock = threading.Lock()
         self._mode = CONSTS.STORAGE.ON_TARGET
@@ -37,7 +37,7 @@ class DockerController(StorageController, driver='docker'):
         self._proc = None
 
     def close(self):
-        self.mtda.debug(3, "storage.docker.close()")
+        self.ctx.debug(3, "storage.docker.close()")
 
         result = True
         with self._lock:
@@ -45,12 +45,12 @@ class DockerController(StorageController, driver='docker'):
                 self._proc.communicate()
                 result = self._proc.returncode == 0
                 if result is False:
-                    self.mtda.debug(1, "storage.docker.close(): docker "
-                                       f"import failed ({self._proc.returncode})")
+                    self.ctx.debug(1, "storage.docker.close(): docker "
+                                      f"import failed ({self._proc.returncode})")
                 self._proc = None
                 self._handle = None
 
-        self.mtda.debug(3, f"storage.docker.close(): {result}")
+        self.ctx.debug(3, f"storage.docker.close(): {result}")
         return result
 
     def configure(self, conf):
@@ -58,7 +58,7 @@ class DockerController(StorageController, driver='docker'):
         return True
 
     def open(self):
-        self.mtda.debug(3, "storage.docker.open()")
+        self.ctx.debug(3, "storage.docker.open()")
 
         with self._lock:
             result = False
@@ -72,18 +72,18 @@ class DockerController(StorageController, driver='docker'):
                 self._handle = self._proc.stdin
                 result = self._handle is not None
 
-        self.mtda.debug(3, f"storage.docker.open(): {result}")
+        self.ctx.debug(3, f"storage.docker.open(): {result}")
         return result
 
     def probe(self):
-        self.mtda.debug(3, "storage.docker.probe()")
+        self.ctx.debug(3, "storage.docker.probe()")
 
         result = shutil.which('docker') is not None
         if result is False:
-            self.mtda.debug(1, "storage.docker.probe(): "
-                               "docker command not found!")
+            self.ctx.debug(1, "storage.docker.probe(): "
+                              "docker command not found!")
 
-        self.mtda.debug(3, f"storage.docker.probe(): {result}")
+        self.ctx.debug(3, f"storage.docker.probe(): {result}")
         return result
 
     def supports_hotplug(self):
@@ -101,13 +101,13 @@ class DockerController(StorageController, driver='docker'):
         return self._mode
 
     def write(self, data):
-        self.mtda.debug(3, "storage.docker.write()")
+        self.ctx.debug(3, "storage.docker.write()")
 
         result = None
         with self._lock:
             if self._handle is not None:
                 result = self._handle.write(data)
 
-        self.mtda.notify_write(size=len(data), name=self.name)
-        self.mtda.debug(3, f"storage.docker.write(): {result}")
+        self.notify_write(size=len(data))
+        self.ctx.debug(3, f"storage.docker.write(): {result}")
         return result

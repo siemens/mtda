@@ -29,7 +29,8 @@ from mtda.grpc import mtda_pb2
 from mtda.session_id import Session
 from mtda.video import vnc
 
-from conftest import RelayContext, Requests
+from conftest import (FakeKeyboard, RelayContext, Requests, attach_input,
+                      attach_video)
 
 OWNER = 'owner'
 OTHER = 'other'
@@ -135,21 +136,18 @@ class RfbClient:
         return rects
 
 
-class FakeAgent:
-    """Records the input sent by RFB bridges."""
+class FakeInput:
+    """Input sink recording the input sent by RFB bridges."""
 
     def __init__(self):
         self.input = queue.Queue()
 
-    def keyboard_press(self, key, repeat=1, ctrl=False, shift=False,
-                       alt=False, meta=False, session=None):
+    def press(self, key, ctrl=False, shift=False, alt=False, meta=False,
+              session=None):
         self.input.put(('key', key, ctrl, shift, alt, meta, session))
 
-    def mouse_move(self, x, y, buttons, session=None):
+    def move(self, x, y, buttons, session=None):
         self.input.put(('move', x, y, buttons, session))
-
-    def debug(self, level, msg):
-        pass
 
 
 class Frames:
@@ -170,8 +168,8 @@ class Frames:
 @pytest.fixture
 def rfb():
     """A RfbBridgeSession serving the frames (a red 64x48 JPEG image) to
-    a RfbClient: returns the client, the frames and the agent."""
-    agent = FakeAgent()
+    a RfbClient: returns the client, the frames and the input sink."""
+    agent = FakeInput()
     frames = Frames(jpeg())
     sock = vnc.open_rfb_socket(agent, OWNER, frames, (320, 240))
     client = RfbClient(sock)
@@ -217,7 +215,7 @@ def test_handshake_without_video(monkeypatch):
     """No frame (e.g. no signal): the framebuffer has the configured size
     and is black."""
     monkeypatch.setattr(vnc, 'FIRST_FRAME_TIMEOUT', 0.1)
-    sock = vnc.open_rfb_socket(FakeAgent(), OWNER, Frames(None), (32, 16))
+    sock = vnc.open_rfb_socket(FakeInput(), OWNER, Frames(None), (32, 16))
     client = RfbClient(sock)
     try:
         assert client.handshake()[:2] == (32, 16)
@@ -371,13 +369,77 @@ def test_pointer_events(rfb):
     assert next_input(agent)[3] == 0
 
 
+def test_input_dropped_without_sink():
+    """Without input sink the input of the client is dropped."""
+    sock = vnc.open_rfb_socket(None, OWNER, Frames(jpeg()))
+    client = RfbClient(sock)
+    try:
+        client.handshake()
+        client.type(ord('a'))
+        client.pointer(1, 0, 0)
+        # the bridge still serves the client
+        client.set_encodings(vnc.ENCODING_TIGHT, -26)
+        client.request()
+        assert client.update()[0][4] == vnc.ENCODING_TIGHT
+    finally:
+        sock.close()
+
+
+class FakeMouse:
+    def __init__(self):
+        self.moves = []
+
+    def move(self, x, y, buttons):
+        self.moves.append((x, y, buttons))
+
+
+def test_service_tunnel_input_policy(make_server):
+    """The input of the video tunnels goes through the target lock: the
+    input of a session locked out of the target is dropped, the one of
+    the owner reaches the keyboard and mouse."""
+    from mtda.services.input import InputSink
+    from mtda.services.video import VideoService
+    s = make_server()
+    attach_input(s, keyboard=FakeKeyboard(s.driver_ctx), mouse=FakeMouse())
+    dropped = []
+    s.video_service = VideoService(s, FakeVideo(s), InputSink(
+        s.state, s.input_service,
+        lambda level, msg: dropped.append(msg) if 'dropped' in msg else None))
+    owner = Session('alice', 'key-alice')
+    other = Session('bob', 'key-bob')
+    assert s.state.lock(owner) is True
+    tunnels = []
+    try:
+        tunnel = s.video_tunnel(session=other)
+        tunnels.append(tunnel)
+        client = RfbClient(tunnel.socket)
+        client.handshake()
+        client.type(ord('x'))
+        client.pointer(1, 0, 0)
+        assert wait_for(lambda: len(dropped) == 2)
+        assert 'KeyboardPress' in dropped[0] and 'MouseMove' in dropped[1]
+
+        tunnel = s.video_tunnel(session=owner)
+        tunnels.append(tunnel)
+        client = RfbClient(tunnel.socket)
+        client.handshake()
+        client.type(ord('a'))
+        client.pointer(1, 63, 47)
+        assert wait_for(lambda: s.input_service.mouse.moves == [(1.0, 1.0, 1)])
+        assert s.keyboard.written == ['a']
+        assert len(dropped) == 2
+    finally:
+        for tunnel in tunnels:
+            tunnel.close()
+
+
 def test_video_tunnel_locked_out_session(running_server):
     """VideoTunnel of sessions locked out of the target is denied at the gate."""
     from mtda.grpc import mtda_pb2_grpc
     from mtda.grpc.gate import GateInterceptor
     from mtda.grpc.servicer import MtdaServicer
     s = running_server
-    s.video = FakeVideo(s)
+    attach_video(s, FakeVideo(s))
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=4)
     server = grpc.server(executor, interceptors=[GateInterceptor(s)])
     mtda_pb2_grpc.add_MtdaServiceServicer_to_server(MtdaServicer(s), server)
@@ -410,7 +472,7 @@ def test_video_tunnel_locked_out_session(running_server):
         channel.close()
         server.stop(grace=0)
         executor.shutdown(wait=False)
-        s.video = None
+        attach_video(s, None)
 
 
 def test_bridge_ends_with_client():
@@ -423,7 +485,7 @@ def test_bridge_ends_with_client():
         def close(self):
             stopped.set()
 
-    sock = vnc.open_rfb_socket(FakeAgent(), OWNER, Source())
+    sock = vnc.open_rfb_socket(FakeInput(), OWNER, Source())
     RfbClient(sock).handshake()
     sock.close()
     assert stopped.wait(5)
@@ -538,9 +600,10 @@ class FakeVideo:
         self.server = server
         self.sessions = []
 
-    def connect(self, session=None):
+    def connect(self, session=None, input=None):
         self.sessions.append(session)
-        return vnc.open_rfb_socket(self.server, session, Frames(jpeg()))
+        return vnc.open_rfb_socket(input, session, Frames(jpeg()),
+                                   debug=self.server.debug)
 
     def url(self, host='', opts=None):
         return None
@@ -548,10 +611,10 @@ class FakeVideo:
 
 def test_service_tunnel(make_server):
     s = make_server()
-    s.video = FakeVideo(s)
+    attach_video(s, FakeVideo(s))
     tunnel = s.video_tunnel(session=OWNER)
     try:
-        assert s.video.sessions == [OWNER]
+        assert s.video_service.driver.sessions == [OWNER]
         released = []
         tunnel.on_release(released.append)
         client = RfbClient(tunnel.socket)
@@ -595,7 +658,7 @@ def agent(running_server):
     from mtda.grpc.gate import GateInterceptor
     from mtda.grpc.servicer import MtdaServicer
     s = running_server
-    s.video = FakeVideo(s)
+    attach_video(s, FakeVideo(s))
     server = grpc.server(concurrent.futures.ThreadPoolExecutor(
         max_workers=8), interceptors=[GateInterceptor(s)])
     mtda_pb2_grpc.add_MtdaServiceServicer_to_server(MtdaServicer(s), server)
@@ -603,7 +666,7 @@ def agent(running_server):
     server.start()
     yield s
     server.stop(grace=1)
-    s.video = None
+    attach_video(s, None)
 
 
 @pytest.fixture
@@ -619,9 +682,10 @@ def client(agent, write_config):
 def test_local_proxy(agent, client, monkeypatch):
     from mtda.tunnel import LocalVideoProxy
     pressed = queue.Queue()
-    monkeypatch.setattr(agent, 'keyboard_press',
-                        lambda key, *args, session=None: pressed.put(
-                            (key, session)))
+    # the input goes through the input sink (target lock policy) to the
+    # input service
+    monkeypatch.setattr(agent.input_service, 'press',
+                        lambda key, *args: pressed.put((key, args[-1])))
     proxy = LocalVideoProxy(client, 'agent')
     host, port = proxy.start().split(':')
     assert host == '127.0.0.1'
@@ -635,7 +699,7 @@ def test_local_proxy(agent, client, monkeypatch):
             viewer.set_encodings(vnc.ENCODING_TIGHT, -26)
             viewer.request()
             assert vnc.jpeg_size(viewer.update()[0][5]) == (64, 48)
-        assert agent.video.sessions == [GATE_OWNER, GATE_OWNER]
+        assert agent.video_service.driver.sessions == [GATE_OWNER, GATE_OWNER]
         viewers[0].type(ord('x'))
         assert pressed.get(timeout=5) == ('x', GATE_OWNER)
         viewers[0].sock.close()

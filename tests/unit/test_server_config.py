@@ -12,6 +12,7 @@
 import re
 
 import pytest
+from conftest import console_drivers
 
 import mtda.constants as CONSTS
 
@@ -59,7 +60,7 @@ def test_defaults(make_server):
     assert s.machine.power.timeout == CONSTS.DEFAULTS.POWER_TIMEOUT * 60
     assert s._www_port is None
     assert s.power_services == {}
-    assert s.machine.consoles == {}
+    assert console_drivers(s) == {}
 
 
 def test_server_settings(make_server):

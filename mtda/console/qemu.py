@@ -24,25 +24,25 @@ class QemuConsole(ConsoleInterface, driver='qemu'):
 
     machine = 'qemu'
 
-    def __init__(self, mtda, config=None, role=None):
-        super().__init__(mtda, config, role)
+    def __init__(self, ctx, config=None, role=None):
+        super().__init__(ctx, config, role)
         self.pipe = None
         self.opened = False
 
     """ Configure this console from the provided configuration"""
     def configure(self, conf):
-        self.mtda.debug(3, "console.qemu.configure()")
+        self.ctx.debug(3, "console.qemu.configure()")
 
         self.pipe = conf.get('pipe')
         if not self.pipe:
             raise ValueError('no pipe configured (requires a qemu machine)')
 
     def probe(self):
-        self.mtda.debug(3, "console.qemu.probe()")
+        self.ctx.debug(3, "console.qemu.probe()")
         return True
 
     def open(self):
-        self.mtda.debug(3, "console.qemu.open()")
+        self.ctx.debug(3, "console.qemu.open()")
 
         result = self.opened
         if self.opened is False:
@@ -54,13 +54,13 @@ class QemuConsole(ConsoleInterface, driver='qemu'):
             finally:
                 self.opened = result
         else:
-            self.mtda.debug(4, "console.qemu.open(): already opened")
+            self.ctx.debug(4, "console.qemu.open(): already opened")
 
-        self.mtda.debug(3, f"console.qemu.open(): {str(result)}")
+        self.ctx.debug(3, f"console.qemu.open(): {str(result)}")
         return result
 
     def close(self):
-        self.mtda.debug(3, "console.qemu.close()")
+        self.ctx.debug(3, "console.qemu.close()")
 
         result = True
         if self.opened is True:
@@ -68,12 +68,12 @@ class QemuConsole(ConsoleInterface, driver='qemu'):
             self.rx.close()
             self.opened = False
 
-        self.mtda.debug(3, f"console.qemu.close(): {str(result)}")
+        self.ctx.debug(3, f"console.qemu.close(): {str(result)}")
         return result
 
     """ Return number of pending bytes to read"""
     def pending(self):
-        self.mtda.debug(3, "console.qemu.pending()")
+        self.ctx.debug(3, "console.qemu.pending()")
 
         result = 0
         if self.opened is True:
@@ -81,12 +81,12 @@ class QemuConsole(ConsoleInterface, driver='qemu'):
             fcntl.ioctl(self.rx, termios.FIONREAD, avail, 1)
             result = avail[0]
 
-        self.mtda.debug(3, f"console.qemu.pending(): {str(result)}")
+        self.ctx.debug(3, f"console.qemu.pending(): {str(result)}")
         return result
 
     """ Read bytes from the console"""
     def read(self, n=1):
-        self.mtda.debug(3, "console.qemu.read()")
+        self.ctx.debug(3, "console.qemu.read()")
 
         result = None
         if self.opened is True:
@@ -98,16 +98,16 @@ class QemuConsole(ConsoleInterface, driver='qemu'):
         if result is None:
             result = b''
 
-        self.mtda.debug(3, f"console.qemu.read(): {str(result)}")
+        self.ctx.debug(3, f"console.qemu.read(): {str(result)}")
         return result
 
     """ Write to the console"""
     def write(self, data):
-        self.mtda.debug(3, f"console.qemu.write(data={str(data)})")
+        self.ctx.debug(3, f"console.qemu.write(data={str(data)})")
 
         result = None
         if self.opened is True:
             result = self.tx.write(data)
 
-        self.mtda.debug(3, f"console.qemu.write(): {str(result)}")
+        self.ctx.debug(3, f"console.qemu.write(): {str(result)}")
         return result

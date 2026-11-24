@@ -84,8 +84,12 @@ class PowerSwitch(Accessory):
 
 class HomeKitAssistant(Assistant, driver='homekit'):
 
-    def __init__(self, mtda, config=None, role=None):
-        super().__init__(mtda, config, role)
+    # homekit is out of scope of the driver context (see
+    # mtda.subsystem.DriverContext): it uses the agent API (target_on(),
+    # target_off(), target_status(), env_set()), so its ctx is the agent
+    # itself (the documented exception).
+    def __init__(self, ctx, config=None, role=None):
+        super().__init__(ctx, config, role)
         self.accessory = None
         self.drv = None
         self.name = "MTDA"
@@ -94,7 +98,7 @@ class HomeKitAssistant(Assistant, driver='homekit'):
         self.thread = None
 
     def configure(self, conf):
-        self.mtda.debug(3, "mtda.assistant.homekit.configure()")
+        self.ctx.debug(3, "mtda.assistant.homekit.configure()")
 
         result = True
         if 'name' in conf:
@@ -106,8 +110,8 @@ class HomeKitAssistant(Assistant, driver='homekit'):
         dir = os.path.dirname(self.state)
         os.makedirs(dir, mode=0o755, exist_ok=True)
 
-        self.mtda.debug(3, "mtda.assistant.homekit."
-                           f"configure(): {str(result)}")
+        self.ctx.debug(3, "mtda.assistant.homekit."
+                          f"configure(): {str(result)}")
         return result
 
     def probe(self):
@@ -118,7 +122,7 @@ class HomeKitAssistant(Assistant, driver='homekit'):
 
     def start(self):
         drv = AccessoryDriver(persist_file=self.state, port=self.port)
-        self.accessory = PowerSwitch(self.mtda, drv, self.name)
+        self.accessory = PowerSwitch(self.ctx, drv, self.name)
         drv.add_accessory(self.accessory)
         self.drv = drv
         self.thread = threading.Thread(target=drv.start, daemon=True)

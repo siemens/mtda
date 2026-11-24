@@ -74,8 +74,8 @@ class QemuBackend(Backend, type='qemu'):
     # ("state-dir" setting)
     state_dir = "/var/lib/mtda"
 
-    def __init__(self, mtda):
-        super().__init__(mtda)
+    def __init__(self, ctx):
+        super().__init__(ctx)
         self.executable = "kvm"
         self.cpu = None
         self.smp = None
@@ -129,7 +129,7 @@ class QemuBackend(Backend, type='qemu'):
     # -- configuration -------------------------------------------------------
 
     def configure(self, parser):
-        self.mtda.debug(3, "machine.qemu.configure()")
+        self.ctx.debug(3, "machine.qemu.configure()")
 
         # the endpoints are collected again by resolve()
         self.qmp_sockets = {}
@@ -185,7 +185,7 @@ class QemuBackend(Backend, type='qemu'):
         self.configure_firmware(parser)
 
     def configure_firmware(self, parser):
-        self.mtda.debug(3, "machine.qemu.configure_firmware()")
+        self.ctx.debug(3, "machine.qemu.configure_firmware()")
 
         if parser.has_section('efi'):
             self.efi_conf = dict(parser.items('efi'))
@@ -217,7 +217,7 @@ class QemuBackend(Backend, type='qemu'):
         return None
 
     def _apply_firmware(self, mode):
-        self.mtda.debug(3, f"machine.qemu._apply_firmware({mode})")
+        self.ctx.debug(3, f"machine.qemu._apply_firmware({mode})")
 
         if mode == 'efi':
             self.bios = None
@@ -354,19 +354,19 @@ class QemuBackend(Backend, type='qemu'):
     # -- life cycle ----------------------------------------------------------
 
     def probe(self):
-        self.mtda.debug(3, "machine.qemu.probe()")
+        self.ctx.debug(3, "machine.qemu.probe()")
 
         if self.executable is None:
-            self.mtda.error("qemu executable not specified!")
+            self.ctx.error("qemu executable not specified!")
             return False
         try:
             subprocess.run([self.executable, "--version"], check=True,
                            stdout=subprocess.DEVNULL)
         except (OSError, subprocess.CalledProcessError):
-            self.mtda.error(f"could not execute {self.executable}!")
+            self.ctx.error(f"could not execute {self.executable}!")
             return False
         if self.swtpm is not None and os.path.exists(self.swtpm) is False:
-            self.mtda.error(f"swtpm ({self.swtpm}) could not be found!")
+            self.ctx.error(f"swtpm ({self.swtpm}) could not be found!")
             return False
         return True
 
@@ -385,11 +385,11 @@ class QemuBackend(Backend, type='qemu'):
         """QMP client of the backend (connected when first used)."""
         if self._qmp is None:
             self._qmp = QmpClient(self.qmp_sockets[QMP_MACHINE],
-                                  self.mtda.debug)
+                                  self.ctx.debug)
         return self._qmp
 
     def power_on(self):
-        self.mtda.debug(3, "machine.qemu.power_on()")
+        self.ctx.debug(3, "machine.qemu.power_on()")
 
         if self.power_status() == CONSTS.POWER.ON:
             return True
@@ -398,7 +398,7 @@ class QemuBackend(Backend, type='qemu'):
         return self.power_status() == CONSTS.POWER.ON
 
     def power_off(self):
-        self.mtda.debug(3, "machine.qemu.power_off()")
+        self.ctx.debug(3, "machine.qemu.power_off()")
 
         if self.power_status() == CONSTS.POWER.OFF:
             return True
@@ -407,7 +407,7 @@ class QemuBackend(Backend, type='qemu'):
         return self.power_status() == CONSTS.POWER.OFF
 
     def power_status(self):
-        self.mtda.debug(3, "machine.qemu.power_status()")
+        self.ctx.debug(3, "machine.qemu.power_status()")
 
         result = CONSTS.POWER.UNSURE
         info = self.qmp.execute("query-status")
@@ -416,13 +416,13 @@ class QemuBackend(Backend, type='qemu'):
                 else CONSTS.POWER.OFF
 
         if result == CONSTS.POWER.UNSURE:
-            self.mtda.debug(1, f"unknown power status: {str(info)}")
+            self.ctx.debug(1, f"unknown power status: {str(info)}")
 
-        self.mtda.debug(3, f"machine.qemu.power_status(): {str(result)}")
+        self.ctx.debug(3, f"machine.qemu.power_status(): {str(result)}")
         return result
 
     def cleanup_leftovers(self):
-        self.mtda.debug(3, "machine.qemu.cleanup_leftovers()")
+        self.ctx.debug(3, "machine.qemu.cleanup_leftovers()")
 
         # 1. Clean up stale QEMU process
         if os.path.exists(self.qemu_pid_file):
@@ -454,10 +454,10 @@ class QemuBackend(Backend, type='qemu'):
                 if vm_uuid and vm_uuid in cmdline_str and (
                         "qemu" in cmdline_str.lower() or
                         "kvm" in cmdline_str.lower()):
-                    self.mtda.debug(1, f"machine.qemu: killing stale qemu by uuid [{pid}]")
+                    self.ctx.debug(1, f"machine.qemu: killing stale qemu by uuid [{pid}]")
                     System.kill("qemu", pid)
                 elif self.swtpm_sock and self.swtpm_sock in cmdline_str:
-                    self.mtda.debug(1, f"machine.qemu: killing stale swtpm [{pid}]")
+                    self.ctx.debug(1, f"machine.qemu: killing stale swtpm [{pid}]")
                     System.kill("swtpm", pid)
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 pass
@@ -562,15 +562,15 @@ class QemuBackend(Backend, type='qemu'):
             try:
                 vm_uuid = str(uuid.UUID(data))
             except ValueError:
-                self.mtda.debug(1, "machine.qemu.start(): "
-                                   f"invalid UUID in {self.uuid_file}, "
-                                   "generating a new one")
+                self.ctx.debug(1, "machine.qemu.start(): "
+                                  f"invalid UUID in {self.uuid_file}, "
+                                  "generating a new one")
         if not vm_uuid:
             vm_uuid = str(uuid.uuid4())
             os.makedirs(self.state_dir, exist_ok=True)
             with open(self.uuid_file, "w") as f:
                 f.write(vm_uuid + "\n")
-            self.mtda.debug(2, f"machine.qemu.start(): generated UUID {vm_uuid}")
+            self.ctx.debug(2, f"machine.qemu.start(): generated UUID {vm_uuid}")
         return vm_uuid
 
     def _create_endpoints(self):
@@ -604,12 +604,12 @@ class QemuBackend(Backend, type='qemu'):
             "--ctrl", f"type=unixio,path={self.swtpm_sock}",
             "--pid", f"file={self.swtpm_pid_file}", "--tpm2"])
         if result != 0:
-            self.mtda.debug(1, "machine.qemu.start(): "
-                               f"swtpm process failed ({result})")
+            self.ctx.debug(1, "machine.qemu.start(): "
+                              f"swtpm process failed ({result})")
             return False
         self.pidOfSwTpm = self.getpid(self.swtpm_pid_file)
-        self.mtda.debug(2, "machine.qemu.start(): swtpm process "
-                           f"started [{self.pidOfSwTpm}]")
+        self.ctx.debug(2, "machine.qemu.start(): swtpm process "
+                          f"started [{self.pidOfSwTpm}]")
         return True
 
     def _wait_qmp_sockets(self, timeout=30):
@@ -617,14 +617,14 @@ class QemuBackend(Backend, type='qemu'):
         for path in self.qmp_sockets.values():
             while not os.path.exists(path):
                 if time.monotonic() >= deadline:
-                    self.mtda.debug(1, "machine.qemu.start(): "
-                                       f"{path} was not created")
+                    self.ctx.debug(1, "machine.qemu.start(): "
+                                      f"{path} was not created")
                     return False
                 time.sleep(0.1)
         return True
 
     def start(self):
-        self.mtda.debug(3, "machine.qemu.start()")
+        self.ctx.debug(3, "machine.qemu.start()")
 
         if self.pidOfQemu is not None:
             return True
@@ -644,21 +644,21 @@ class QemuBackend(Backend, type='qemu'):
                 pass
 
         cmd = self.build_command(self.qemu_pid_file, vm_uuid)
-        self.mtda.debug(2, f"machine.qemu.start(): {' '.join(cmd)}")
+        self.ctx.debug(2, f"machine.qemu.start(): {' '.join(cmd)}")
         result = subprocess.call(cmd)
         if result != 0:
-            self.mtda.debug(1, "machine.qemu.start(): "
-                               f"qemu process failed ({result})")
+            self.ctx.debug(1, "machine.qemu.start(): "
+                              f"qemu process failed ({result})")
             return False
         self.pidOfQemu = self.getpid(self.qemu_pid_file)
-        self.mtda.debug(2, "machine.qemu.start(): qemu process "
-                           f"started [{self.pidOfQemu}]")
+        self.ctx.debug(2, "machine.qemu.start(): qemu process "
+                          f"started [{self.pidOfQemu}]")
 
         # the drivers may connect to qemu once all QMP sockets exist
         return self._wait_qmp_sockets()
 
     def stop(self):
-        self.mtda.debug(3, "machine.qemu.stop()")
+        self.ctx.debug(3, "machine.qemu.stop()")
 
         result = True
         if self._qmp is not None:
@@ -716,7 +716,7 @@ class QemuBackend(Backend, type='qemu'):
                              "section with pflash_ro/pflash_rw)")
 
     def firmware(self, mode=None):
-        self.mtda.debug(3, "machine.qemu.firmware()")
+        self.ctx.debug(3, "machine.qemu.firmware()")
 
         if mode is not None and mode != self.firmware_mode:
             self.check_firmware(mode)
@@ -729,8 +729,8 @@ class QemuBackend(Backend, type='qemu'):
             # the new firmware only takes effect on the next qemu launch;
             # restart it now if it is already running
             if self.pidOfQemu is not None:
-                self.mtda.debug(2, "machine.qemu.firmware(): "
-                                   f"restarting qemu for {mode} firmware")
+                self.ctx.debug(2, "machine.qemu.firmware(): "
+                                  f"restarting qemu for {mode} firmware")
                 if self.stop() is not True or self.start() is not True:
                     raise RuntimeError('qemu could not be restarted')
 

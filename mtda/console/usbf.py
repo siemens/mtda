@@ -16,14 +16,14 @@ from mtda.support.usb import UsbFunction
 
 class UsbFunctionConsole(UsbFunction, SerialConsole, driver='usbf'):
 
-    def __init__(self, mtda, config=None, role=None):
-        super().__init__(mtda, config, role)
+    def __init__(self, ctx, config=None, role=None):
+        super().__init__(ctx, config, role)
         self.hotplug = True
         self.port = None
         self.rate = 9600
 
     def configure(self, conf):
-        self.mtda.debug(3, "console.usbf.configure()")
+        self.ctx.debug(3, "console.usbf.configure()")
 
         super().configure(conf)
         index = self.gadget.register('console', name=self.name)
@@ -31,5 +31,5 @@ class UsbFunctionConsole(UsbFunction, SerialConsole, driver='usbf'):
             self.port = f"/dev/ttyGS{index}"
         result = True
 
-        self.mtda.debug(3, f"console.usbf.configure(): {result}")
+        self.ctx.debug(3, f"console.usbf.configure(): {result}")
         return result

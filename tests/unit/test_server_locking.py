@@ -64,7 +64,7 @@ def test_sessions_check_after_lock(running_server):
 
 def test_lease_cleanup_on_lock_change(running_server):
     s = running_server
-    storage = FakeStorage(s)
+    storage = FakeStorage(s.driver_ctx)
     storage.hotplug = True
     storage.open = lambda: True
     storage.close = lambda: True
@@ -210,7 +210,7 @@ ANONYMOUS = Session('carol')
 
 def _write_lease(s, session):
     """Give session a write lease of a fake storage."""
-    storage = FakeStorage(s)
+    storage = FakeStorage(s.driver_ctx)
     storage.hotplug = True
     storage.open = lambda: True
     storage.close = lambda: True
@@ -379,7 +379,7 @@ def test_stop_cancels_subscriptions(make_server):
     their subscriptions when stopped."""
     s = make_server()
     fake_backend(s)
-    attach_storage(s, FakeStorage(s))
+    attach_storage(s, FakeStorage(s.driver_ctx))
     assert s.sessions._subscriptions == []
     assert s.state._lock_listeners == []
     assert s.start() is True
@@ -398,7 +398,7 @@ def test_session_events_published_after_storages(make_server):
     event is published (they subscribe before the server)."""
     s = make_server()
     fake_backend(s)
-    storage = FakeStorage(s)
+    storage = FakeStorage(s.driver_ctx)
     storage.hotplug = True
     storage.open = lambda: True
     storage.close = lambda: True

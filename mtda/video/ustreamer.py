@@ -23,8 +23,8 @@ from mtda.video.vnc import MjpegStreamFrames, open_rfb_socket, \
 
 class UStreamerVideoController(VideoController, driver='ustreamer'):
 
-    def __init__(self, mtda, config=None, role=None):
-        super().__init__(mtda, config, role)
+    def __init__(self, ctx, config=None, role=None):
+        super().__init__(ctx, config, role)
         self.dev = "/dev/video0"
         self.executable = "ustreamer"
         self.lock = threading.Lock()
@@ -36,12 +36,12 @@ class UStreamerVideoController(VideoController, driver='ustreamer'):
         self.www = None
 
     def configure(self, conf):
-        self.mtda.debug(3, "video.ustreamer.configure()")
+        self.ctx.debug(3, "video.ustreamer.configure()")
 
         if 'device' in conf:
             self.dev = conf['device']
-            self.mtda.debug(4, 'video.ustreamer.'
-                               f'configure(): will use {str(self.dev)}')
+            self.ctx.debug(4, 'video.ustreamer.'
+                              f'configure(): will use {str(self.dev)}')
         if 'executable' in conf:
             self.executable = conf['executable']
         if 'port' in conf:
@@ -59,28 +59,28 @@ class UStreamerVideoController(VideoController, driver='ustreamer'):
         return "MJPG"
 
     def probe(self):
-        self.mtda.debug(3, 'video.ustreamer.probe()')
+        self.ctx.debug(3, 'video.ustreamer.probe()')
 
         if self.executable is None:
             raise ValueError('ustreamer executable not specified!')
 
         if not os.path.exists(self.dev):
-            self.mtda.debug(1, f'video.ustreamer.probe(): {self.dev} '
-                               'not found!')
+            self.ctx.debug(1, f'video.ustreamer.probe(): {self.dev} '
+                              'not found!')
             return False
 
         result = True
         try:
             subprocess.check_call([self.executable, '--version'])
         except subprocess.SubprocessError as e:
-            self.mtda.debug(1, 'error calling %s: %s', self.executable, str(e))
+            self.ctx.debug(1, 'error calling %s: %s', self.executable, str(e))
             result = False
 
-        self.mtda.debug(3, f'video.ustreamer.probe(): {str(result)}')
+        self.ctx.debug(3, f'video.ustreamer.probe(): {str(result)}')
         return result
 
     def start(self):
-        self.mtda.debug(3, 'video.ustreamer.start()')
+        self.ctx.debug(3, 'video.ustreamer.start()')
 
         options = [
             '-d', self.dev, '-r', self.resolution,
@@ -101,7 +101,7 @@ class UStreamerVideoController(VideoController, driver='ustreamer'):
         return True
 
     def stop(self):
-        self.mtda.debug(3, 'video.ustreamer.stop()')
+        self.ctx.debug(3, 'video.ustreamer.stop()')
 
         with self.lock:
             if self.ustreamer.poll() is None:
@@ -109,14 +109,14 @@ class UStreamerVideoController(VideoController, driver='ustreamer'):
             try:
                 self.ustreamer.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                self.mtda.debug(2, 'video.ustreamer.stop: '
-                                   'process did not finish, killing')
+                self.ctx.debug(2, 'video.ustreamer.stop: '
+                                  'process did not finish, killing')
                 self.ustreamer.kill()
 
         return True
 
     def snapshot(self):
-        self.mtda.debug(3, "video.ustreamer.snapshot()")
+        self.ctx.debug(3, "video.ustreamer.snapshot()")
 
         import urllib.request
         url = f"http://127.0.0.1:{self.port}/snapshot"
@@ -125,25 +125,26 @@ class UStreamerVideoController(VideoController, driver='ustreamer'):
                 data = resp.read()
                 return (data, "image/jpeg")
         except Exception as e:
-            self.mtda.debug(1, f"video.ustreamer.snapshot(): {e}")
+            self.ctx.debug(1, f"video.ustreamer.snapshot(): {e}")
             return (None, None)
 
     def frames(self):
         return MjpegStreamFrames(f"http://127.0.0.1:{self.port}/stream",
-                                 self.mtda.debug)
+                                 self.ctx.debug)
 
-    def connect(self, session=None):
-        self.mtda.debug(3, "video.ustreamer.connect()")
+    def connect(self, session=None, input=None):
+        self.ctx.debug(3, "video.ustreamer.connect()")
 
-        return open_rfb_socket(self.mtda, session, self.frames(),
-                               parse_resolution(self.resolution))
+        return open_rfb_socket(input, session, self.frames(),
+                               parse_resolution(self.resolution),
+                               debug=self.ctx.debug)
 
     def url(self, host="", opts=None):
         """URL of the stream on the agent (ustreamer only listens on the
         loopback interface: clients use the video tunnel)."""
-        self.mtda.debug(3, f"video.ustreamer.url(host='{str(host)}')")
+        self.ctx.debug(3, f"video.ustreamer.url(host='{str(host)}')")
 
         result = f"http://127.0.0.1:{self.port}/?action=stream"
 
-        self.mtda.debug(3, f'video.ustreamer.url(): {str(result)}')
+        self.ctx.debug(3, f'video.ustreamer.url(): {str(result)}')
         return result

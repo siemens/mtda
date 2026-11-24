@@ -28,7 +28,8 @@ class Backend:
     the configuration of the drivers before they are created: it rejects
     drivers made for another type of machine and provides the endpoints
     (pipes, sockets...) drivers talk to. Drivers never reference the
-    backend.
+    backend. The backend gets the driver context (self.ctx, see
+    mtda.subsystem.DriverContext), not the agent.
 
     Backends of virtual machines switch the power of the target
     (supports_power, see power_on()): physical machines are powered by
@@ -50,8 +51,8 @@ class Backend:
             cls.type = type
             Backend._registry[type] = cls
 
-    def __init__(self, mtda):
-        self.mtda = mtda
+    def __init__(self, ctx):
+        self.ctx = ctx
 
     def configure(self, parser):
         """Read the settings of the backend from the configuration."""

@@ -12,7 +12,8 @@
 import time
 
 import pytest
-from conftest import attach_console, fake_backend
+from conftest import (attach_console, attach_input, attach_network,
+                      attach_video, fake_backend)
 
 import mtda.constants as CONSTS
 from mtda.exceptions import PowerError
@@ -78,7 +79,7 @@ def sequence(running_server, monkeypatch):
     """Running server recording its power sequence."""
     s = running_server
     log = []
-    s.video = Participant(log, 'video')
+    attach_video(s, Participant(log, 'video'))
     power = s.machine.backend
     monkeypatch.setattr(power, 'on', lambda: log.append('power.on') or
                         power.__class__.on(power))
@@ -112,7 +113,7 @@ def test_power_off_sequence(sequence):
                                   'after_target_start'])
 def test_failing_start_hook_stops_target(sequence, capsys, hook):
     s, log = sequence
-    s.video.fail = hook
+    s.video_service.driver.fail = hook
     assert s.target_on() is False
     # the start ends with the failure, the target is stopped completely
     started = START[:START.index(f'video.{hook}') + 1]
@@ -186,7 +187,7 @@ def test_failing_stop_hook_runs_every_step(sequence, hook):
     s, log = sequence
     s.target_on()
     log.clear()
-    s.video.fail = hook
+    s.video_service.driver.fail = hook
     assert s.target_off() is False
     if hook == 'on_target_stop':
         # the target may still be on: not after_target_stop(), UNSURE
@@ -200,8 +201,8 @@ def test_failing_stop_hook_runs_every_step(sequence, hook):
 
 def test_hook_return_values_ignored(sequence):
     s, log = sequence
-    s.video.before_target_start = lambda: False
-    s.video.on_target_start = lambda: None
+    s.video_service.driver.before_target_start = lambda: False
+    s.video_service.driver.on_target_start = lambda: None
     assert s.target_on() is True
     assert s.target_status() == CONSTS.POWER.ON
 
@@ -224,7 +225,7 @@ def test_power_off_on_start_and_stop(make_server):
     s = make_server()
     log = []
     fake_backend(s)
-    s.video = Participant(log, 'video')
+    attach_video(s, Participant(log, 'video'))
     stop = ['video.before_target_stop', 'video.on_target_stop',
             'video.after_target_stop',
             f'video.target_changed({CONSTS.POWER.OFF})']
@@ -239,7 +240,7 @@ def test_power_off_on_start_and_stop(make_server):
 def test_assumed_on_without_power_driver(make_server):
     s = make_server()
     log = []
-    s.video = Participant(log, 'video')
+    attach_video(s, Participant(log, 'video'))
     assert s.start() is True
     assert log == ['video.after_target_start']
     s.stop()
@@ -248,27 +249,28 @@ def test_assumed_on_without_power_driver(make_server):
 def test_power_hooks_run_in_registration_order(running_server):
     s = running_server
     log = []
-    s.video = Participant(log, 'video')
-    s.mouse = Participant(log, 'mouse')
+    attach_video(s, Participant(log, 'video'))
+    attach_input(s, mouse=Participant(log, 'mouse'))
     s.target_on()
     s.target_off()
-    # the same order for starting and stopping
+    # the same order for starting and stopping: the one of the services
+    # forwarding the hooks to their drivers (input before video)
     assert [e for e in log if 'on_target' in e] == [
-        'video.on_target_start', 'mouse.on_target_start',
-        'video.on_target_stop', 'mouse.on_target_stop']
-    assert log[:2] == ['video.before_target_start',
-                       'mouse.before_target_start']
+        'mouse.on_target_start', 'video.on_target_start',
+        'mouse.on_target_stop', 'video.on_target_stop']
+    assert log[:2] == ['mouse.before_target_start',
+                       'video.before_target_start']
 
 
 def test_replaced_driver_unregistered(running_server):
     s = running_server
     old, new = [], []
-    s.video = Participant(old, 'video')
-    s.video = Participant(new, 'video')
+    attach_video(s, Participant(old, 'video'))
+    attach_video(s, Participant(new, 'video'))
     s.target_on()
     assert old == []
     assert 'video.after_target_start' in new
-    s.video = None
+    attach_video(s, None)
     new.clear()
     s.target_off()
     assert new == []
@@ -304,11 +306,12 @@ def test_input_and_network_released_on_power_off(running_server):
             calls.append('network.down')
 
     s = running_server
-    s.network = Network(s)
-    s.mouse = Mouse(s)
+    attach_network(s, Network(s))
+    attach_input(s, mouse=Mouse(s))
     s.target_on()
     s.target_off()
-    assert calls == ['network.down', 'mouse.idle']
+    # in the order of their services: input before network
+    assert calls == ['mouse.idle', 'network.down']
 
 
 def test_console_logging_follows_power(running_server):
@@ -364,7 +367,7 @@ def test_parse_script():
 def test_refresh_publishes_external_change(running_server):
     s = running_server
     log = []
-    s.video = Participant(log, 'video')
+    attach_video(s, Participant(log, 'video'))
     s.machine.power.refresh()
     assert log == []
     s.machine.backend.state = CONSTS.POWER.ON
@@ -380,7 +383,7 @@ def test_status_thread_follows_agent(make_server, monkeypatch):
     s = make_server()
     fake_backend(s)
     log = []
-    s.video = Participant(log, 'video')
+    attach_video(s, Participant(log, 'video'))
     assert s.start() is True
     timer = s.machine.power._status_timer
     try:
@@ -434,7 +437,8 @@ class Keyboard(Subsystem):
 
 def test_keyboard_write_parses_keys(running_server):
     s = running_server
-    s.keyboard = kbd = Keyboard()
+    kbd = Keyboard()
+    attach_input(s, keyboard=kbd)
     s.keyboard_write('a<esc><ctrl-alt-f2><ctrl-c><foo>', session=OWNER)
     assert kbd.calls == [
         ('write', 'a'),
@@ -447,8 +451,148 @@ def test_keyboard_write_parses_keys(running_server):
 
 def test_keyboard_press_special_key(running_server):
     s = running_server
-    s.keyboard = kbd = Keyboard()
+    kbd = Keyboard()
+    attach_input(s, keyboard=kbd)
     s.keyboard_press('<enter>', repeat=2, session=OWNER)
     s.keyboard_press('x', session=OWNER)
     assert kbd.calls == [('enter', 2, False, False, False, False),
                          ('press', 'x', 1, False, False, False, False)]
+
+
+def test_keyboard_of_device_scripts(running_server):
+    # mtda.keyboard (device scripts) is the keyboard of the input service
+    s = running_server
+    assert s.keyboard is s.input_service.keyboard
+    with pytest.raises(AttributeError):
+        s.keyboard = Keyboard()
+
+
+def test_services_own_their_drivers(make_server):
+    s = make_server('[power.psu]\ndriver = shellcmd\n')
+    # the machine hands its drivers out once, to the services
+    for name in ('get', 'set', 'instances', 'consoles', 'storages',
+                 'default_instance', 'default_console', 'default_storage'):
+        assert not hasattr(s.machine, name)
+    for name in ('subsystems', 'storage', 'network', 'mouse', 'video',
+                 'assistant', 'notify_write'):
+        assert not hasattr(s, name)
+    psu = s.power_services['psu']
+    assert psu.drivers == (psu.driver,)
+    assert s.input_service.drivers == ()
+    assert s.composite_service.drivers == ()
+    assert s.network_service.drivers == ()
+    assert s.machine.power.listeners == (psu, s.composite_service,
+                                         s.input_service, s.video_service,
+                                         s.network_service)
+
+
+# -- forwarding of the hooks to the drivers -----------------------------------
+
+
+def test_service_forwards_hooks_after_its_own_logic(running_server,
+                                                    monkeypatch):
+    s = running_server
+    log = []
+    console = s.console_services['primary']
+    monkeypatch.setattr(console.logger, 'pause',
+                        lambda: log.append('logger.pause'), raising=False)
+    monkeypatch.setattr(console.driver, 'before_target_stop',
+                        lambda: log.append('console.before_target_stop'))
+    s.target_on()
+    s.target_off()
+    assert log[:2] == ['logger.pause', 'console.before_target_stop']
+
+
+def test_failing_stop_hook_of_driver_does_not_skip_others(running_server):
+    s = running_server
+    log = []
+    attach_input(s, keyboard=Participant(log, 'keyboard',
+                                         fail='before_target_stop'),
+                 mouse=Participant(log, 'mouse'))
+    attach_network(s, Participant(log, 'network',
+                                  fail='before_target_stop'))
+    assert s.target_on() is True
+    log.clear()
+    s.target_off()
+    assert s.target_status() == CONSTS.POWER.OFF
+    # the drivers of a service and the following services still run
+    assert [e for e in log if 'target_stop' in e] == [
+        'keyboard.before_target_stop', 'mouse.before_target_stop',
+        'network.before_target_stop', 'keyboard.on_target_stop',
+        'mouse.on_target_stop', 'network.on_target_stop',
+        'keyboard.after_target_stop', 'mouse.after_target_stop',
+        'network.after_target_stop']
+
+
+def test_failing_stop_hook_of_service_still_forwards(running_server,
+                                                     monkeypatch):
+    s = running_server
+    log = []
+    console = s.console_services['primary']
+
+    def pause():
+        raise RuntimeError('cannot pause')
+
+    monkeypatch.setattr(console.logger, 'pause', pause, raising=False)
+    monkeypatch.setattr(console.driver, 'before_target_stop',
+                        lambda: log.append('console.before_target_stop'))
+    attach_input(s, mouse=Participant(log, 'mouse'))
+    assert s.target_on() is True
+    log.clear()
+    s.target_off()
+    assert s.target_status() == CONSTS.POWER.OFF
+    assert log[:2] == ['console.before_target_stop',
+                       'mouse.before_target_stop']
+
+
+def test_failing_start_hook_of_service_skips_its_drivers(running_server,
+                                                         monkeypatch):
+    s = running_server
+    log = []
+    console = s.console_services['primary']
+
+    def resume():
+        raise PowerError('cannot resume')
+
+    monkeypatch.setattr(console.logger, 'resume', resume, raising=False)
+    monkeypatch.setattr(console.driver, 'after_target_start',
+                        lambda: log.append('console.after_target_start'))
+    attach_input(s, mouse=Participant(log, 'mouse'))
+    assert s.target_on() is False
+    # the start ends with the first failure
+    assert 'console.after_target_start' not in log
+    assert 'mouse.after_target_start' not in log
+    assert 'mouse.after_target_stop' in log
+
+
+def test_assistant_is_the_only_driver_listener(make_server, monkeypatch):
+    import mtda.subsystem
+    log = []
+
+    class FakeAssistant(Subsystem, kind='assistant'):
+        def configure(self, conf):
+            pass
+
+        def probe(self):
+            return True
+
+        def target_changed(self, status):
+            log.append(f'assistant.target_changed({status})')
+
+    lookup = mtda.subsystem.lookup
+    monkeypatch.setattr(
+        mtda.subsystem, 'lookup',
+        lambda kind, driver: FakeAssistant
+        if (kind, driver) == ('assistant', 'fake') else lookup(kind, driver))
+    s = make_server('[assistant]\ndriver = fake\n')
+    listeners = s.machine.power.listeners
+    # homekit uses the agent API: documented exception, after the services
+    assert listeners[:-1] == s.services
+    assistant = listeners[-1]
+    assert isinstance(assistant, FakeAssistant)
+    assert assistant.ctx is s
+    fake_backend(s)
+    assert s.start() is True
+    assert s.target_on() is True
+    assert f'assistant.target_changed({CONSTS.POWER.ON})' in log
+    s.stop()

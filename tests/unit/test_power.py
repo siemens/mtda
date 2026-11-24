@@ -13,7 +13,8 @@ import re
 import time
 
 import pytest
-from conftest import FakeContext, fake_backend
+from conftest import (FakeContext, attach_input, attach_video, fake_backend,
+                      power_drivers)
 
 import mtda.constants as CONSTS
 from mtda.exceptions import PowerError
@@ -84,7 +85,7 @@ def _start(s, virtual):
     s.log = []
     if virtual:
         fake_backend(s).log = s.log
-    for driver in s.machine.instances('power').values():
+    for driver in power_drivers(s).values():
         driver.log = s.log
     assert s.start() is True
     s.log.clear()
@@ -113,7 +114,7 @@ def psus(make_server, fake_powers):
 
 def _states(s):
     result = {name: driver.state
-              for name, driver in s.machine.instances('power').items()}
+              for name, driver in power_drivers(s).items()}
     if s.machine.backend.supports_power:
         result['target'] = s.machine.backend.state
     return result
@@ -194,7 +195,7 @@ def test_outlets_reloaded(outlets, make_server):
 
 def test_outlets_follow_target(outlets):
     s = outlets
-    s.video = Hooks(s.log)
+    attach_video(s, Hooks(s.log))
     assert s.target_on() is True
     # outlets on after the target, in configuration order
     assert s.log == ['before_target_start', 'target.on', 'hub.on',
@@ -222,7 +223,7 @@ def test_target_off_when_agent_starts_and_stops(make_server, fake_powers,
     s = make_server(config)
     if virtual:
         fake_backend(s).state = CONSTS.POWER.ON
-    powers = s.machine.instances('power')
+    powers = power_drivers(s)
     for driver in powers.values():
         driver.state = CONSTS.POWER.ON
     assert s.start() is True
@@ -240,21 +241,21 @@ def test_target_off_when_agent_starts_and_stops(make_server, fake_powers,
 
 def test_outlet_already_switched_not_switched_again(outlets):
     s = outlets
-    s.machine.instances('power')['hub'].state = CONSTS.POWER.ON
+    s.power_services['hub'].driver.state = CONSTS.POWER.ON
     assert s.target_on() is True
     assert s.log == ['target.on', 'probe.on']
 
 
 def test_outlet_exception_fails_power_off(outlets, capsys, monkeypatch):
     s = outlets
-    s.video = Hooks(s.log, 'video')
+    attach_video(s, Hooks(s.log, 'video'))
 
     def broken():
         raise OSError('relay gone')
 
     assert s.target_on() is True
     s.log.clear()
-    monkeypatch.setattr(s.machine.instances('power')['probe'], 'off', broken)
+    monkeypatch.setattr(s.power_services['probe'].driver, 'off', broken)
     assert s.target_off() is False
     assert "power outlet 'probe' could not be switched off: relay gone" in \
         capsys.readouterr().err
@@ -286,7 +287,7 @@ def test_idle_power_off_follows_target(request, fixture_name, non_follower,
 def test_refresh_reads_backend_and_outlets(outlets):
     s = outlets
     q = s.subscribe()
-    powers = s.machine.instances('power')
+    powers = power_drivers(s)
     powers['hub'].state = CONSTS.POWER.ON
     powers['lamp'].state = CONSTS.POWER.ON
     s.machine.power.refresh()
@@ -336,7 +337,7 @@ def test_follower_switched_on_its_own(outlets):
 
 def test_outlet_does_not_run_hooks(outlets):
     s = outlets
-    s.video = Hooks(s.log)
+    attach_video(s, Hooks(s.log))
     s.power_on('hub')
     s.power_off('hub')
     assert s.log == ['hub.on', 'hub.off']
@@ -353,7 +354,7 @@ def test_outlet_switched_while_storage_leased(outlets):
 
 def test_outlet_switch_failure_reported(outlets, capsys):
     s = outlets
-    s.machine.instances('power')['lamp'].fail = True
+    s.power_services['lamp'].driver.fail = True
     assert s.power_on('lamp') is False
     assert s.log == ['lamp.on'] * 3
     assert "power outlet 'lamp' could not be switched on" in \
@@ -396,7 +397,7 @@ def test_servicer_power(outlets):
 
 def test_board_outlets_power_physical_target(psus):
     s = psus
-    s.video = Hooks(s.log)
+    attach_video(s, Hooks(s.log))
     assert s.machine.power.controllable is True
     assert s.target_status() == CONSTS.POWER.OFF
     assert s.target_on() is True
@@ -422,8 +423,8 @@ def test_physical_target_toggle(psus):
 
 def test_physical_power_on_failure_stops_target(psus, capsys):
     s = psus
-    s.video = Hooks(s.log, 'video')
-    s.machine.instances('power')['psu2'].fail = True
+    attach_video(s, Hooks(s.log, 'video'))
+    s.power_services['psu2'].driver.fail = True
     assert s.target_on() is False
     # psu2 already off is not switched again
     assert s.log == ['video.before_target_start', 'psu1.on'] + \
@@ -437,8 +438,8 @@ def test_physical_power_on_failure_stops_target(psus, capsys):
 
 def test_physical_power_on_failure_unsure(psus):
     s = psus
-    s.video = Hooks(s.log, 'video')
-    powers = s.machine.instances('power')
+    attach_video(s, Hooks(s.log, 'video'))
+    powers = power_drivers(s)
     powers['psu2'].fail = True
     powers['psu2'].state = CONSTS.POWER.UNSURE
     assert s.target_on() is False
@@ -451,10 +452,10 @@ def test_physical_power_on_failure_unsure(psus):
 
 def test_physical_power_off_failure(psus, capsys):
     s = psus
-    s.video = Hooks(s.log, 'video')
+    attach_video(s, Hooks(s.log, 'video'))
     assert s.target_on() is True
     s.log.clear()
-    s.machine.instances('power')['psu2'].fail = True
+    s.power_services['psu2'].driver.fail = True
     assert s.target_off() is False
     # every board outlet is switched off, the target is still on
     assert s.log == ['video.before_target_stop', 'psu1.off'] + \
@@ -466,7 +467,7 @@ def test_physical_power_off_failure(psus, capsys):
 
 def test_redundant_power_supplies(psus):
     s = psus
-    s.video = Hooks(s.log, 'video')
+    attach_video(s, Hooks(s.log, 'video'))
     assert s.target_on() is True
     q = s.subscribe()
     s.log.clear()
@@ -486,7 +487,7 @@ def test_redundant_power_supplies(psus):
 
 def test_board_outlet_switched_on_by_hand(psus, capsys):
     s = psus
-    s.video = Hooks(s.log, 'video')
+    attach_video(s, Hooks(s.log, 'video'))
     s.state.register_storage('storage', hotplug=False)
     s.state.set_storage('storage', lease=LeaseInfo('mount', OWNER))
     assert s.power_on('psu1') is True
@@ -514,11 +515,11 @@ def test_physical_power_on_with_mixed_board_outlets(psus):
 
 def test_physical_refresh_derives_target_status(psus):
     s = psus
-    s.video = Hooks(s.log, 'video')
+    attach_video(s, Hooks(s.log, 'video'))
     assert s.target_on() is True
     s.log.clear()
     q = s.subscribe()
-    powers = s.machine.instances('power')
+    powers = power_drivers(s)
     powers['psu1'].state = CONSTS.POWER.OFF
     s.machine.power._status_check()
     assert s.target_status() == CONSTS.POWER.ON
@@ -531,11 +532,11 @@ def test_physical_refresh_derives_target_status(psus):
 
 def test_stale_status_refreshed_before_switching(psus):
     s = psus
-    s.video = Hooks(s.log, 'video')
+    attach_video(s, Hooks(s.log, 'video'))
     assert s.target_on() is True
     s.log.clear()
     # switched off outside of the agent, not detected yet
-    for driver in s.machine.instances('power').values():
+    for driver in power_drivers(s).values():
         driver.state = CONSTS.POWER.OFF
     assert s.state.snapshot().power.status == CONSTS.POWER.ON
     assert s.target_on() is True
@@ -551,7 +552,7 @@ def test_physical_without_board_outlets_assumed_on(make_server, fake_powers):
                     'extern = yes\n'
                     '[power.fan]\ndriver = fake\nextern = yes\n')
     log = []
-    s.video = Hooks(log)
+    attach_video(s, Hooks(log))
     assert s.start() is True
     assert log == ['after_target_start']
     # extern outlets do not power the target
@@ -563,7 +564,7 @@ def test_physical_without_board_outlets_assumed_on(make_server, fake_powers):
     assert s.target_status() == CONSTS.POWER.ON
     s.machine.power._expiry = 0
     s.machine.power.check_idle()
-    assert s.machine.instances('power')['probe'].state == CONSTS.POWER.ON
+    assert s.power_services['probe'].driver.state == CONSTS.POWER.ON
     s.stop()
 
 
@@ -585,13 +586,13 @@ STEPS = [
 def test_failed_start_stops_target(outlets, monkeypatch, capsys, step,
                                    expected_err, expected_count):
     s = outlets
-    s.video = Hooks(s.log, 'video')
+    attach_video(s, Hooks(s.log, 'video'))
     backend = s.machine.backend
     power = s.machine.power
     monkeypatch.setattr(power, 'run_off_script',
                         lambda: s.log.append('off script'))
     if step in ('before_target_start', 'after_target_start'):
-        s.video.fail = step
+        s.video_service.driver.fail = step
     elif step == 'backend_off':
         backend.fail = True
     elif step == 'backend_raise':
@@ -601,7 +602,7 @@ def test_failed_start_stops_target(outlets, monkeypatch, capsys, step,
             raise OSError('controller unreachable')
         monkeypatch.setattr(backend, 'on', broken)
     elif step == 'outlet':
-        s.machine.instances('power')['probe'].fail = True
+        s.power_services['probe'].driver.fail = True
     else:
         def broken():
             raise RuntimeError('script failed')
@@ -632,9 +633,9 @@ def test_failed_start_stops_target(outlets, monkeypatch, capsys, step,
 
 def test_failed_start_failing_stop_unsure(outlets, monkeypatch):
     s = outlets
-    s.video = Hooks(s.log, 'video', fail='after_target_start')
-    s.machine.instances('power')['hub'].fail = True
-    s.machine.instances('power')['hub'].state = CONSTS.POWER.ON
+    attach_video(s, Hooks(s.log, 'video', fail='after_target_start'))
+    s.power_services['hub'].driver.fail = True
+    s.power_services['hub'].driver.state = CONSTS.POWER.ON
     assert s.target_on() is False
     # the hub could not be switched off: the target may still be on
     assert 'video.after_target_stop' not in s.log
@@ -648,7 +649,7 @@ def test_failed_start_failing_stop_unsure(outlets, monkeypatch):
 def test_no_lock_held_during_driver_calls(outlets, monkeypatch):
     s = outlets
     held = []
-    switches = list(s.machine.instances('power').values()) + \
+    switches = list(power_drivers(s).values()) + \
         [s.machine.backend]
     for switch in switches:
         for call in ('on', 'off', 'status'):
@@ -658,8 +659,8 @@ def test_no_lock_held_during_driver_calls(outlets, monkeypatch):
                 held.append(s.state.held())
                 return original()
             monkeypatch.setattr(switch, call, checked)
-    s.video = Hooks(s.log)
-    s.video.before_target_start = lambda: held.append(s.state.held())
+    attach_video(s, Hooks(s.log))
+    s.video_service.driver.before_target_start = lambda: held.append(s.state.held())
     assert s.target_on() is True
     assert s.power_toggle('lamp') == CONSTS.POWER.ON
     assert s.target_off() is True
@@ -719,8 +720,8 @@ def test_status_from_power_script(outlets):
     target is reported on once it was switched on."""
     s = outlets
     statuses = []
-    s.video = Hooks(s.log)
-    s.video.after_target_start = lambda: statuses.append(
+    attach_video(s, Hooks(s.log))
+    s.video_service.driver.after_target_start = lambda: statuses.append(
         (s.target_status(), s.power_status('hub')))
     assert s.target_on() is True
     assert statuses == [(CONSTS.POWER.ON, CONSTS.POWER.ON)]
@@ -733,8 +734,8 @@ def test_busy_power(outlets, monkeypatch):
     s = outlets
     monkeypatch.setattr(CONSTS.STATE, 'WAIT_TIMEOUT', 0.2)
     powering, release = threading.Event(), threading.Event()
-    s.video = Hooks(s.log)
-    s.video.after_target_start = lambda: powering.set() or release.wait(5)
+    attach_video(s, Hooks(s.log))
+    s.video_service.driver.after_target_start = lambda: powering.set() or release.wait(5)
     thread = threading.Thread(target=s.target_on, daemon=True)
     thread.start()
     try:
@@ -755,8 +756,8 @@ def test_power_script_may_switch_outlets(outlets):
     """A power script may power-cycle an outlet following the target."""
     s = outlets
     results = []
-    s.video = Hooks(s.log)
-    s.video.after_target_start = lambda: results.append(
+    attach_video(s, Hooks(s.log))
+    s.video_service.driver.after_target_start = lambda: results.append(
         (s.power_off('hub'), s.power_on('hub')))
     assert s.target_on() is True
     assert results == [(True, True)]
@@ -793,7 +794,7 @@ def test_power_script_may_not_power_target(outlets):
     import time
     s = outlets
     errors = []
-    s.video = Hooks(s.log)
+    attach_video(s, Hooks(s.log))
 
     def after_target_start():
         start = time.monotonic()
@@ -802,7 +803,7 @@ def test_power_script_may_not_power_target(outlets):
         except RuntimeError as e:
             errors.append((str(e), time.monotonic() - start))
 
-    s.video.after_target_start = after_target_start
+    s.video_service.driver.after_target_start = after_target_start
     assert s.target_on() is True
     assert len(errors) == 1
     assert 'same operation' in errors[0][0]
@@ -835,7 +836,7 @@ def test_refresh_does_not_record_stale_status(outlets, monkeypatch):
     """An outlet switched while the status thread reads it keeps the status
     it was switched to."""
     s = outlets
-    lamp = s.machine.instances('power')['lamp']
+    lamp = s.power_services['lamp'].driver
     status = lamp.status
     switched = []
 
@@ -1024,7 +1025,7 @@ def test_servicer_status_codes(outlets, monkeypatch, error, code):
 
 def test_off_failure_skips_after_target_stop(outlets):
     s = outlets
-    s.video = Hooks(s.log)
+    attach_video(s, Hooks(s.log))
     assert s.target_on() is True
     s.log.clear()
     s.machine.backend.fail = True
@@ -1050,7 +1051,7 @@ def test_start_fails_when_power_off_fails(make_server, fake_powers, capsys,
                                           config, virtual, expected_errors):
     s = make_server(config)
     driver = fake_backend(s) if virtual else \
-        s.machine.instances('power')['psu1']
+        s.power_services['psu1'].driver
     driver.state = CONSTS.POWER.ON
     driver.fail = True
     assert s.start() is False
@@ -1083,7 +1084,7 @@ def test_target_status_reports_recorded_power_status(outlets):
 
 def test_power_status_change_outside_agent_notifies_once(outlets):
     s = outlets
-    s.video = Hooks(s.log, 'video')
+    attach_video(s, Hooks(s.log, 'video'))
     s.machine.backend.state = CONSTS.POWER.ON
     s.machine.power.refresh()
     assert s.target_status() == CONSTS.POWER.ON
@@ -1114,7 +1115,7 @@ def test_power_status_exception_is_unsure(outlets, monkeypatch):
 
 def test_failed_power_off_switches_outlets_off(outlets, monkeypatch):
     s = outlets
-    s.video = Hooks(s.log, 'video')
+    attach_video(s, Hooks(s.log, 'video'))
     assert s.target_on() is True
     s.log.clear()
 
@@ -1133,13 +1134,13 @@ def test_failed_power_off_switches_outlets_off(outlets, monkeypatch):
 
 def test_target_changed_reaches_every_listener(outlets, capsys):
     s = outlets
-    s.video = Hooks(s.log, 'video')
-    s.mouse = Hooks(s.log, 'mouse')
+    attach_video(s, Hooks(s.log, 'video'))
+    attach_input(s, mouse=Hooks(s.log, 'mouse'))
 
     def broken(status):
         raise RuntimeError('listener broken')
 
-    s.video.target_changed = broken
+    s.video_service.driver.target_changed = broken
     assert s.target_on() is True
     assert s.log[-1] == f'mouse.target_changed({CONSTS.POWER.ON})'
     assert 'listener broken' in capsys.readouterr().err
@@ -1165,7 +1166,7 @@ def test_idle_power_off_exception_retried(outlets, monkeypatch):
 
 def test_outlet_exception_recorded(outlets, monkeypatch, capsys):
     s = outlets
-    hub = s.machine.instances('power')['hub']
+    hub = s.power_services['hub'].driver
 
     def broken():
         raise OSError('relay gone')

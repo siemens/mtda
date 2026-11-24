@@ -15,18 +15,9 @@ import os
 import pytest
 
 import mtda.machine.qemu
+from conftest import FakeDriverContext, storage_drivers
 from mtda.machine.qemu import QemuBackend
-
-
-class Agent:
-    def __init__(self):
-        self.errors = []
-
-    def debug(self, level, msg):
-        pass
-
-    def error(self, msg):
-        self.errors.append(msg)
+from mtda.subsystem import default_instance
 
 
 @pytest.fixture(autouse=True)
@@ -58,7 +49,7 @@ def qemu_config(tmp_path):
 def _backend(config):
     parser = configparser.ConfigParser()
     parser.read_string(config)
-    backend = QemuBackend(Agent())
+    backend = QemuBackend(FakeDriverContext())
     backend.configure(parser)
     return backend
 
@@ -78,16 +69,16 @@ def test_qemu_endpoints_injected(make_server, qemu_config, tmp_path):
     run = f'{tmp_path}/run'
     assert s.machine.type == 'qemu'
     assert s.machine.backend.qmp.path == f'{run}/qmp-machine.sock'
-    assert s.machine.consoles['primary'].pipe == f'{run}/console-primary'
-    assert s.machine.consoles['debug'].pipe == f'{run}/console-debug'
-    assert s.storage.qmp.path == f'{run}/qmp-storage.sock'
-    assert s.storage.bootindex == 100
+    assert s.console_services['primary'].driver.pipe == f'{run}/console-primary'
+    assert s.console_services['debug'].driver.pipe == f'{run}/console-debug'
+    assert s.storage_service.driver.qmp.path == f'{run}/qmp-storage.sock'
+    assert s.storage_service.driver.bootindex == 100
     assert s.keyboard.qmp.path == f'{run}/qmp-keyboard.sock'
-    assert s.mouse.qmp.path == f'{run}/qmp-mouse.sock'
-    assert s.video.qmp.path == f'{run}/qmp-video.sock'
-    assert s.video.vnc == 5901
-    assert 'rfbsrc host=example port=5901 !' in s.video.url('example')
-    data = s.machine.storages['data']
+    assert s.input_service.mouse.qmp.path == f'{run}/qmp-mouse.sock'
+    assert s.video_service.driver.qmp.path == f'{run}/qmp-video.sock'
+    assert s.video_service.driver.vnc == 5901
+    assert 'rfbsrc host=example port=5901 !' in s.video_service.driver.url('example')
+    data = s.storage_services['data'].driver
     assert data.qmp.path == f'{run}/qmp-storage-data.sock'
     assert data.bootindex == 101
 
@@ -107,10 +98,10 @@ def test_qemu_storages(make_server, tmp_path):
     s = make_server(_qemu_storages(tmp_path, 'storage.data', 'storage',
                                    'storage.more'))
     run = f'{tmp_path}/run'
-    storages = s.machine.storages
+    storages = storage_drivers(s)
     assert list(storages) == ['data', 'primary', 'more']
-    assert s.machine.default_storage == 'primary'
-    assert s.storage is storages['primary']
+    assert default_instance('storage', s.storage_services) == 'primary'
+    assert s.storage_service.driver is storages['primary']
     assert [(d.qmp.path, d.bootindex, d.device_id)
             for d in storages.values()] == [
         (f'{run}/qmp-storage-data.sock', 101, 'usb-storage-data'),
@@ -123,16 +114,16 @@ def test_qemu_storages(make_server, tmp_path):
 
 def test_qemu_storages_without_default(make_server, tmp_path):
     s = make_server(_qemu_storages(tmp_path, 'storage.b', 'storage.a'))
-    assert s.machine.default_storage is None
-    assert s.storage is None
+    assert default_instance('storage', s.storage_services) is None
+    assert s.storage_service is None
     # configuration order
-    assert [d.bootindex for d in s.machine.storages.values()] == [100, 101]
+    assert [d.bootindex for d in storage_drivers(s).values()] == [100, 101]
 
 
 def test_qemu_storage_device_id_setting(make_server, tmp_path):
     s = make_server(_qemu_storages(tmp_path, 'storage.data') +
                     'name = stick\n')
-    assert s.machine.storages['data'].device_id == 'stick'
+    assert s.storage_services['data'].driver.device_id == 'stick'
 
 
 def test_qemu_storage_default_image(make_server, tmp_path):
@@ -141,10 +132,10 @@ def test_qemu_storage_default_image(make_server, tmp_path):
                     '[storage.data]\ndriver = qemu\n')
     assert os.path.exists(f'{tmp_path}/state/usb-storage.img')
     assert os.path.exists(f'{tmp_path}/state/usb-storage-data.img')
-    assert s.machine.storages['primary'].size == 1024**3
-    assert s.machine.storages['data'].file == \
+    assert s.storage_services['primary'].driver.size == 1024**3
+    assert s.storage_services['data'].driver.file == \
         f'{tmp_path}/state/usb-storage-data.img'
-    assert s.machine.storages['data'].size == 1024**3
+    assert s.storage_services['data'].driver.size == 1024**3
 
 
 def test_qemu_storage_custom_state_dir(make_server, tmp_path):
@@ -155,9 +146,9 @@ def test_qemu_storage_custom_state_dir(make_server, tmp_path):
                     '[storage.data]\ndriver = qemu\n')
     assert os.path.exists(f'{state}/usb-storage.img')
     assert os.path.exists(f'{state}/usb-storage-data.img')
-    assert s.machine.storages['data'].file == \
+    assert s.storage_services['data'].driver.file == \
         f'{state}/usb-storage-data.img'
-    assert s.machine.storages['data'].size == 1024**3
+    assert s.storage_services['data'].driver.size == 1024**3
 
 
 def test_qemu_explicit_endpoints_kept(make_server, tmp_path):
@@ -165,7 +156,7 @@ def test_qemu_explicit_endpoints_kept(make_server, tmp_path):
                     '[keyboard]\ndriver = qemu\nqmp = /custom/qmp.sock\n'
                     '[console]\ndriver = qemu\npipe = /custom/serial\n')
     assert s.keyboard.qmp.path == '/custom/qmp.sock'
-    assert s.machine.consoles['primary'].pipe == '/custom/serial'
+    assert s.console_services['primary'].driver.pipe == '/custom/serial'
     assert list(s.machine.backend.qmp_sockets.values()) == \
         ['/run/q/qmp-machine.sock', '/custom/qmp.sock']
 
@@ -222,7 +213,7 @@ def test_qemu_non_qemu_drivers_untouched(make_server):
     s = make_server('[machine]\ntype = qemu\nruntime-dir = /run/q\n'
                     '[power.psu]\ndriver = shellcmd\n'
                     '[console]\ndriver = qemu\n')
-    assert 'qmp' not in s.machine.instances('power')['psu'].config
+    assert 'qmp' not in s.power_services['psu'].driver.config
     assert s.machine.backend.qmp_sockets == {
         'machine': '/run/q/qmp-machine.sock'}
 
@@ -430,10 +421,8 @@ def test_qemu_load_config_twice(make_server, qemu_config):
     listeners = s.machine.power.listeners
     assert [listener for listener in listeners
             if listener in first + services] == services
-    storages = [listener for listener in listeners
-                if getattr(listener, 'kind', None) == 'storage' and
-                listener not in services]
-    assert storages == list(s.machine.storages.values())
+    # only the services of the new configuration are listeners
+    assert listeners == s.services
     cmd = s.machine.backend.build_command()
     assert len(_options(cmd, '-qmp')) == 6
     assert len(_options(cmd, '-serial')) == 2

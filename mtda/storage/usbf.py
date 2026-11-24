@@ -27,8 +27,8 @@ from mtda.support.usb import UsbFunction
 
 class UsbFunctionController(UsbFunction, Image, driver='usbf'):
 
-    def __init__(self, mtda, config=None, role=None):
-        super().__init__(mtda, config, role)
+    def __init__(self, ctx, config=None, role=None):
+        super().__init__(ctx, config, role)
         self.user_device = None
         self.user_file = None
         self.base_device = None
@@ -56,18 +56,18 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
         return f"mtda-cow{self.suffix}"
 
     def cleanup(self):
-        self.mtda.debug(3, "storage.usbf.cleanup()")
+        self.ctx.debug(3, "storage.usbf.cleanup()")
         result = None
 
         self.cleanup_cow()
         if self.loop_device is not None:
-            self.mtda.debug(2, "storage.usbf.cleanup(): "
-                               f"removing {self.loop_device}")
+            self.ctx.debug(2, "storage.usbf.cleanup(): "
+                              f"removing {self.loop_device}")
             cmd = ['/usr/sbin/losetup', '-d', self.loop_device]
             subprocess.check_call(cmd)
             self.loop_device = None
 
-        self.mtda.debug(3, f"storage.usbf.cleanup(): {result}")
+        self.ctx.debug(3, f"storage.usbf.cleanup(): {result}")
         return result
 
     def cleanup_cow(self):
@@ -79,7 +79,7 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
 
     """ Configure this storage controller from the provided configuration"""
     def configure(self, conf):
-        self.mtda.debug(3, "storage.usbf.configure()")
+        self.ctx.debug(3, "storage.usbf.configure()")
 
         result = False
         if 'device' in conf:
@@ -93,10 +93,10 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
             raise RuntimeError("shared storage device/file not defined!")
 
         if self.user_device is not None and self.user_file is not None:
-            self.mtda.debug(1, "storage.usbf.configure(): "
-                               f"both 'file' ({self.user_file}) and "
-                               f"'device' ({self.user_device}) are set, "
-                               "using 'file'")
+            self.ctx.debug(1, "storage.usbf.configure(): "
+                              f"both 'file' ({self.user_file}) and "
+                              f"'device' ({self.user_device}) are set, "
+                              "using 'file'")
             self.user_device = None
 
         self.file = self.user_device
@@ -104,9 +104,9 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
             cmd = ['/usr/sbin/losetup', '-f', '--show', self.user_file]
             self.loop_device = subprocess.check_output(cmd, text=True).strip()
             self.file = self.loop_device
-            self.mtda.debug(2, "storage.usbf.configure(): created loopback "
-                               f"device {self.loop_device} for "
-                               f"{self.user_file}")
+            self.ctx.debug(2, "storage.usbf.configure(): created loopback "
+                              f"device {self.loop_device} for "
+                              f"{self.user_file}")
 
         # the copy-on-write device is set up in activate() (once the
         # devices are present), the gadget is given its final path
@@ -118,11 +118,11 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
         if self.user_file or self.cow_device:
             atexit.register(self.cleanup)
 
-        self.mtda.debug(3, "storage.usbf.configure(): "
-                           f"will use {self.file}")
+        self.ctx.debug(3, "storage.usbf.configure(): "
+                          f"will use {self.file}")
         result = self.gadget.register('storage', self.file, name=self.name)
 
-        self.mtda.debug(3, f"storage.usbf.configure(): {result}")
+        self.ctx.debug(3, f"storage.usbf.configure(): {result}")
         return result
 
     def devices(self):
@@ -148,7 +148,7 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
     def setup_cow(self):
         """Create the copy-on-write device (self.file) on top of the base
         device, raises CalledProcessError on failure."""
-        self.mtda.debug(3, "storage.usbf.setup_cow()")
+        self.ctx.debug(3, "storage.usbf.setup_cow()")
 
         self.cleanup_cow()
         try:
@@ -219,8 +219,8 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
             allocated = status[3].split('/')[0]
             metadata = status[4]
 
-            self.mtda.debug(4, "storage.usbf.commit(): "
-                               f"allocated={allocated}, metadata={metadata}")
+            self.ctx.debug(4, "storage.usbf.commit(): "
+                              f"allocated={allocated}, metadata={metadata}")
             if allocated == metadata:
                 break
 
@@ -245,16 +245,16 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
 
     """ Get file used by the USB Function driver"""
     def probe(self):
-        self.mtda.debug(3, "storage.usbf.probe()")
+        self.ctx.debug(3, "storage.usbf.probe()")
 
         result = False
         if self.user_device is not None:
             if os.path.exists(self.user_device) is True:
                 mode = os.stat(self.user_device).st_mode
                 if stat.S_ISBLK(mode) is False:
-                    self.mtda.debug(1, "storage.usbf.probe(): "
-                                       f"{self.user_device} is not a block "
-                                       "device!")
+                    self.ctx.debug(1, "storage.usbf.probe(): "
+                                      f"{self.user_device} is not a block "
+                                      "device!")
 
         if self.file is not None:
             # with copy-on-write, self.file is only created by activate()
@@ -264,14 +264,14 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
                 required = [self.file]
             missing = [p for p in required if not os.path.exists(p)]
             for path in missing:
-                self.mtda.error(f"medium {path} of {what(self.name)} not "
-                                "found")
+                self.ctx.error(f"medium {path} of {what(self.name)} not "
+                               "found")
             result = not missing
         else:
-            self.mtda.debug(1, "storage.usbf.probe(): "
-                               "storage device/file not configured!")
+            self.ctx.debug(1, "storage.usbf.probe(): "
+                              "storage device/file not configured!")
 
-        self.mtda.debug(3, f"storage.usbf.probe(): {result}")
+        self.ctx.debug(3, f"storage.usbf.probe(): {result}")
         return result
 
     def supports_hotplug(self):
@@ -281,23 +281,23 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
 
     """ Attach the shared storage device to the host"""
     def to_host(self):
-        self.mtda.debug(3, "storage.usbf.to_host()")
+        self.ctx.debug(3, "storage.usbf.to_host()")
         self.lock.acquire()
 
         result = self.gadget.set_medium(False, name=self.name)
         if result is True:
             self.mode = CONSTS.STORAGE.ON_HOST
         else:
-            self.mtda.debug(1, "storage.usbf.to_host(): "
-                               "storage in use by the target")
+            self.ctx.debug(1, "storage.usbf.to_host(): "
+                              "storage in use by the target")
 
-        self.mtda.debug(3, f"storage.usbf.to_host(): {result}")
+        self.ctx.debug(3, f"storage.usbf.to_host(): {result}")
         self.lock.release()
         return result
 
     """ Attach the shared storage device to the target"""
     def to_target(self):
-        self.mtda.debug(3, "storage.usbf.to_target()")
+        self.ctx.debug(3, "storage.usbf.to_target()")
         self.lock.acquire()
 
         result = self._close()
@@ -307,7 +307,7 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
             self.mode = CONSTS.STORAGE.ON_TARGET
 
         self.lock.release()
-        self.mtda.debug(3, f"storage.usbf.to_target(): {result}")
+        self.ctx.debug(3, f"storage.usbf.to_target(): {result}")
         return result
 
     def _medium(self):
@@ -326,9 +326,9 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
 
     """ Determine where the shared storage device is attached"""
     def _status(self):
-        self.mtda.debug(3, "storage.usbf.status()")
+        self.ctx.debug(3, "storage.usbf.status()")
 
         result = self.mode
 
-        self.mtda.debug(3, f"storage.usbf.status(): {result}")
+        self.ctx.debug(3, f"storage.usbf.status(): {result}")
         return result

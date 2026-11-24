@@ -15,11 +15,11 @@ import sys
 
 # Local imports
 import mtda.constants as CONSTS
-from mtda.machine.power import TargetHooks
 from mtda.services import InstanceService
+from mtda.support.usb import UsbFunction
 
 
-class ConsoleService(InstanceService, TargetHooks):
+class ConsoleService(InstanceService):
     """A console of the target, named after its configuration section
     ("console" for [console], "<name>" for [console.<name>]): logs the
     output of the console driver in a ConsoleLogger, which publishes it to
@@ -28,8 +28,8 @@ class ConsoleService(InstanceService, TargetHooks):
 
     kind = 'console'
 
-    def __init__(self, server, name, index=None):
-        super().__init__(server, name, index)
+    def __init__(self, server, name, driver=None):
+        super().__init__(server, name, driver)
         self.topic = CONSTS.console_topic(name)
         self.logger = None
         self._time_from_pwr = None
@@ -78,11 +78,27 @@ class ConsoleService(InstanceService, TargetHooks):
     def after_target_start(self):
         if self.logger is not None:
             self.logger.resume()
+        super().after_target_start()
 
     def before_target_stop(self):
-        if self.logger is not None:
-            self.logger.reset_timer()
-            self.logger.pause()
+        try:
+            if self.logger is not None:
+                self.logger.reset_timer()
+                self.logger.pause()
+        finally:
+            super().before_target_stop()
+
+    def after_target_stop(self):
+        # USB gadget serial consoles are closed before the composite
+        # service removes acm.GS* in configfs (it follows the console
+        # services): the kernel blocks rmdir() in gserial_free_port() until
+        # all file descriptors to /dev/ttyGS* are closed
+        try:
+            if (isinstance(self.driver, UsbFunction) and
+                    self.logger is not None):
+                self.logger.pause()
+        finally:
+            super().after_target_stop()
 
     def clear(self, session=None):
         self.debug(3, "console.clear()")

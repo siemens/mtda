@@ -12,28 +12,31 @@
 # Local imports
 import mtda.constants as CONSTS
 from mtda.exceptions import PowerError
-from mtda.machine.power import TargetHooks
 from mtda.services import Service
-from mtda.support.usb import UsbFunction
 
 
-class CompositeService(Service, TargetHooks):
+class CompositeService(Service):
     """USB composite gadget of the agent (Server.usb_gadget) providing the
     functions of the UsbFunction drivers (console, storage, network,
     HID...) to the target: installed before the target is started and
-    removed once it was stopped (also after a failed start)."""
+    removed once it was stopped (also after a failed start).
 
-    def __init__(self, server):
+    It owns no driver: functions() returns the UsbFunction drivers owned
+    by the other services, of which it only calls gadget_installed() and
+    gadget_removed()."""
+
+    def __init__(self, server, functions=None):
         super().__init__(server)
-        server.machine.power.register(self)
+        self._functions = functions
 
     @property
     def gadget(self):
         return self.server.usb_gadget
 
     def _function_drivers(self):
-        return [driver for driver in self.server.subsystems
-                if isinstance(driver, UsbFunction)]
+        if self._functions is None:
+            return []
+        return list(self._functions())
 
     def start(self):
         self.debug(3, "composite.start()")
@@ -43,6 +46,12 @@ class CompositeService(Service, TargetHooks):
     def before_target_start(self):
         self.debug(3, "composite.before_target_start()")
 
+        self._install()
+        super().before_target_start()
+
+    def _install(self):
+        """Install the gadget if functions were configured and it is not
+        installed yet, raises PowerError if it could not be."""
         drivers = self._function_drivers()
         if not drivers or self.gadget.installed:
             return
@@ -83,13 +92,8 @@ class CompositeService(Service, TargetHooks):
         drivers = self._function_drivers()
         if not drivers:
             return
-        # Close any open USB gadget serial consoles before removing acm.GS*
-        # in configfs: the kernel blocks rmdir() in gserial_free_port()
-        # until all file descriptors to /dev/ttyGS* are closed.
-        for service in self.server.console_services.values():
-            if isinstance(service.driver, UsbFunction) and \
-                    service.logger is not None:
-                service.logger.pause()
+        # the USB gadget serial consoles were closed by their services
+        # (see ConsoleService.after_target_stop())
         for driver in drivers:
             try:
                 driver.gadget_removed()
@@ -101,4 +105,7 @@ class CompositeService(Service, TargetHooks):
     def after_target_stop(self):
         self.debug(3, "composite.after_target_stop()")
 
-        self._remove()
+        try:
+            self._remove()
+        finally:
+            super().after_target_stop()

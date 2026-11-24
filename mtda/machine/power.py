@@ -37,12 +37,16 @@ def _reason(e):
 class TargetHooks:
     """Hooks run by the machine during the lifecycle of the target.
 
-    Implemented by the services and drivers registered with the power of
-    the machine (see MachinePower) that need to act when the target is
-    started or stopped (switch power outlets, pause logging, release input
-    devices, bring the network down...). Each phase runs the hook of every
-    listener in the order they were registered, the same order for
-    starting and stopping:
+    The listeners of the power of the machine (see MachinePower) are the
+    services of the agent, in the order of Server.services, and the
+    assistant driver (the documented exception, see Server). Services
+    (mtda.services.Service) forward each hook to the drivers they own
+    after their own logic for that hook, so drivers needing to act when
+    the target is started or stopped (switch power outlets, release input
+    devices, bring the network down...) implement these hooks too but are
+    never listeners themselves. Each phase runs the hook of every listener
+    in the order of the listeners, the same order for starting and
+    stopping:
 
     - starting: before_target_start(), the backend of virtual machines is
       switched on, on_target_start(), the target is recorded on,
@@ -99,9 +103,13 @@ class TargetHooks:
 
 class MachinePower:
     """Power of the target: runs its lifecycle (the hooks of the
-    registered listeners, see TargetHooks, the backend of virtual
-    machines and the power scripts), powers idle targets off (not while
-    the target is locked) and tracks their uptime.
+    listeners, see TargetHooks, the backend of virtual machines and the
+    power scripts), powers idle targets off (not while the target is
+    locked) and tracks their uptime.
+
+    The listeners are set by the server (set_listeners()): the services
+    in the order of Server.services followed by the assistant driver if
+    configured. register() adds a single listener (used by tests).
 
     The backend of virtual machines (qemu, docker) switches the target.
     The listeners may power it as well (e.g. the power outlets of physical
@@ -149,20 +157,22 @@ class MachinePower:
     def register(self, listener, index=None):
         """Run the TargetHooks of listener during the lifecycle of the
         target, at the given position among the listeners (last if
-        None)."""
+        None). The agent sets all listeners at once (set_listeners()):
+        used by tests adding a service or a listener of their own."""
         if listener not in self._listeners:
             if index is None:
                 self._listeners.append(listener)
             else:
                 self._listeners.insert(index, listener)
 
-    def unregister(self, listener):
-        if listener in self._listeners:
-            self._listeners.remove(listener)
+    def set_listeners(self, listeners):
+        """Replace the listeners: their TargetHooks are run in the given
+        order (see Server.services)."""
+        self._listeners = list(dict.fromkeys(listeners))
 
     @property
     def listeners(self):
-        """Registered listeners, in the order their hooks are run."""
+        """Listeners, in the order their hooks are run."""
         return tuple(self._listeners)
 
     # -- backend -------------------------------------------------------------

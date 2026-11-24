@@ -70,8 +70,8 @@ class BmapWriteError(OSError):
 
 class Image(StorageController):
 
-    def __init__(self, mtda, config=None, role=None):
-        super().__init__(mtda, config, role)
+    def __init__(self, ctx, config=None, role=None):
+        super().__init__(ctx, config, role)
         self.file = None
         self.size = CONSTS.DEFAULTS.IMAGE_FILESIZE
         self.handle = None
@@ -90,11 +90,11 @@ class Image(StorageController):
     def setup_file(self, conf, default_file=None):
         self.file, self.size = setup_storage_file(
             conf, default_file=default_file, default_size=self.size,
-            debug=self.mtda.debug)
+            debug=self.ctx.debug)
         return self.file, self.size
 
     def _close(self):
-        self.mtda.debug(3, "storage.helpers.image._close()")
+        self.ctx.debug(3, "storage.helpers.image._close()")
 
         result = True
         if self.handle is not None:
@@ -114,16 +114,16 @@ class Image(StorageController):
             except subprocess.CalledProcessError:
                 result = False
 
-        self.mtda.debug(3, f"storage.helpers.image._close(): {str(result)}")
+        self.ctx.debug(3, f"storage.helpers.image._close(): {str(result)}")
         return result
 
     def close(self):
-        self.mtda.debug(3, "storage.helpers.image.close()")
+        self.ctx.debug(3, "storage.helpers.image.close()")
 
         with self.lock:
             result = self._close()
 
-        self.mtda.debug(3, f"storage.helpers.image.close(): {str(result)}")
+        self.ctx.debug(3, f"storage.helpers.image.close(): {str(result)}")
         return result
 
     def _medium(self):
@@ -134,13 +134,13 @@ class Image(StorageController):
         return self._medium()
 
     def open(self):
-        self.mtda.debug(3, "storage.helpers.image.open()")
+        self.ctx.debug(3, "storage.helpers.image.open()")
         with self.lock:
             result = True
             if self._status() == CONSTS.STORAGE.ON_HOST:
                 if self.handle is None:
                     result = self._open()
-        self.mtda.debug(3, f"storage.helpers.image.open(): {str(result)}")
+        self.ctx.debug(3, f"storage.helpers.image.open(): {str(result)}")
         return result
 
     def _open(self):
@@ -152,8 +152,8 @@ class Image(StorageController):
         if medium.format != 'raw':
             self._attachment = NbdAttachment(medium, readonly=False)
             path = self._attachment.attach()
-        self.mtda.debug(2, "storage.helpers.image._open(): "
-                           f"writing {medium} through {path}")
+        self.ctx.debug(2, "storage.helpers.image._open(): "
+                          f"writing {medium} through {path}")
         try:
             self.handle = open(path, "r+b")
         except OSError:
@@ -166,11 +166,11 @@ class Image(StorageController):
         return True
 
     def status(self):
-        self.mtda.debug(3, "storage.helpers.image.status()")
+        self.ctx.debug(3, "storage.helpers.image.status()")
         with self.lock:
             result = self._status()
 
-        self.mtda.debug(3, f"storage.helpers.image.status(): {str(result)}")
+        self.ctx.debug(3, f"storage.helpers.image.status(): {str(result)}")
         return result
 
     def _get_hasher_by_name(self):
@@ -180,8 +180,8 @@ class Image(StorageController):
         elif algo == 'md5':
             return hashlib.md5()
         else:
-            self.mtda.debug(1, "storage.helpers.image._get_hasher_by_name(): "
-                               "unknown hash algorithm %s" % algo)
+            self.ctx.debug(1, "storage.helpers.image._get_hasher_by_name(): "
+                              "unknown hash algorithm %s" % algo)
             return None
 
     def setBmap(self, bmapDict):
@@ -202,7 +202,7 @@ class Image(StorageController):
         return False
 
     def write(self, data):
-        self.mtda.debug(3, "storage.helpers.image.write()")
+        self.ctx.debug(3, "storage.helpers.image.write()")
 
         with self.lock:
             result = None
@@ -213,9 +213,9 @@ class Image(StorageController):
                 else:
                     # No bmap
                     result = self.handle.write(data)
-                    self.mtda.notify_write(size=len(data), name=self.name)
+                    self.notify_write(size=len(data))
 
-        self.mtda.debug(3, f"storage.helpers.image.write(): {str(result)}")
+        self.ctx.debug(3, f"storage.helpers.image.write(): {str(result)}")
         return result
 
     def _write_with_bmap(self, data):
@@ -241,8 +241,7 @@ class Image(StorageController):
                 # either we completed our range, or we are at the end of the image
                 if self.writtenBytes + nbytes in [cur_last_block * blksize, imageBytes]:
                     self._validate_and_reset_range()
-                self.mtda.notify_write(size=nbytes, mapped=self.mappedBytes,
-                                       name=self.name)
+                self.notify_write(size=nbytes, mapped=self.mappedBytes)
             else:
                 # the range already got incremented, hence we need to iterate
                 # until the begin of the current range
@@ -250,8 +249,7 @@ class Image(StorageController):
                              (cur_range["first"] - writtenBlocks)
                              * blksize - self.overlap)
                 self.handle.seek(nbytes, io.SEEK_CUR)
-                self.mtda.notify_write(seek=nbytes, mapped=self.mappedBytes,
-                                       name=self.name)
+                self.notify_write(seek=nbytes, mapped=self.mappedBytes)
             self.writtenBytes += nbytes
             self.overlap = self.writtenBytes % blksize
             offset += nbytes
@@ -267,8 +265,8 @@ class Image(StorageController):
         last = cur_range['last']
         obs_chksum = self.rangeChkSum.hexdigest()
         exp_chksum = cur_range['chksum']
-        self.mtda.debug(2, "storage.helpers.image._validate_and_reset_range(): "
-                           f"checksum of range {first}:{last} is {obs_chksum}")
+        self.ctx.debug(2, "storage.helpers.image._validate_and_reset_range(): "
+                          f"checksum of range {first}:{last} is {obs_chksum}")
         if exp_chksum == obs_chksum:
             self.rangeChkSum = self._get_hasher_by_name()
             return

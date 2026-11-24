@@ -26,18 +26,18 @@ class QemuController(MouseController, driver='qemu'):
 
     machine = 'qemu'
 
-    def __init__(self, mtda, config=None, role=None):
-        super().__init__(mtda, config, role)
+    def __init__(self, ctx, config=None, role=None):
+        super().__init__(ctx, config, role)
         self.qmp = None
         self._index = None
 
     def configure(self, conf):
-        self.mtda.debug(3, "mouse.qemu.configure()")
-        self.qmp = QmpClient.from_config(conf, self.mtda.debug)
+        self.ctx.debug(3, "mouse.qemu.configure()")
+        self.qmp = QmpClient.from_config(conf, self.ctx.debug)
         return True
 
     def probe(self):
-        self.mtda.debug(3, "mouse.qemu.probe()")
+        self.ctx.debug(3, "mouse.qemu.probe()")
         return True
 
     def deactivate(self):
@@ -65,7 +65,7 @@ class QemuController(MouseController, driver='qemu'):
         return self._index, False
 
     def move(self, x, y, buttons=0):
-        self.mtda.debug(3, f"mouse.qemu.move({x}, {y}, {buttons})")
+        self.ctx.debug(3, f"mouse.qemu.move({x}, {y}, {buttons})")
 
         index, active = self._tablet_state()
         if index is not None:
@@ -74,13 +74,13 @@ class QemuController(MouseController, driver='qemu'):
                         "human-monitor-command",
                         {"command-line": f"mouse_set {index}"})
         else:
-            self.mtda.debug(1, "mouse.qemu.move(): "
-                               "usb-tablet not found in 'query-mice'")
+            self.ctx.debug(1, "mouse.qemu.move(): "
+                              "usb-tablet not found in 'query-mice'")
 
         ax = int(x * CONSTS.MOUSE.MAX_X)
         ay = int(y * CONSTS.MOUSE.MAX_Y)
-        self.mtda.debug(3, "mouse.qemu.move(): "
-                           f"ax={ax} ay={ay} buttons={buttons}")
+        self.ctx.debug(3, "mouse.qemu.move(): "
+                          f"ax={ax} ay={ay} buttons={buttons}")
         events = [
             {"type": "abs", "data": {"axis": "x", "value": ax}},
             {"type": "abs", "data": {"axis": "y", "value": ay}},
@@ -90,5 +90,5 @@ class QemuController(MouseController, driver='qemu'):
             events.append({"type": "btn", "data": data})
         result = self.qmp.execute("input-send-event", {"events": events})
 
-        self.mtda.debug(3, f"mouse.qemu.move(): {result}")
+        self.ctx.debug(3, f"mouse.qemu.move(): {result}")
         return result

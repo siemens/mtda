@@ -19,14 +19,14 @@ from mtda.storage.helpers.image import Image
 
 class SamsungSdMuxStorageController(Image, driver='samsung'):
 
-    def __init__(self, mtda, config=None, role=None):
-        super().__init__(mtda, config, role)
+    def __init__(self, ctx, config=None, role=None):
+        super().__init__(ctx, config, role)
         self.file = "/dev/sda"
         self.serial = None
 
     """ Configure this storage controller from the provided configuration"""
     def configure(self, conf):
-        self.mtda.debug(3, "storage.samsung.configure()")
+        self.ctx.debug(3, "storage.samsung.configure()")
 
         result = True
         if 'device' in conf:
@@ -40,14 +40,14 @@ class SamsungSdMuxStorageController(Image, driver='samsung'):
                 ])
             except subprocess.CalledProcessError:
                 result = False
-        self.mtda.debug(2, "storage.samsung."
-                           f"configure(): serial: {self.serial}")
-        self.mtda.debug(3, f"storage.samsung.configure(): {str(result)}")
+        self.ctx.debug(2, "storage.samsung."
+                          f"configure(): serial: {self.serial}")
+        self.ctx.debug(3, f"storage.samsung.configure(): {str(result)}")
         return result
 
     """ Check presence of the sdmux"""
     def probe(self):
-        self.mtda.debug(3, "storage.samsung.probe()")
+        self.ctx.debug(3, "storage.samsung.probe()")
 
         result = True
         try:
@@ -57,7 +57,7 @@ class SamsungSdMuxStorageController(Image, driver='samsung'):
         except subprocess.CalledProcessError:
             result = False
 
-        self.mtda.debug(3, f"storage.samsung.probe(): {str(result)}")
+        self.ctx.debug(3, f"storage.samsung.probe(): {str(result)}")
         return result
 
     def supports_hotplug(self):
@@ -67,7 +67,7 @@ class SamsungSdMuxStorageController(Image, driver='samsung'):
 
     """ Attach the SD card to the host"""
     def to_host(self):
-        self.mtda.debug(3, "storage.samsung.to_host()")
+        self.ctx.debug(3, "storage.samsung.to_host()")
 
         result = True
         try:
@@ -77,12 +77,12 @@ class SamsungSdMuxStorageController(Image, driver='samsung'):
         except subprocess.CalledProcessError:
             result = False
 
-        self.mtda.debug(3, f"storage.samsung.to_host(): {str(result)}")
+        self.ctx.debug(3, f"storage.samsung.to_host(): {str(result)}")
         return result
 
     """ Attach the SD card to the target"""
     def to_target(self):
-        self.mtda.debug(3, "storage.samsung.to_target()")
+        self.ctx.debug(3, "storage.samsung.to_target()")
         self.lock.acquire()
 
         result = self._close()
@@ -94,13 +94,13 @@ class SamsungSdMuxStorageController(Image, driver='samsung'):
             except subprocess.CalledProcessError:
                 result = False
 
-        self.mtda.debug(3, f"storage.samsung.to_target(): {str(result)}")
+        self.ctx.debug(3, f"storage.samsung.to_target(): {str(result)}")
         self.lock.release()
         return result
 
     """ Determine where is the SD card attached"""
     def _status(self):
-        self.mtda.debug(3, "storage.samsung.status()")
+        self.ctx.debug(3, "storage.samsung.status()")
 
         try:
             status = subprocess.check_output([
@@ -115,8 +115,8 @@ class SamsungSdMuxStorageController(Image, driver='samsung'):
                     result = CONSTS.STORAGE.ON_TARGET
                     break
         except subprocess.CalledProcessError:
-            self.mtda.debug(1, "storage.samsung.status(): sd-mux-ctrl failed!")
+            self.ctx.debug(1, "storage.samsung.status(): sd-mux-ctrl failed!")
             result = CONSTS.STORAGE.UNKNOWN
 
-        self.mtda.debug(3, f"storage.samsung.status(): {str(result)}")
+        self.ctx.debug(3, f"storage.samsung.status(): {str(result)}")
         return result

@@ -18,8 +18,8 @@ from mtda.power.controller import PowerController
 
 class PduClientPowerController(PowerController, driver='pduclient'):
 
-    def __init__(self, mtda, config=None, role=None):
-        super().__init__(mtda, config, role)
+    def __init__(self, ctx, config=None, role=None):
+        super().__init__(ctx, config, role)
         self.dev = None
         self.daemon = None
         self.hostname = None

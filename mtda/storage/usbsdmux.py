@@ -19,26 +19,26 @@ from mtda.storage.helpers.image import Image
 
 class UsbSdMuxStorageController(Image, driver='usbsdmux'):
 
-    def __init__(self, mtda, config=None, role=None):
-        super().__init__(mtda, config, role)
+    def __init__(self, ctx, config=None, role=None):
+        super().__init__(ctx, config, role)
         self.file = "/dev/sda"
         self.control_device = "/dev/sg0"
 
     """ Configure this storage controller from the provided configuration"""
     def configure(self, conf):
-        self.mtda.debug(3, "storage.usbsdmux.configure()")
+        self.ctx.debug(3, "storage.usbsdmux.configure()")
 
         result = True
         if 'device' in conf:
             self.file = conf['device']
         if 'control-device' in conf:
             self.control_device = conf['control-device']
-        self.mtda.debug(3, f"storage.usbsdmux.configure(): {str(result)}")
+        self.ctx.debug(3, f"storage.usbsdmux.configure(): {str(result)}")
         return result
 
     """ Check presence of the sdmux"""
     def probe(self):
-        self.mtda.debug(3, "storage.usbsdmux.probe()")
+        self.ctx.debug(3, "storage.usbsdmux.probe()")
 
         result = True
         try:
@@ -48,7 +48,7 @@ class UsbSdMuxStorageController(Image, driver='usbsdmux'):
         except subprocess.CalledProcessError:
             result = False
 
-        self.mtda.debug(3, f"storage.usbsdmux.probe(): {str(result)}")
+        self.ctx.debug(3, f"storage.usbsdmux.probe(): {str(result)}")
         return result
 
     def supports_hotplug(self):
@@ -58,7 +58,7 @@ class UsbSdMuxStorageController(Image, driver='usbsdmux'):
 
     """ Attach the SD card to the host"""
     def to_host(self):
-        self.mtda.debug(3, "storage.usbsdmux.to_host()")
+        self.ctx.debug(3, "storage.usbsdmux.to_host()")
 
         result = True
         try:
@@ -68,12 +68,12 @@ class UsbSdMuxStorageController(Image, driver='usbsdmux'):
         except subprocess.CalledProcessError:
             result = False
 
-        self.mtda.debug(3, f"storage.usbsdmux.to_host(): {str(result)}")
+        self.ctx.debug(3, f"storage.usbsdmux.to_host(): {str(result)}")
         return result
 
     """ Attach the SD card to the target"""
     def to_target(self):
-        self.mtda.debug(3, "storage.usbsdmux.to_target()")
+        self.ctx.debug(3, "storage.usbsdmux.to_target()")
         self.lock.acquire()
 
         result = self._close()
@@ -85,13 +85,13 @@ class UsbSdMuxStorageController(Image, driver='usbsdmux'):
             except subprocess.CalledProcessError:
                 result = False
 
-        self.mtda.debug(3, f"storage.usbsdmux.to_target(): {str(result)}")
+        self.ctx.debug(3, f"storage.usbsdmux.to_target(): {str(result)}")
         self.lock.release()
         return result
 
     """ Determine where is the SD card attached"""
     def _status(self):
-        self.mtda.debug(3, "storage.usbsdmux.status()")
+        self.ctx.debug(3, "storage.usbsdmux.status()")
 
         try:
             status = subprocess.check_output([
@@ -106,8 +106,8 @@ class UsbSdMuxStorageController(Image, driver='usbsdmux'):
                     result = CONSTS.STORAGE.ON_TARGET
                     break
         except subprocess.CalledProcessError:
-            self.mtda.debug(1, "storage.usbsdmux.status(): usbsdmux failed!")
+            self.ctx.debug(1, "storage.usbsdmux.status(): usbsdmux failed!")
             result = CONSTS.STORAGE.UNKNOWN
 
-        self.mtda.debug(3, f"storage.usbsdmux.status(): {str(result)}")
+        self.ctx.debug(3, f"storage.usbsdmux.status(): {str(result)}")
         return result

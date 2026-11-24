@@ -21,8 +21,8 @@ class Aviosys8800PowerController(PowerController, driver='aviosys_8800'):
     DEFAULT_USB_VID = 0x067b
     DEFAULT_USB_PID = 0x2303
 
-    def __init__(self, mtda, config=None, role=None):
-        super().__init__(mtda, config, role)
+    def __init__(self, ctx, config=None, role=None):
+        super().__init__(ctx, config, role)
         self.dev = None
         self.vid = Aviosys8800PowerController.DEFAULT_USB_VID
         self.pid = Aviosys8800PowerController.DEFAULT_USB_PID

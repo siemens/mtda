@@ -17,12 +17,11 @@ import threading
 # Local imports
 import mtda.constants as CONSTS
 from mtda.constants import LEASE
-from mtda.machine.power import TargetHooks
 from mtda.exceptions import MissingCowDeviceError, PowerError
 from mtda.blockdev import part_number
 from mtda.services import InstanceService
 from mtda.state import (FOREVER, Denied, LeaseInfo, Op, same_owner,
-                        storage_locked)
+                        storage_locked, storage_status_text)
 from mtda.storage import files
 from mtda.storage.mounts import copy_mounts, storage_mounts
 from mtda.storage.nbd import NbdAttachment, NbdExport
@@ -116,7 +115,7 @@ class CopySource:
         self.close()
 
 
-class StorageService(InstanceService, TargetHooks):
+class StorageService(InstanceService):
     """A shared storage device, named after its configuration section
     ("storage" for [storage], "<name>" for [storage.<name>]): swaps it
     between the host and the target, leases it to sessions (to write
@@ -148,8 +147,8 @@ class StorageService(InstanceService, TargetHooks):
 
     kind = 'storage'
 
-    def __init__(self, server, name, index=None):
-        super().__init__(server, name, index)
+    def __init__(self, server, name, driver=None):
+        super().__init__(server, name, driver)
         self.writer = None
         self.release_timeout = CONSTS.STORAGE.RELEASE_TIMEOUT
         self._hotplug = None
@@ -158,6 +157,9 @@ class StorageService(InstanceService, TargetHooks):
         self._lease = None
         # session and lock subscriptions, made by start()
         self._subscriptions = []
+        if self.driver is not None:
+            # progress of the writes of the driver
+            self.driver.on_write = self.notify_write
         self._register()
 
     @property
@@ -165,6 +167,9 @@ class StorageService(InstanceService, TargetHooks):
         """Resources of the current lease of the storage, None if there is
         none."""
         return self._lease
+
+    def inventory_state(self, snapshot):
+        return storage_status_text(snapshot, self.name)
 
     def _state(self):
         """State of the storage (see mtda.state.StorageState)."""
@@ -264,8 +269,13 @@ class StorageService(InstanceService, TargetHooks):
                 self.driver.hotplug_by_default() is True)
 
     def before_target_start(self):
-        # a storage that cannot be hotplugged is given to the target (the
-        # power operation reserved it and checked it is not leased)
+        self._attach_before_start()
+        super().before_target_start()
+
+    def _attach_before_start(self):
+        """A storage that cannot be hotplugged is given to the target (the
+        power operation reserved it and checked it is not leased), raises
+        PowerError if it could not be."""
         state = self._state()
         if (state is None or state.hotplug or
                 state.location == CONSTS.STORAGE.ON_TARGET):

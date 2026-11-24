@@ -26,8 +26,8 @@ class QemuController(Image, driver='qemu'):
 
     machine = 'qemu'
 
-    def __init__(self, mtda, config=None, role=None):
-        super().__init__(mtda, config, role)
+    def __init__(self, ctx, config=None, role=None):
+        super().__init__(ctx, config, role)
         self.file = None
         self.cow = None
         self.id = None
@@ -39,7 +39,7 @@ class QemuController(Image, driver='qemu'):
 
     """ Configure this storage controller from the provided configuration"""
     def configure(self, conf):
-        self.mtda.debug(3, "storage.qemu.configure()")
+        self.ctx.debug(3, "storage.qemu.configure()")
         self.lock.acquire()
 
         result = True
@@ -51,9 +51,9 @@ class QemuController(Image, driver='qemu'):
         self.device_id = conf.get('name', f'usb-storage{suffix}')
         if 'bootindex' in conf:
             self.bootindex = int(conf['bootindex'])
-        self.qmp = QmpClient.from_config(conf, self.mtda.debug)
+        self.qmp = QmpClient.from_config(conf, self.ctx.debug)
 
-        self.mtda.debug(3, f"storage.qemu.configure(): {str(result)}")
+        self.ctx.debug(3, f"storage.qemu.configure(): {str(result)}")
         self.lock.release()
         return result
 
@@ -66,7 +66,7 @@ class QemuController(Image, driver='qemu'):
         return usb_storage_attached(self.qmp, self.device_id)
 
     def _add(self):
-        self.mtda.debug(3, "storage.qemu._add()")
+        self.ctx.debug(3, "storage.qemu._add()")
 
         result = True
         if self.id is None:
@@ -77,15 +77,15 @@ class QemuController(Image, driver='qemu'):
                                   self.bootindex):
                 self.id = self.device_id
             else:
-                self.mtda.debug(1, "storage.qemu._add(): "
-                                   "usb storage could not be added!")
+                self.ctx.debug(1, "storage.qemu._add(): "
+                                  "usb storage could not be added!")
                 result = False
 
-        self.mtda.debug(3, f"storage.qemu._add(): {str(result)}")
+        self.ctx.debug(3, f"storage.qemu._add(): {str(result)}")
         return result
 
     def _rm(self):
-        self.mtda.debug(3, "storage.qemu._rm()")
+        self.ctx.debug(3, "storage.qemu._rm()")
 
         result = True
         if self.id is not None:
@@ -93,24 +93,24 @@ class QemuController(Image, driver='qemu'):
             if attached is None:
                 # do not hand the storage over while the target may still
                 # use it
-                self.mtda.debug(1, "storage.qemu._rm(): qemu could not be "
-                                   "queried!")
+                self.ctx.debug(1, "storage.qemu._rm(): qemu could not be "
+                                  "queried!")
                 result = False
             elif attached is False:
                 self.id = None
             elif usb_storage_detach(self.qmp, self.device_id) is True:
                 self.id = None
             else:
-                self.mtda.debug(1, "storage.qemu._rm(): "
-                                   "usb storage could not be removed!")
+                self.ctx.debug(1, "storage.qemu._rm(): "
+                                  "usb storage could not be removed!")
                 result = False
 
-        self.mtda.debug(3, f"storage.qemu._rm(): {str(result)}")
+        self.ctx.debug(3, f"storage.qemu._rm(): {str(result)}")
         return result
 
     """ Get file used by the USB Function driver"""
     def probe(self):
-        self.mtda.debug(3, "storage.qemu.probe()")
+        self.ctx.debug(3, "storage.qemu.probe()")
         return True
 
     def activate(self):
@@ -180,20 +180,20 @@ class QemuController(Image, driver='qemu'):
 
     """ Attach the shared storage device to the host"""
     def to_host(self):
-        self.mtda.debug(3, "storage.qemu.to_host()")
+        self.ctx.debug(3, "storage.qemu.to_host()")
         self.lock.acquire()
 
         result = self._rm()
         if result is True:
             self.mode = CONSTS.STORAGE.ON_HOST
 
-        self.mtda.debug(3, f"storage.qemu.to_host(): {str(result)}")
+        self.ctx.debug(3, f"storage.qemu.to_host(): {str(result)}")
         self.lock.release()
         return result
 
     """ Attach the shared storage device to the target"""
     def to_target(self):
-        self.mtda.debug(3, "storage.qemu.to_target()")
+        self.ctx.debug(3, "storage.qemu.to_target()")
         self.lock.acquire()
 
         result = self._close()
@@ -202,15 +202,15 @@ class QemuController(Image, driver='qemu'):
             if result is True:
                 self.mode = CONSTS.STORAGE.ON_TARGET
 
-        self.mtda.debug(3, f"storage.qemu.to_target(): {str(result)}")
+        self.ctx.debug(3, f"storage.qemu.to_target(): {str(result)}")
         self.lock.release()
         return result
 
     """ Determine where the shared storage device is attached"""
     def _status(self):
-        self.mtda.debug(3, "storage.qemu.status()")
+        self.ctx.debug(3, "storage.qemu.status()")
 
         result = self.mode
 
-        self.mtda.debug(3, f"storage.qemu.status(): {str(result)}")
+        self.ctx.debug(3, f"storage.qemu.status(): {str(result)}")
         return result

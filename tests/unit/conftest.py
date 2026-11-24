@@ -28,7 +28,7 @@ if ROOT not in sys.path:
 
 import mtda.constants as CONSTS  # noqa: E402
 from mtda.machine.backend import Backend  # noqa: E402
-from mtda.subsystem import Subsystem  # noqa: E402
+from mtda.subsystem import DriverContext, Subsystem  # noqa: E402
 from mtda.support.usb import UsbFunction  # noqa: E402
 
 
@@ -64,6 +64,24 @@ def write_config(tmp_path):
         path.write_text(content)
         return str(path)
     return _write
+
+
+class FakeDriverContext(DriverContext):
+    """Driver context (see mtda.subsystem.DriverContext) recording the
+    errors, with its own USB composite gadget."""
+
+    def __init__(self):
+        from mtda.support.usb import CompositeGadget
+        self.errors = []
+        gadget = CompositeGadget(self)
+        super().__init__(lambda level, msg: None, self.errors.append,
+                         lambda: gadget)
+
+
+@pytest.fixture
+def ctx():
+    """Context of drivers created outside of a server."""
+    return FakeDriverContext()
 
 
 class FakeSwitch:
@@ -104,8 +122,8 @@ class FakePower(FakeSwitch, Subsystem):
     kind = 'power'
     driver = 'fake'
 
-    def __init__(self, mtda=None, config=None, role=None):
-        super().__init__(mtda, config, role)
+    def __init__(self, ctx=None, config=None, role=None):
+        super().__init__(ctx, config, role)
         self._init_switch()
 
     def configure(self, conf):
@@ -122,8 +140,8 @@ class FakeBackend(FakeSwitch, Backend):
     type = 'fake'
     supports_power = True
 
-    def __init__(self, mtda=None):
-        super().__init__(mtda)
+    def __init__(self, ctx=None):
+        super().__init__(ctx)
         self._init_switch()
         self.name = 'target'
 
@@ -140,7 +158,7 @@ class FakeBackend(FakeSwitch, Backend):
 
 def fake_backend(server):
     """Give server a FakeBackend (the power of its target), returned."""
-    backend = FakeBackend(server)
+    backend = FakeBackend(server.driver_ctx)
     server.machine.backend = backend
     return backend
 
@@ -152,8 +170,8 @@ class FakeStorage(Subsystem):
     kind = 'storage'
     driver = 'fake'
 
-    def __init__(self, mtda=None, config=None, role=None):
-        super().__init__(mtda, config, role)
+    def __init__(self, ctx=None, config=None, role=None):
+        super().__init__(ctx, config, role)
         # may be swapped while the target is on, and is by default
         self.capable = False
         self.hotplug = False
@@ -359,13 +377,46 @@ class FakeConsole(Subsystem):
         return True
 
 
+def _drivers(services):
+    return {name: service.driver for name, service in services.items()}
+
+
+def power_drivers(server):
+    """Power drivers of server by outlet name (owned by its services)."""
+    return _drivers(server.power_services)
+
+
+def console_drivers(server):
+    """Console drivers of server by name (owned by its services)."""
+    return _drivers(server.console_services)
+
+
+def storage_drivers(server):
+    """Storage drivers of server by name (owned by its services)."""
+    return _drivers(server.storage_services)
+
+
+def _replace_listeners(server, old, new):
+    """Make service new a listener of the power of the machine in place of
+    service old (last if old was not one): it forwards the hooks to its
+    drivers."""
+    power = server.machine.power
+    listeners = list(power.listeners)
+    if old is not None and old in listeners:
+        listeners[listeners.index(old)] = new
+    else:
+        listeners.append(new)
+    power.set_listeners(listeners)
+
+
 def attach_console(server, name='primary'):
     """Add a fake console driver and its service, with a FakeLogger, to
     a started server (so no real logger is created) and return the
     service."""
     from mtda.services.console import ConsoleService
-    server.machine.set('console', FakeConsole(server), name)
-    service = ConsoleService(server, name, len(server.console_services))
+    driver = FakeConsole(server.driver_ctx)
+    service = ConsoleService(server, name, driver)
+    server.machine.power.register(service, len(server.console_services))
     server.console_services[name] = service
     service.logger = FakeLogger()
     return service
@@ -376,10 +427,10 @@ def attach_storage(server, driver, name='primary'):
     configured in [storage] or [storage.<name>]) and return the service."""
     from mtda.services.storage import StorageService
     from mtda.storage.writer import AsyncImageWriter
-    server.machine.set('storage', driver, name)
     driver.name = name
-    service = StorageService(server, name, len(server.console_services) +
-                             len(server.storage_services))
+    service = StorageService(server, name, driver)
+    server.machine.power.register(service, len(server.console_services) +
+                                  len(server.storage_services))
     server.storage_services[name] = service
     service.writer = AsyncImageWriter(server, driver, service=service)
     if server.sessions.running:
@@ -389,12 +440,64 @@ def attach_storage(server, driver, name='primary'):
     return service
 
 
+_KEEP = object()
+
+
+def attach_input(server, keyboard=_KEEP, mouse=_KEEP):
+    """Give server an input service owning keyboard and mouse (the current
+    ones if not given) and a video service sending the input of its
+    tunnels to it (the video driver is kept), returns the input
+    service."""
+    from mtda.services.input import InputService, InputSink
+    from mtda.services.video import VideoService
+    old = server.input_service
+    if keyboard is _KEEP:
+        keyboard = old.keyboard
+    if mouse is _KEEP:
+        mouse = old.mouse
+    service = InputService(server, keyboard, mouse)
+    server.input_service = service
+    _replace_listeners(server, old, service)
+    old_video = server.video_service
+    video = VideoService(server, old_video.driver,
+                         InputSink(server.state, service, server.debug))
+    server.video_service = video
+    _replace_listeners(server, old_video, video)
+    return service
+
+
+def attach_video(server, driver):
+    """Give server a video service owning driver (None: no video), its
+    tunnels sending their input to the input service; returns the
+    service."""
+    from mtda.services.input import InputSink
+    from mtda.services.video import VideoService
+    old = server.video_service
+    service = VideoService(server, driver,
+                           InputSink(server.state, server.input_service,
+                                     server.debug))
+    server.video_service = service
+    _replace_listeners(server, old, service)
+    return service
+
+
+def attach_network(server, driver):
+    """Give server a network service owning driver (None: no network) and
+    return the service."""
+    from mtda.services.network import NetworkService
+    old = server.network_service
+    service = NetworkService(server, driver)
+    server.network_service = service
+    _replace_listeners(server, old, service)
+    return service
+
+
 class FakeKeyboard(Subsystem):
     kind = 'keyboard'
     driver = 'fake'
 
-    def __init__(self, mtda=None):
-        super().__init__(mtda)
+    def __init__(self, ctx=None):
+        super().__init__(ctx)
         self.written = []
 
     def configure(self, conf):
@@ -467,7 +570,7 @@ def running_server(make_server):
     a FakeBackend), console and keyboard."""
     server = make_server()
     fake_backend(server)
-    server.keyboard = FakeKeyboard(server)
+    attach_input(server, keyboard=FakeKeyboard(server.driver_ctx))
     assert server.start() is True
     # attach the console after start() so no real logger is created
     attach_console(server)
@@ -566,8 +669,8 @@ class Requests:
 class Function(UsbFunction, Subsystem):
     """Driver implemented as a function of the USB composite gadget."""
 
-    def __init__(self, mtda, log):
-        super().__init__(mtda)
+    def __init__(self, ctx, log):
+        super().__init__(ctx)
         self.log = log
 
     def configure(self, conf):
@@ -613,5 +716,5 @@ def make_storage_server(make_server, power=True, names=('primary',)):
     if power:
         fake_backend(s)
     for name in names:
-        attach_storage(s, FakeStorage(s), name)
+        attach_storage(s, FakeStorage(s.driver_ctx), name)
     return s

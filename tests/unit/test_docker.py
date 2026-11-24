@@ -235,14 +235,14 @@ def test_docker_settings_injected(make_server):
     assert s.machine.type == 'docker'
     expected = {'container': 'mtda-docker', 'image': 'mtda-docker:latest',
                 'base-image': 'debian:trixie', 'command': 'bash'}
-    for driver in (s.storage, s.machine.consoles['primary']):
+    for driver in (s.storage_service.driver, s.console_services['primary'].driver):
         assert {k: driver.config[k] for k in expected} == expected
     backend = s.machine.backend
     assert backend.image == 'mtda-docker:latest'
     assert backend.base_image == 'debian:trixie'
     assert backend.command == 'bash'
-    assert s.storage._image == 'mtda-docker:latest'
-    assert s.machine.consoles['primary']._container == 'mtda-docker'
+    assert s.storage_service.driver._image == 'mtda-docker:latest'
+    assert s.console_services['primary'].driver._container == 'mtda-docker'
 
 
 def test_docker_machine_name(make_server):
@@ -250,7 +250,7 @@ def test_docker_machine_name(make_server):
                     '[storage]\ndriver = docker\nimage = custom\n')
     assert s.machine.backend.name == 'target'
     assert s.machine.backend.image == 'target:latest'
-    assert s.storage._image == 'custom'
+    assert s.storage_service.driver._image == 'custom'
 
 
 def test_docker_machine_rejects_other_drivers(make_server):
@@ -319,7 +319,7 @@ class Power:
 
 @pytest.fixture
 def power(make_server, client):
-    backend = DockerBackend(make_server())
+    backend = DockerBackend(make_server().driver_ctx)
     backend.name = 'mtda-docker'
     backend.image = 'mtda-docker:latest'
     backend.base_image = 'debian'
@@ -394,7 +394,7 @@ def test_docker_machine_powers_target(make_server, client):
 def storage(make_server, monkeypatch):
     monkeypatch.setattr(mtda.storage.docker.subprocess, 'Popen', FakeImport)
     monkeypatch.setattr(FakeImport, 'started', [])
-    driver = DockerController(make_server())
+    driver = DockerController(make_server().driver_ctx)
     driver.configure({'image': 'target:latest'})
     return driver
 

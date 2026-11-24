@@ -43,7 +43,7 @@ def server(make_server, fake_nbd):
 def hotplug(make_server, fake_nbd):
     """A started server with fake power and a hotplugged storage."""
     s = make_storage_server(make_server)
-    s.storage.hotplug = True
+    s.storage_service.driver.hotplug = True
     assert run_with_timeout(s.start) is True
     yield s
     s.stop()
@@ -64,7 +64,7 @@ def mountpoints(fake_nbd):
 def test_mount_attaches_to_host(server, fake_nbd):
     s = server
     paths = s.storage_mount(session=OWNER)
-    assert s.storage.calls == ['to_host']
+    assert s.storage_service.driver.calls == ['to_host']
     assert s.storage_status()[0] == CONSTS.STORAGE.ON_HOST
     assert [p.split('/')[-2:] for p in paths] == [['storage', 'p1'],
                                                   ['storage', 'p2']]
@@ -136,7 +136,7 @@ def test_mount_refused_while_target_on(server, fake_nbd):
 
 def test_mount_without_medium(server, fake_nbd, monkeypatch):
     s = server
-    monkeypatch.setattr(s.storage, 'medium', lambda: None)
+    monkeypatch.setattr(s.storage_service.driver, 'medium', lambda: None)
     with pytest.raises(RuntimeError, match='cannot be accessed'):
         s.storage_mount(session=OWNER)
     assert s.storage_service.lease is None
@@ -209,7 +209,7 @@ def test_to_target_refused_while_mounted(server, fake_nbd):
 def test_power_on_refused_while_mounted(server, fake_nbd):
     s = server
     s.storage_mount(session=OWNER)
-    calls = list(s.storage.calls)
+    calls = list(s.storage_service.driver.calls)
     for session in (OWNER, OTHER):
         with pytest.raises(Denied, match=f'mounted by {OWNER}'):
             s.target_on(session=session)
@@ -218,7 +218,7 @@ def test_power_on_refused_while_mounted(server, fake_nbd):
     lease = s.storage_service.lease
     assert (lease.kind, lease.session) == (LEASE.MOUNT, OWNER_SESSION)
     assert len(fake_nbd) == 2
-    assert s.storage.calls == calls
+    assert s.storage_service.driver.calls == calls
     assert s.storage_status()[0] == CONSTS.STORAGE.ON_HOST
 
 
@@ -429,7 +429,7 @@ def test_release_timeout_setting(make_server):
     s = make_server('[timeouts]\nstorage-release = 3\n')
     from conftest import attach_storage, FakeStorage
     import configparser
-    service = attach_storage(s, FakeStorage(s))
+    service = attach_storage(s, FakeStorage(s.driver_ctx))
     parser = configparser.ConfigParser()
     parser.read_string('[timeouts]\nstorage-release = 3\n')
     service.load_config(parser)
@@ -475,7 +475,7 @@ def test_inactive_session_ends_export(hotplug):
 
 def test_commit_refused_while_leased(server, fake_nbd, monkeypatch):
     s = server
-    monkeypatch.setattr(s.storage, 'commit', lambda: True, raising=False)
+    monkeypatch.setattr(s.storage_service.driver, 'commit', lambda: True, raising=False)
     s.storage_mount(session=OWNER)
     with pytest.raises(RuntimeError, match='in use'):
         s.storage_commit(session=OWNER)
@@ -531,12 +531,12 @@ def test_no_lock_held_during_storage_operations(server, fake_nbd,
     s = server
     held = []
     for call in ('to_host', 'to_target', 'medium', 'close'):
-        original = getattr(s.storage, call)
+        original = getattr(s.storage_service.driver, call)
 
         def checked(original=original):
             held.append(s.state.held())
             return original()
-        monkeypatch.setattr(s.storage, call, checked)
+        monkeypatch.setattr(s.storage_service.driver, call, checked)
     s.storage_mount(session=OWNER)
     s.storage_layout(session=OWNER)
     s.storage_service.release(session=OWNER)
@@ -615,7 +615,7 @@ def test_raising_swap_records_unknown_location(server, fake_nbd,
     for what in ('to_target', 'to_host'):
         assert s.storage_to_target() is True
         with monkeypatch.context() as m:
-            m.setattr(s.storage, what, failing(log, what))
+            m.setattr(s.storage_service.driver, what, failing(log, what))
             with pytest.raises(OSError, match=f'{what} failed'):
                 getattr(s, f'storage_{what}')()
         location = 'target' if what == 'to_target' else 'host'
@@ -632,7 +632,7 @@ def test_raising_swap_records_unknown_location(server, fake_nbd,
 def test_refused_swap_keeps_location(server, fake_nbd, monkeypatch):
     s = server
     assert s.storage_to_host() is True
-    monkeypatch.setattr(s.storage, 'to_target', lambda: False)
+    monkeypatch.setattr(s.storage_service.driver, 'to_target', lambda: False)
     assert s.storage_to_target() is False
     assert storage_state(s).location == CONSTS.STORAGE.ON_HOST
 
@@ -641,7 +641,7 @@ def test_lease_after_raising_to_host(server, fake_nbd, monkeypatch):
     s = server
     assert s.storage_to_target() is True
     with monkeypatch.context() as m:
-        m.setattr(s.storage, 'to_host', failing([], 'to_host'))
+        m.setattr(s.storage_service.driver, 'to_host', failing([], 'to_host'))
         with pytest.raises(OSError, match='to_host failed'):
             s.storage_mount(session=OWNER)
     assert s.storage_service.lease is None
@@ -658,19 +658,19 @@ def test_unknown_storage_attached_on_power_on(server, fake_nbd, monkeypatch):
     s = server
     assert s.storage_to_target() is True
     with monkeypatch.context() as m:
-        m.setattr(s.storage, 'to_host', failing([], 'to_host'))
+        m.setattr(s.storage_service.driver, 'to_host', failing([], 'to_host'))
         with pytest.raises(OSError):
             s.storage_to_host()
-    s.storage.calls.clear()
+    s.storage_service.driver.calls.clear()
     assert run_with_timeout(s.target_on) is True
-    assert s.storage.calls == ['to_target']
+    assert s.storage_service.driver.calls == ['to_target']
     assert storage_state(s).location == CONSTS.STORAGE.ON_TARGET
 
 
 def test_power_on_raising_to_target(server, fake_nbd, monkeypatch, capsys):
     s = server
     assert s.storage_to_host() is True
-    monkeypatch.setattr(s.storage, 'to_target', failing([], 'to_target'))
+    monkeypatch.setattr(s.storage_service.driver, 'to_target', failing([], 'to_target'))
     # the start fails: the target is stopped again
     assert s.target_on() is False
     assert s.target_status() == CONSTS.POWER.OFF
