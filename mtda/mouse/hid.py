@@ -15,7 +15,7 @@ import struct
 
 # Local imports
 from mtda.mouse.controller import MouseController
-from mtda.support.usb import UsbFunction
+from mtda.support.usb import MouseFunction, UsbFunction
 import mtda.constants as CONSTS
 
 
@@ -36,15 +36,22 @@ class HidMouseController(UsbFunction, MouseController, driver='hid'):
     def configure(self, conf):
         self.ctx.debug(3, "mouse.hid.configure()")
 
-        result = self.gadget.register('mouse')
+        result = True
         if 'device' in conf:
             self.dev = conf['device']
-        else:
-            self.dev = CONSTS.USB.HID_MOUSE
-        self.ctx.debug(4, f"mouse.hid.configure(): will use {self.dev}")
+            self.ctx.debug(4, f"mouse.hid.configure(): will use {self.dev}")
 
         self.ctx.debug(3, f"mouse.hid.configure(): {result}")
         return result
+
+    def usb_function(self):
+        return MouseFunction()
+
+    def bind_usb(self, handle):
+        super().bind_usb(handle)
+        # the node of the HID function, unless configured
+        if self.dev is None:
+            self.dev = handle.device
 
     def probe(self):
         self.ctx.debug(3, "mouse.hid.probe()")

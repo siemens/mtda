@@ -16,7 +16,7 @@ import subprocess
 
 # Local imports
 from mtda.network.controller import NetworkController
-from mtda.support.usb import UsbFunction
+from mtda.support.usb import NetworkFunction, UsbFunction
 from mtda.utils import System, strtobool
 
 
@@ -54,10 +54,13 @@ class UsbFunctionController(UsbFunction, NetworkController,
         self.ctx.debug(2, f'agent at {addr.ip}')
         self.ctx.debug(2, f'device (peer) at {self.peer}')
 
-        result = self.gadget.register('network')
+        result = True
 
         self.ctx.debug(3, f"network.usbf.configure(): {result}")
         return result
+
+    def usb_function(self):
+        return NetworkFunction()
 
     def probe(self):
         return True
@@ -194,7 +197,7 @@ class UsbFunctionController(UsbFunction, NetworkController,
     def up(self):
         self.ctx.debug(3, "network.usbf.up()")
 
-        ncm = os.path.join(self.gadget.path, "functions/ncm.usb0")
+        ncm = self.usb.path
         ifname = os.path.join(ncm, "ifname")
         if os.path.exists(ifname) is True:
             with open(ifname) as f:

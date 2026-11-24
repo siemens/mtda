@@ -22,7 +22,7 @@ from mtda.exceptions import MissingCowDeviceError
 from mtda.state import what
 from mtda.storage.helpers.image import Image
 from mtda.storage.medium import Medium
-from mtda.support.usb import UsbFunction
+from mtda.support.usb import StorageFunction, UsbFunction
 
 
 class UsbFunctionController(UsbFunction, Image, driver='usbf'):
@@ -109,7 +109,8 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
                               f"{self.user_file}")
 
         # the copy-on-write device is set up in activate() (once the
-        # devices are present), the gadget is given its final path
+        # devices are present), the gadget is given its final path (see
+        # usb_function())
         self.base_device = None
         if self.cow_device:
             self.base_device = self.file
@@ -120,10 +121,20 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
 
         self.ctx.debug(3, "storage.usbf.configure(): "
                           f"will use {self.file}")
-        result = self.gadget.register('storage', self.file, name=self.name)
+        result = True
 
         self.ctx.debug(3, f"storage.usbf.configure(): {result}")
         return result
+
+    def usb_function(self):
+        return StorageFunction(self.name, self.file)
+
+    def medium_attached(self):
+        # whether the medium could be inserted when the gadget was
+        # installed (see StorageHandle.attached)
+        if self.usb is None:
+            return None
+        return self.usb.attached
 
     def devices(self):
         """The configured device (not the file) and the copy-on-write
@@ -284,7 +295,7 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
         self.ctx.debug(3, "storage.usbf.to_host()")
         self.lock.acquire()
 
-        result = self.gadget.set_medium(False, name=self.name)
+        result = self.usb.set_medium(False)
         if result is True:
             self.mode = CONSTS.STORAGE.ON_HOST
         else:
@@ -302,7 +313,7 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
 
         result = self._close()
         if result is True:
-            result = self.gadget.set_medium(True, name=self.name)
+            result = self.usb.set_medium(True)
         if result is True:
             self.mode = CONSTS.STORAGE.ON_TARGET
 

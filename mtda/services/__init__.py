@@ -26,14 +26,15 @@ class Service(TargetHooks):
     Each face of a driver has a single caller: the machine (mtda.machine)
     creates the drivers and runs their device lifecycle (configure,
     devices, probe, activate, deactivate) with the DriverContext it gives
-    them (logging, USB gadget); the service owning a driver is the only
-    caller of its runtime API and of its TargetHooks, and hands it the
-    upcalls it needs (e.g. StorageController.on_write for the progress
-    of writes, the input sink given to VideoController.connect() for VNC
-    input). The machine owns the lifetime of the drivers, the services
-    their use. The only driver with a second holder is a UsbFunction:
-    CompositeService only calls its gadget_installed() /
-    gadget_removed().
+    them (logging only); the service owning a driver is the only caller of
+    its runtime API and of its TargetHooks, and hands it the upcalls it
+    needs (e.g. StorageController.on_write for the progress of writes,
+    the input sink given to VideoController.connect() for VNC input). The
+    machine owns the lifetime of the drivers, the services their use.
+    Drivers implemented as USB functions are part of the device lifecycle
+    as well: the machine binds them to their function of its USB
+    composite gadget and its power tells them when the gadget is
+    installed or removed (see mtda.support.usb.UsbFunction).
 
     Services do not call each other: services that need to act during the
     lifecycle of the target implement mtda.machine.power.TargetHooks (they
@@ -42,8 +43,8 @@ class Service(TargetHooks):
     the assistant driver, the documented exception). Each service owns
     its drivers, given to its constructor by the agent (see drivers), and
     forwards the hooks to them after its own logic. Besides their
-    drivers, they only use resources of the agent (sessions, events, USB
-    gadget...). The state arbitrated between sessions (power, shared
+    drivers, they only use resources of the agent (sessions, events,
+    agent state...). The state arbitrated between sessions (power, shared
     storages and their leases, target lock) is kept in the agent state
     (mtda.state): its rules decide what may be done and its single lock
     is never held while drivers are called. Power scripts and device

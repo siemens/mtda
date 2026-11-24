@@ -160,15 +160,30 @@ def test_usbf_console_port_follows_order():
     parser = configparser.ConfigParser()
     parser.read_string('[console]\ndriver = usbf\n'
                        '[console.debug]\ndriver = usbf\n')
+    from mtda.support.usb import build_gadget
     agent = FakeDriverContext()
     manager = SubsystemManager(agent)
     manager.load(parser)
+    # the port is given by the gadget built from the declarations
+    assert manager.instances('console')['primary'].port is None
+    gadget = build_gadget(agent, manager)
     assert manager.instances('console')['primary'].port == '/dev/ttyGS0'
     assert manager.instances('console')['debug'].port == '/dev/ttyGS1'
-    functions = agent.usb_gadget.functions
-    assert functions['console:primary']['configured'] is True
-    assert functions['console:debug']['configured'] is True
+    functions = gadget.functions
+    assert functions['console:primary']['name'] == 'acm.GS0'
+    assert functions['console:debug']['name'] == 'acm.GS1'
     assert not any(key.startswith('storage') for key in functions)
+
+
+def test_usbf_console_keeps_configured_port():
+    from mtda.support.usb import build_gadget
+    parser = configparser.ConfigParser()
+    parser.read_string('[console]\ndriver = usbf\nport = /dev/ttyGS3\n')
+    agent = FakeDriverContext()
+    manager = SubsystemManager(agent)
+    manager.load(parser)
+    build_gadget(agent, manager)
+    assert manager.get('console').port == '/dev/ttyGS3'
 
 
 def test_manager_resolves_driver_config():
@@ -364,7 +379,8 @@ def test_manager_loads_network_usbf():
     assert net.ipv4 == '192.168.10.1/24'
     assert net.dhcp is True
     assert net.gateway is False
-    assert agent.usb_gadget.functions['network']['configured'] is True
+    from mtda.support.usb import NetworkFunction
+    assert net.usb_function() == NetworkFunction()
 
 
 def test_network_usbf_imports_without_distutils():
@@ -709,8 +725,9 @@ def test_usbf_cow_set_up_on_activation(usbf_commands, tmp_path):
     assert usbf_commands == []
     assert storage.file == '/dev/mapper/mtda-cow-data'
     assert storage.base_device == '/dev/sda'
-    assert storage.ctx.usb_gadget._storages['data']['file'] == \
-        '/dev/mapper/mtda-cow-data'
+    from mtda.support.usb import StorageFunction
+    assert storage.usb_function() == \
+        StorageFunction('data', '/dev/mapper/mtda-cow-data')
     storage.activate()
     assert usbf_commands == [
         ['/sbin/blockdev', '--getsz', '/dev/sda'],
@@ -743,23 +760,15 @@ def test_usbf_cow_activation_failure(usbf_commands, monkeypatch):
 
 def test_driver_context_members():
     from mtda.subsystem import DriverContext
-    logged, created = [], []
-
-    def gadget():
-        created.append('gadget')
-        return 'gadget'
-
+    logged = []
     ctx = DriverContext(lambda level, msg: logged.append((level, msg)),
-                        lambda msg: logged.append(msg), gadget)
+                        lambda msg: logged.append(msg))
     ctx.debug(2, 'hello')
     ctx.error('oops')
     assert logged == [(2, 'hello'), 'oops']
-    # the gadget is only created when used
-    assert created == []
-    assert ctx.usb_gadget == 'gadget'
-    assert created == ['gadget']
     # nothing else of the agent
-    for name in ('notify_write', 'publish', 'target_on', 'keyboard'):
+    for name in ('notify_write', 'publish', 'target_on', 'keyboard',
+                 'usb_gadget'):
         assert not hasattr(ctx, name)
 
 
@@ -770,8 +779,9 @@ def test_server_gives_drivers_the_context(make_server):
     assert isinstance(s.driver_ctx, DriverContext)
     assert s.power_services['psu'].driver.ctx is s.driver_ctx
     assert s.machine.backend.ctx is s.driver_ctx
-    assert s.usb_gadget is s.driver_ctx.usb_gadget
-    assert s.usb_gadget.ctx is s.driver_ctx
+    # no USB function driver: no gadget
+    assert s.machine.usb_gadget is None
+    assert not hasattr(s, 'usb_gadget')
     assert not hasattr(s, 'notify_write')
 
 

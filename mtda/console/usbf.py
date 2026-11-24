@@ -11,7 +11,7 @@
 
 # Local imports
 from mtda.console.serial import SerialConsole
-from mtda.support.usb import UsbFunction
+from mtda.support.usb import ConsoleFunction, UsbFunction
 
 
 class UsbFunctionConsole(UsbFunction, SerialConsole, driver='usbf'):
@@ -26,10 +26,16 @@ class UsbFunctionConsole(UsbFunction, SerialConsole, driver='usbf'):
         self.ctx.debug(3, "console.usbf.configure()")
 
         super().configure(conf)
-        index = self.gadget.register('console', name=self.name)
-        if self.port is None:
-            self.port = f"/dev/ttyGS{index}"
         result = True
 
         self.ctx.debug(3, f"console.usbf.configure(): {result}")
         return result
+
+    def usb_function(self):
+        return ConsoleFunction(self.name)
+
+    def bind_usb(self, handle):
+        super().bind_usb(handle)
+        # the serial port of the agent, unless configured
+        if self.port is None:
+            self.port = handle.tty

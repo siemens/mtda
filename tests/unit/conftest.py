@@ -29,7 +29,8 @@ if ROOT not in sys.path:
 import mtda.constants as CONSTS  # noqa: E402
 from mtda.machine.backend import Backend  # noqa: E402
 from mtda.subsystem import DriverContext, Subsystem  # noqa: E402
-from mtda.support.usb import UsbFunction  # noqa: E402
+from mtda.support.usb import (NetworkFunction, StorageFunction,  # noqa: E402
+                              UsbFunction)
 
 
 @pytest.fixture(autouse=True)
@@ -68,14 +69,11 @@ def write_config(tmp_path):
 
 class FakeDriverContext(DriverContext):
     """Driver context (see mtda.subsystem.DriverContext) recording the
-    errors, with its own USB composite gadget."""
+    errors."""
 
     def __init__(self):
-        from mtda.support.usb import CompositeGadget
         self.errors = []
-        gadget = CompositeGadget(self)
-        super().__init__(lambda level, msg: None, self.errors.append,
-                         lambda: gadget)
+        super().__init__(lambda level, msg: None, self.errors.append)
 
 
 @pytest.fixture
@@ -206,6 +204,9 @@ class FakeStorage(Subsystem):
 
     def status(self):
         return self.mode
+
+    def medium_attached(self):
+        return None
 
     def medium(self):
         from mtda.storage.medium import Medium
@@ -674,7 +675,10 @@ class Function(UsbFunction, Subsystem):
         self.log = log
 
     def configure(self, conf):
-        self.gadget.register('network')
+        pass
+
+    def usb_function(self):
+        return NetworkFunction()
 
     def probe(self):
         return True
@@ -684,6 +688,39 @@ class Function(UsbFunction, Subsystem):
 
     def gadget_removed(self):
         self.log.append('removed')
+
+
+class UsbStorage(UsbFunction, FakeStorage):
+    """Storage implemented as a function of the USB composite gadget,
+    exposing medium_path to the target."""
+
+    def __init__(self, ctx, medium_path):
+        super().__init__(ctx)
+        self.medium_path = medium_path
+
+    def usb_function(self):
+        return StorageFunction(self.name, self.medium_path)
+
+    def medium_attached(self):
+        return self.usb.attached
+
+    def to_host(self):
+        if self.usb.set_medium(False) is not True:
+            return False
+        return super().to_host()
+
+    def to_target(self):
+        if self.usb.set_medium(True) is not True:
+            return False
+        return super().to_target()
+
+
+def attach_gadget(server):
+    """Build the USB composite gadget of the machine of server from the
+    UsbFunction drivers of its services (as Machine.load() does for
+    configured drivers, e.g. once attached by a test) and return it."""
+    return server.machine.build_usb_gadget(
+        [driver for service in server.services for driver in service.drivers])
 
 
 def _fake_gadget(gadget, log, installs=True):

@@ -16,7 +16,6 @@ import sys
 # Local imports
 import mtda.constants as CONSTS
 from mtda.services import InstanceService
-from mtda.support.usb import UsbFunction
 
 
 class ConsoleService(InstanceService):
@@ -81,24 +80,17 @@ class ConsoleService(InstanceService):
         super().after_target_start()
 
     def before_target_stop(self):
+        # the console is closed until the target is started again: this
+        # also releases the serial port of a USB gadget console before the
+        # gadget is removed (once the target is stopped, see
+        # mtda.machine.power), the kernel blocks rmdir() of acm.GS* in
+        # gserial_free_port() until all of its file descriptors are closed
         try:
             if self.logger is not None:
                 self.logger.reset_timer()
                 self.logger.pause()
         finally:
             super().before_target_stop()
-
-    def after_target_stop(self):
-        # USB gadget serial consoles are closed before the composite
-        # service removes acm.GS* in configfs (it follows the console
-        # services): the kernel blocks rmdir() in gserial_free_port() until
-        # all file descriptors to /dev/ttyGS* are closed
-        try:
-            if (isinstance(self.driver, UsbFunction) and
-                    self.logger is not None):
-                self.logger.pause()
-        finally:
-            super().after_target_stop()
 
     def clear(self, session=None):
         self.debug(3, "console.clear()")

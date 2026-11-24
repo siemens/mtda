@@ -57,8 +57,8 @@ def test_power_listener_order(make_server, fake_storages):
     assert s.machine.power.listeners == (
         s.console_services['primary'], s.console_services['debug'],
         s.storage_services['data'], s.storage_services['primary'],
-        s.power_services['psu'], s.composite_service, s.input_service,
-        s.video_service, s.network_service)
+        s.power_services['psu'], s.input_service, s.video_service,
+        s.network_service)
     assert s.machine.power.listeners == s.services
 
 
