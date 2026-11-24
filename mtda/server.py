@@ -476,11 +476,18 @@ class Server:
         StorageService.layout())."""
         return self._storage_service(name).layout(session)
 
-    def storage_list(self, session=None, **kwargs):
+    def storage_list(self, session=None, details=False, **kwargs):
         """(name, driver, default) of the configured storages in
         configuration order, default being True for the storage used when
-        no name is given."""
-        return self._instance_list('storage', session)
+        no name is given. With details, (name, driver, default, cow), cow
+        telling whether the storage has a copy-on-write layer (changes
+        committed or rolled back with storage_commit/storage_rollback)."""
+        storages = self._instance_list('storage', session)
+        if not details:
+            return storages
+        return [(name, driver, default,
+                 bool(self.storage_services[name].driver.has_cow()))
+                for name, driver, default in storages]
 
     def storage_locked(self, session=None, name=None):
         return self._storage_service(name).locked(session)

@@ -59,6 +59,11 @@ class StorageController(Subsystem, kind='storage'):
         """Medium of the shared storage (attached to the host)."""
         return None
 
+    def has_cow(self):
+        """ Whether the target sees a copy-on-write layer of the shared
+        storage, its changes being committed or rolled back on request"""
+        return False
+
     def setBmap(self, bmapDict):
         """ set up the bmapDict for writing the image faster"""
         return False

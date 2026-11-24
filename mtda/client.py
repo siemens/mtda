@@ -355,9 +355,13 @@ class _GrpcImpl:
                            for p in r.partitions],
         }
 
-    def storage_list(self, **kwargs):
-        """(name, driver, default) of the shared storages of the agent."""
+    def storage_list(self, details=False, **kwargs):
+        """(name, driver, default) of the shared storages of the agent,
+        (name, driver, default, cow) with details."""
         r = self._call(self._stub.StorageList, mtda_pb2.Empty(), **kwargs)
+        if details:
+            return [(s.name, s.driver, s.default, s.cow)
+                    for s in r.storages]
         return [(s.name, s.driver, s.default) for s in r.storages]
 
     def storage_mount(self, part=None, readonly=False, name=None, **kwargs):

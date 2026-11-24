@@ -327,6 +327,7 @@ message StorageInfo {
     string name    = 1;
     string driver  = 2;
     bool   default = 3;  // storage used when a request has no name
+    bool   cow     = 4;  // has a copy-on-write layer (commit/rollback)
 }
 
 message StorageListResponse {
