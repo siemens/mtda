@@ -1956,6 +1956,7 @@ SPDX-License-Identifier: MIT
           const con = create_console(data.name);
           if (con.window.hidden) {
             con.window.show();
+            con.window.minimize();
           }
           const bytes = Uint8Array.from(
               atob(data.output), (character) => character.charCodeAt(0));
@@ -1975,6 +1976,7 @@ SPDX-License-Identifier: MIT
       function video_info(info) {
         if (videoWindow.hidden) {
           videoWindow.show();
+          videoWindow.minimize();
         }
         if (info.format) {
           vnc_load()
