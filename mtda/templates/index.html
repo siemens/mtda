@@ -775,50 +775,6 @@ SPDX-License-Identifier: MIT
             }
           });
         }
-        uploadWindow = trackWindow(new WinBox("Upload", {
-            // one window for the whole write, with three views (see
-            // showUploadView()): file selection, progress and result
-            html: "<div id='upload-target-info' style='font-size: 13px; font-weight: bold; margin-bottom: 8px; color: #333;'>Target: <span id='upload-target-name' style='color: #007bff;'></span></div>" +
-                  "<div id='upload-select'>" +
-                    "<div id=dropzone>Drag and drop your files here (e.g. image + bmap)</div>" +
-                    "<button id='upload' disabled></button>" +
-                  "</div>" +
-                  "<div id='upload-progress' style='display: none; text-align: center;'>" +
-                    "<div style='display: flex; justify-content: center; align-items: center; gap: 16px;'>" +
-                      "<svg width='100' height='100' viewBox='0 0 100 100'>" +
-                        "<circle cx='50' cy='50' r='40' stroke='#eee' stroke-width='8' fill='none'/>" +
-                        "<circle id='xferProgress' cx='50' cy='50' r='40' stroke='#00aaff' stroke-width='8' fill='none' " +
-                        "stroke-dasharray='251.2' stroke-dashoffset='251.2' stroke-linecap='round'/>" +
-                        "<text id='xferPercent' x='50' y='55' font-size='16' text-anchor='middle' fill='#333'>0%</text>" +
-                      "</svg>" +
-                      "<canvas id='xferCanvas' width='220' height='100'></canvas>" +
-                    "</div>" +
-                    "<div id='upload-status' style='font-size: 14px; color: #333; margin-top: 12px;'></div>" +
-                    "<div style='font-size: 12px; color: #888; margin-top: 6px;'>Keep this tab open until the write completes.</div>" +
-                    "<button id='upload-cancel'>Cancel</button>" +
-                  "</div>" +
-                  "<div id='upload-result' style='display: none; text-align: center;'>" +
-                    "<div id='upload-result-text' style='font-size: 16px; color: #333; margin-top: 40px;'></div>" +
-                    "<button id='upload-done'>Close</button>" +
-                  "</div>",
-            class: ["no-full", "no-max", "modal", "modern"],
-            width: "600px",
-            height: "400px",
-            hidden: true,
-            onclose: function() {
-              // while a write runs, closing asks to cancel it; the window
-              // stays open and shows the result of the job
-              if (window.confirmCancelUpload && window.confirmCancelUpload()) {
-                return true;
-              }
-              this.hide();
-              if (window.resetUploadDialog) {
-                window.resetUploadDialog();
-              }
-              return true;
-            }
-        }));
-
         sysWindow = trackWindow(new WinBox("System", {
             html: "<canvas id='sysLoadCanvas'></canvas>",
             class: ["no-full", "mtda-dblmax", "modern"],
@@ -1097,55 +1053,35 @@ SPDX-License-Identifier: MIT
       const storage_status = document.getElementById("storage-status-icon");
       let storages = {};
       let storageDefault = null;
-      let currentUploadStorage = null;
       window.storages = storages;
 
-      // show exactly one view of the upload window: 'select' (file
-      // selection), 'progress' (write in progress) or 'result'
-      function showUploadView(name) {
-        ['select', 'progress', 'result'].forEach(view => {
-          const el = document.getElementById('upload-' + view);
-          if (el) {
-            el.style.display = (view === name) ? '' : 'none';
-          }
-        });
-      }
-      window.showUploadView = showUploadView;
+      // the upload window of each storage, by storage name (created on
+      // first use, then hidden and reused)
+      const uploadWindows = {};
 
-      function resetUploadDialog() {
-        selectedFile = null;
-        selectedBmapFile = null;
-        showUploadView('select');
-        if (dropzone) {
-          dropzone.textContent = 'Drag and drop your files here (e.g. image + bmap)';
-          dropzone.classList.remove('hover');
-        }
-        if (upload) {
-          upload.disabled = true;
-          upload.innerHTML = currentUploadStorage ? 'Upload File to ' + currentUploadStorage : 'Upload File';
-        }
+      // the job of the upload window of <name> if it still runs
+      function runningJob(name) {
+        const job = uploadWindows[name] ? uploadWindows[name].job : null;
+        return (job && !job.finished) ? job : null;
       }
-      window.resetUploadDialog = resetUploadDialog;
 
+      function anyRunningJob() {
+        return Object.values(uploadWindows).some(w => w.job && !w.job.finished);
+      }
+
+      // Show the upload window of <name> (the default storage if not
+      // given). A storage that is being written shows its running job;
+      // windows of different storages are independent.
       function openUploadForStorage(name) {
-        if (activeUpload) {
-          // only one write at a time: show the running job instead
-          uploadWindow.show();
-          uploadWindow.focus();
+        name = name || storageDefault || (Object.keys(storages)[0] || null);
+        if (!name) {
+          console.error('upload: no storage available');
           return;
         }
-        currentUploadStorage = name || storageDefault || (Object.keys(storages)[0] || null);
-        resetUploadDialog();
-        const targetLabel = document.getElementById('upload-target-name');
-        if (targetLabel) {
-          targetLabel.textContent = currentUploadStorage || 'default';
+        if (!uploadWindows[name]) {
+          uploadWindows[name] = new UploadWindow(name);
         }
-        if (upload) {
-          upload.innerHTML = currentUploadStorage ? 'Upload File to ' + currentUploadStorage : 'Upload File';
-        }
-        uploadWindow.move('center', 'center');
-        uploadWindow.show();
-        uploadWindow.focus();
+        uploadWindows[name].open();
       }
       window.openUploadForStorage = openUploadForStorage;
 
@@ -1169,18 +1105,18 @@ SPDX-License-Identifier: MIT
         }
       }
 
-      // Label of the storage written by our running upload, or null if
-      // the storage is not ours: OPENING before the storage is open,
+      // Label of a storage written by one of our uploads, or null if the
+      // storage is not ours: OPENING before the storage is open,
       // WRITING NN% while data is sent and written, CLOSING once the job
-      // ended and the storage gets closed. Other sessions' write leases
-      // keep showing LOCKED (reason).
+      // ended but the storage is not released yet. Other sessions' write
+      // leases keep showing LOCKED (reason).
       function uploadStateLabel(name) {
-        const job = activeUpload;
-        if (!job || !job.isFor(name)) {
+        const job = uploadWindows[name] ? uploadWindows[name].job : null;
+        if (!job) {
           return null;
         }
         if (job.finished) {
-          return 'CLOSING';
+          return (job.opened && !job.released) ? 'CLOSING' : null;
         }
         if (job.state === 'opening' || job.state === 'new') {
           return 'OPENING';
@@ -1281,7 +1217,7 @@ SPDX-License-Identifier: MIT
               <button type="button" class="storage-action-btn storage-toggle-action" title="${toggleTitle}" ${canToggle ? '' : 'disabled'}>
                 <i class="material-icons">sync</i>
               </button>
-              <button type="button" class="storage-action-btn storage-upload-action" title="${activeUpload ? 'Show the running upload' : 'Upload image to ' + st.name}">
+              <button type="button" class="storage-action-btn storage-upload-action" title="${runningJob(st.name) ? 'Show the running upload' : 'Upload image to ' + st.name}">
                 <i class="material-icons">upload_file</i>
               </button>
             </div>
@@ -1316,18 +1252,13 @@ SPDX-License-Identifier: MIT
         });
       }
 
-      const dropzone = document.getElementById('dropzone');
-      const upload = document.getElementById('upload');
       const CHUNK_SIZE = 512 * 1024;
       // at most this many bytes may be sent but not yet received by the
       // agent (as reported by its STORAGE ... WRITING events)
       const UPLOAD_WINDOW = 128 * 1024 * 1024;
       // how long to wait for the server to release a storage
       const CLOSE_TIMEOUT = 30000;
-      let selectedFile = null;
-      let selectedBmapFile = null;
-      // the running UploadJob (at most one), null when there is none
-      let activeUpload = null;
+      const DROPZONE_TEXT = 'Drag and drop your files here (e.g. image + bmap)';
 
       function formatGB(bytes) {
         return (bytes / 1000 / 1000 / 1000).toFixed(1);
@@ -1365,28 +1296,205 @@ SPDX-License-Identifier: MIT
         e.returnValue = '';
       }
 
-      // Ask whether to cancel the running write. Returns false if no job
-      // is active (the caller may then close the window), true otherwise
-      // (whether or not the user confirmed).
-      function confirmCancelUpload() {
-        const job = activeUpload;
-        if (!job) {
-          return false;
+      // The upload window of one storage, with three views (see
+      // showView()): file selection, progress and result. It shows the
+      // last job of its storage (job) until "Close" is clicked. It is not
+      // modal: windows of several storages may be open and written at
+      // the same time.
+      class UploadWindow {
+        constructor(name) {
+          this.name = name;
+          this.selectedFile = null;
+          this.selectedBmapFile = null;
+          this.job = null;
+          // cascade the windows so they do not hide each other
+          const n = Object.keys(uploadWindows).length % 6;
+          const width = 600;
+          const height = 400;
+          const x = Math.max(0, Math.round((window.innerWidth - width) / 2) + 30 * n);
+          const y = Math.max(0, Math.round((window.innerHeight - height) / 2) + 30 * n);
+          this.wb = trackWindow(new WinBox(`Upload: ${name}`, {
+            html: "<div class='upload-target-info' style='font-size: 13px; font-weight: bold; margin-bottom: 8px; color: #333;'>Target: <span class='upload-target-name' style='color: #007bff;'></span></div>" +
+                  "<div class='upload-select'>" +
+                    "<div class='dropzone'></div>" +
+                    "<button class='upload-start' disabled></button>" +
+                  "</div>" +
+                  "<div class='upload-progress' style='display: none; text-align: center;'>" +
+                    "<div style='display: flex; justify-content: center; align-items: center; gap: 16px;'>" +
+                      "<svg width='100' height='100' viewBox='0 0 100 100'>" +
+                        "<circle cx='50' cy='50' r='40' stroke='#eee' stroke-width='8' fill='none'/>" +
+                        "<circle class='xfer-progress' cx='50' cy='50' r='40' stroke='#00aaff' stroke-width='8' fill='none' " +
+                        "stroke-dasharray='251.2' stroke-dashoffset='251.2' stroke-linecap='round'/>" +
+                        "<text class='xfer-percent' x='50' y='55' font-size='16' text-anchor='middle' fill='#333'>0%</text>" +
+                      "</svg>" +
+                      "<canvas class='xfer-canvas' width='220' height='100'></canvas>" +
+                    "</div>" +
+                    "<div class='upload-status' style='font-size: 14px; color: #333; margin-top: 12px;'></div>" +
+                    "<div style='font-size: 12px; color: #888; margin-top: 6px;'>Keep this tab open until the write completes.</div>" +
+                    "<button class='upload-cancel'>Cancel</button>" +
+                  "</div>" +
+                  "<div class='upload-result' style='display: none; text-align: center;'>" +
+                    "<div class='upload-result-text' style='font-size: 16px; color: #333; margin-top: 40px;'></div>" +
+                    "<button class='upload-done'>Close</button>" +
+                  "</div>",
+            class: ["no-full", "no-max", "modern", "upload-window"],
+            width: width + "px",
+            height: height + "px",
+            x: x,
+            y: y,
+            hidden: true,
+            onclose: () => {
+              // while a write runs, closing asks to cancel it; the window
+              // stays open and shows the result of the job
+              if (this.confirmCancel()) {
+                return true;
+              }
+              this.dismiss();
+              return true;
+            }
+          }));
+          this.el('upload-target-name').textContent = name;
+          this.initDropzone();
+          this.el('upload-start').addEventListener('click', (e) => {
+            e.preventDefault();
+            this.startJob();
+          });
+          this.el('upload-cancel').addEventListener('click', (e) => {
+            e.preventDefault();
+            this.confirmCancel();
+          });
+          this.el('upload-done').addEventListener('click', (e) => {
+            e.preventDefault();
+            this.dismiss();
+          });
+          this.reset();
         }
-        if (!job.finished &&
-            confirm('Cancel the write? The storage content will be incomplete.')) {
-          job.cancel();
-        }
-        return true;
-      }
-      window.confirmCancelUpload = confirmCancelUpload;
 
-      // One write of an image to a storage, shown in the upload window:
-      // opening -> sending -> finishing -> done, or failed/cancelled from
-      // any of these states. finish() is the only place a job ends.
+        // hide the window and forget the result of the last job, unless
+        // that job still releases its storage
+        dismiss() {
+          const job = this.job;
+          if (job && !job.finished) {
+            return;
+          }
+          if (job && job.opened && !job.released) {
+            return;
+          }
+          this.job = null;
+          this.wb.hide();
+          this.reset();
+          renderStorageList();
+        }
+
+        // the element of class <cls> in this window
+        el(cls) {
+          return this.wb.body.querySelector('.' + cls);
+        }
+
+        // show exactly one view: 'select' (file selection), 'progress'
+        // (write in progress) or 'result'
+        showView(name) {
+          ['select', 'progress', 'result'].forEach(view => {
+            this.el('upload-' + view).style.display = (view === name) ? '' : 'none';
+          });
+        }
+
+        reset() {
+          this.selectedFile = null;
+          this.selectedBmapFile = null;
+          this.showView('select');
+          const dropzone = this.el('dropzone');
+          dropzone.textContent = DROPZONE_TEXT;
+          dropzone.classList.remove('hover');
+          const upload = this.el('upload-start');
+          upload.disabled = true;
+          upload.textContent = 'Upload File to ' + this.name;
+        }
+
+        // show the window; unless a job runs (or still releases its
+        // storage), start with a new file selection
+        open() {
+          const job = this.job;
+          if (!job || (job.finished && (!job.opened || job.released))) {
+            this.job = null;
+            this.reset();
+          }
+          this.wb.show();
+          this.wb.focus();
+        }
+
+        // Ask whether to cancel the running write. Returns false if no
+        // job runs (the caller may then close the window), true otherwise
+        // (whether or not the user confirmed).
+        confirmCancel() {
+          const job = this.job;
+          if (!job || job.finished) {
+            return false;
+          }
+          if (confirm(`Cancel the write to ${this.name}? The storage content will be incomplete.`)) {
+            job.cancel();
+          }
+          return true;
+        }
+
+        startJob() {
+          const upload = this.el('upload-start');
+          if (upload.disabled || !this.selectedFile || runningJob(this.name)) {
+            return;
+          }
+          upload.disabled = true;
+          const job = new UploadJob(this, this.selectedFile, this.selectedBmapFile);
+          job.start().catch((err) => {
+            job.finish('failed', String((err && err.message) || err));
+          });
+        }
+
+        // the dropped files: an image and an optional bmap file
+        initDropzone() {
+          const dropzone = this.el('dropzone');
+          ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
+            dropzone.addEventListener(eventName, (e) => e.preventDefault());
+          });
+          ['dragenter', 'dragover'].forEach(eventName => {
+            dropzone.addEventListener(eventName, () => dropzone.classList.add('hover'));
+          });
+          ['dragleave', 'drop'].forEach(eventName => {
+            dropzone.addEventListener(eventName, () => dropzone.classList.remove('hover'));
+          });
+          dropzone.addEventListener('drop', (event) => {
+            const upload = this.el('upload-start');
+            const files = event.dataTransfer.files;
+            this.selectedFile = null;
+            this.selectedBmapFile = null;
+            for (const f of files) {
+              if (f.name.endsWith('.bmap')) {
+                this.selectedBmapFile = f;
+              } else {
+                this.selectedFile = f;
+              }
+            }
+            if (this.selectedFile && this.selectedBmapFile) {
+              dropzone.textContent = `${this.selectedFile.name} (+ bmap)`;
+              upload.disabled = false;
+            } else if (this.selectedFile) {
+              dropzone.textContent = `${this.selectedFile.name}`;
+              upload.disabled = false;
+            } else if (this.selectedBmapFile) {
+              dropzone.textContent = `Only bmap file ${this.selectedBmapFile.name} provided`;
+              upload.disabled = true;
+            }
+          });
+        }
+      }
+
+      // One write of an image to a storage, shown in the upload window of
+      // that storage: opening -> sending -> finishing -> done, or
+      // failed/cancelled from any of these states. finish() is the only
+      // place a job ends.
       class UploadJob {
-        constructor(storage, file, bmapFile) {
-          this.storage = storage;
+        constructor(win, file, bmapFile) {
+          this.win = win;
+          this.storage = win.name;
           this.file = file;
           this.bmapFile = bmapFile;
           this.session = null;
@@ -1396,6 +1504,8 @@ SPDX-License-Identifier: MIT
           this.closeWaiter = null;
           this.state = 'new';
           this.opened = false;
+          // set once closeStorage() released the storage
+          this.released = false;
           this.sent = 0;
           this.acked = 0;
           this.size = file.size;
@@ -1406,17 +1516,15 @@ SPDX-License-Identifier: MIT
           this.series = null;
         }
 
-        // whether <name> is the storage of this job (a job without a
-        // storage name writes the default storage)
-        isFor(name) {
-          return (this.storage || storageDefault) === name;
+        setStatus(text) {
+          this.win.el('upload-status').textContent = text;
         }
 
-        setStatus(text) {
-          const el = document.getElementById('upload-status');
-          if (el) {
-            el.textContent = text;
-          }
+        // the progress ring of the window
+        setPercent(percent) {
+          this.win.el('xfer-progress').style.strokeDashoffset =
+              251.2 - (percent / 100) * 251.2;
+          this.win.el('xfer-percent').textContent = percent + '%';
         }
 
         wake() {
@@ -1435,13 +1543,12 @@ SPDX-License-Identifier: MIT
         }
 
         async start() {
-          activeUpload = this;
+          this.win.job = this;
           this.session = localStorage.getItem('session');
           window.addEventListener('beforeunload', uploadBeforeUnload);
 
-          $("#xferProgress").css("stroke-dashoffset", 251.2);
-          $("#xferPercent").text("0%");
-          showUploadView('progress');
+          this.setPercent(0);
+          this.win.showView('progress');
           this.state = 'opening';
           this.setStatus('Opening…');
 
@@ -1453,7 +1560,7 @@ SPDX-License-Identifier: MIT
               minValue: 0,
               grid: { fillStyle: 'rgba(40, 40, 40, 0.2)', strokeStyle: 'rgba(90, 90, 90, 0.2)', verticalSections: 4 },
           });
-          this.chart.streamTo(document.getElementById("xferCanvas"), 1000);
+          this.chart.streamTo(this.win.el('xfer-canvas'), 1000);
           this.chart.addTimeSeries(this.series, { strokeStyle: 'rgb(0, 255, 0)', lineWidth: 2 });
           renderStorageList();
 
@@ -1652,8 +1759,7 @@ SPDX-License-Identifier: MIT
           if (this.size) {
             percent = Math.min(100, Math.round((this.acked * 100) / this.size));
           }
-          $("#xferProgress").css("stroke-dashoffset", 251.2 - (percent / 100) * 251.2);
-          $("#xferPercent").text(percent + "%");
+          this.setPercent(percent);
           if (this.state === 'sending') {
             this.setStatus(`Writing ${formatGB(this.acked)} / ${formatGB(this.size)} GB`);
           }
@@ -1706,6 +1812,7 @@ SPDX-License-Identifier: MIT
           } finally {
             this.closeWaiter = null;
             ws.close();
+            this.released = true;
           }
         }
 
@@ -1730,54 +1837,23 @@ SPDX-License-Identifier: MIT
             this.ws.close();
           }
           this.state = result;
-          if (activeUpload === this) {
-            activeUpload = null;
+          if (!anyRunningJob()) {
+            window.removeEventListener('beforeunload', uploadBeforeUnload);
           }
-          window.removeEventListener('beforeunload', uploadBeforeUnload);
 
           let text;
           if (result === 'done') {
-            text = `Written ${this.file.name} to ${this.storage || 'storage'}`;
+            text = `Written ${this.file.name} to ${this.storage}`;
           } else if (result === 'cancelled') {
             text = 'Cancelled';
           } else {
             text = 'Failed: ' + (reason || 'unknown error');
           }
-          const el = document.getElementById('upload-result-text');
-          if (el) {
-            el.textContent = text;
-          }
-          showUploadView('result');
+          this.win.el('upload-result-text').textContent = text;
+          this.win.showView('result');
           renderStorageList();
         }
       }
-
-      $(function() {
-        $('#upload').bind('click', function() {
-          if (upload.disabled) {
-            return false;
-          }
-          if (!selectedFile || activeUpload) {
-            return false;
-          }
-          upload.disabled = true;
-          const job = new UploadJob(currentUploadStorage || storageDefault,
-                                    selectedFile, selectedBmapFile);
-          job.start().catch((err) => {
-            job.finish('failed', String((err && err.message) || err));
-          });
-          return false;
-        });
-        $('#upload-cancel').bind('click', function() {
-          confirmCancelUpload();
-          return false;
-        });
-        $('#upload-done').bind('click', function() {
-          uploadWindow.hide();
-          resetUploadDialog();
-          return false;
-        });
-      });
 
       function console_list(data) {
         data.consoles.forEach((name) => create_console(name));
@@ -1860,14 +1936,22 @@ SPDX-License-Identifier: MIT
         status.innerHTML = '<span style="color: green;"><b>Connected</b></span>';
       }
 
+      // Without /mtda, the progress events of the writes no longer
+      // arrive (their pacing would stall): fail every running job
+      function failRunningJobs(reason) {
+        Object.values(uploadWindows).forEach((w) => {
+          if (w.job && !w.job.finished) {
+            w.job.finish('failed', reason);
+          }
+        });
+      }
+
       function socket_close(event) {
         if (event.target !== socket) {
           return;
         }
         status.innerHTML = '<span style="color: #ff8383;"><b>Disconnected</b></span>';
-        if (activeUpload) {
-          activeUpload.finish('failed', 'connection lost');
-        }
+        failRunningJobs('connection lost');
         reconnectTimer = setTimeout(connect, reconnectDelay);
         reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX);
       }
@@ -1876,9 +1960,7 @@ SPDX-License-Identifier: MIT
       // the whole state for that key (the events of the old socket are
       // ignored since it is no longer the current one)
       function reconnect_with_key() {
-        if (activeUpload) {
-          activeUpload.finish('failed', 'connection lost');
-        }
+        failRunningJobs('connection lost');
         const old = socket;
         socket = null;
         if (old) {
@@ -2308,8 +2390,9 @@ SPDX-License-Identifier: MIT
         // session published with OPENED carries the key_id and not the
         // raw key, so it cannot be matched with our session.
         // Write progress (WRITING) and the end of a write (INITIALIZED,
-        // CORRUPTED) are handled by the active UploadJob, and only for
-        // its storage: events of other browsers' writes are ignored.
+        // CORRUPTED) go to the running UploadJob of that storage (several
+        // storages may be written at once); events of other browsers'
+        // writes and late events of finished jobs are ignored.
         data = data.event.split(" ");
         let name = data[0];
         let event = data[1];
@@ -2353,15 +2436,11 @@ SPDX-License-Identifier: MIT
             break;
           case 'WRITING':
             // WRITING <received> <size> <speed> <written>
-            if (activeUpload && activeUpload.isFor(name)) {
-              activeUpload.onProgress(Number(args[0]), Number(args[2]));
-            }
+            runningJob(name)?.onProgress(Number(args[0]), Number(args[2]));
             break;
           case 'CORRUPTED':
           case 'INITIALIZED':
-            if (activeUpload && activeUpload.isFor(name)) {
-              activeUpload.onEnd(event === 'INITIALIZED', rest);
-            }
+            runningJob(name)?.onEnd(event === 'INITIALIZED', rest);
             break;
           case 'RELEASED':
             break;
@@ -2371,43 +2450,6 @@ SPDX-License-Identifier: MIT
             break;
         }
       }
-
-      ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
-        dropzone.addEventListener(eventName, (e) => e.preventDefault());
-      });
-
-      ['dragenter', 'dragover'].forEach(eventName => {
-        dropzone.addEventListener(eventName, () => dropzone.classList.add('hover'));
-      });
-
-      ['dragleave', 'drop'].forEach(eventName => {
-        dropzone.addEventListener(eventName, () => dropzone.classList.remove('hover'));
-      });
-
-      dropzone.addEventListener('drop', (event) => {
-        const files = event.dataTransfer.files;
-        selectedFile = null;
-        selectedBmapFile = null;
-        for (const f of files) {
-            if (f.name.endsWith('.bmap'))
-              selectedBmapFile = f;
-            else
-              selectedFile = f;
-        }
-        if (selectedFile && selectedBmapFile) {
-          console.log(`will upload ${selectedFile.name} with bmap ${selectedBmapFile.name}`);
-          dropzone.textContent = `${selectedFile.name} (+ bmap)`;
-          upload.disabled = false;
-        } else if (selectedFile) {
-          console.log('will upload '+selectedFile.name);
-          dropzone.textContent = `${selectedFile.name}`;
-          upload.disabled = false;
-        } else if (selectedBmapFile) {
-          console.log('only bmap file provided '+selectedBmapFile.name);
-          dropzone.textContent = `Only bmap file ${selectedBmapFile.name} provided`;
-          upload.disabled = true;
-        }
-      });
 
       function system_event(data) {
         data = data.event.split(" ");
