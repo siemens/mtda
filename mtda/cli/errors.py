@@ -10,6 +10,7 @@
 # ---------------------------------------------------------------------------
 
 import sys
+import time
 
 import click
 
@@ -59,11 +60,31 @@ def error(message, context=None):
             print(line, file=sys.stderr, flush=True)
 
 
+def lock_message(exc):
+    """Message of a gRPC call refused because of the target lock (see
+    mtda.access.LockDenied.metadata()), telling when the lock ends in the
+    local time of this client; None if exc is not such a refusal."""
+    from mtda.utils import lock_from_error, lock_until
+    lock = lock_from_error(exc)
+    if lock is None:
+        return None
+    message = f"target is locked by {lock['owner']}"
+    if lock['remaining'] is not None:
+        now = time.time()
+        message += f" {lock_until(now + lock['remaining'], lock['reason'], now)}"
+    elif lock['reason']:
+        message += f" (reason: {lock['reason']})"
+    return message
+
+
 def describe(exc):
     """Message of an expected failure of a command, None for others (bugs).
     """
     grpc = sys.modules.get('grpc')
     if grpc is not None and isinstance(exc, grpc.RpcError):
+        message = lock_message(exc)
+        if message is not None:
+            return message
         details = getattr(exc, 'details', None)
         return details() if callable(details) else str(exc)
     ssh = sys.modules.get('mtda.ssh')

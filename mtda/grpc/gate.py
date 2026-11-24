@@ -186,6 +186,7 @@ class GateInterceptor(grpc.ServerInterceptor):
             try:
                 check(self.agent.state, session, rpc_name)
             except LockDenied as e:
+                context.set_trailing_metadata(e.metadata())
                 context.abort(grpc.StatusCode.PERMISSION_DENIED, str(e))
             context = _SessionContext(context, session)
             handle = None

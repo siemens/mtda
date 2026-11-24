@@ -356,6 +356,19 @@ def test_lock_released_by_sessions_check_when_owner_idle(running_server,
     assert s.state.lock(OTHER) is True
 
 
+def test_lock_info_releases_expired_lock(running_server, monkeypatch):
+    s = running_server
+    q = s.subscribe()
+    assert s.target_lock(session=OWNER) is True
+    _advance_lock_clock(s, monkeypatch, s.state.lock_timeout + 1)
+    assert s.target_lock_info(session=OWNER) == (None, 0, None, False)
+    assert s.state.owner_of() is None
+    events = []
+    while not q.empty():
+        events.append(q.get())
+    assert ('EVT', b'SESSION UNLOCKED alice') in events
+
+
 @pytest.mark.parametrize('call', ['sessions_check', 'session_ping'])
 def test_lock_not_extended_by_activity_or_ping(running_server, monkeypatch,
                                                call):

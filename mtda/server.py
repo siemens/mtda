@@ -677,7 +677,8 @@ class Server:
         mine telling whether it is held by the key of session (the name of
         the owner may not be the one the client knows, e.g. the identity of
         its certificate with trust_proxy_identity). Read from a single
-        snapshot of the agent state."""
+        snapshot of the agent state, once an expired lock was released."""
+        self.state.expire_owner()
         _, owner, remaining, reason, mine = self.state.lock_info(session)
         return owner, remaining, reason, mine
 

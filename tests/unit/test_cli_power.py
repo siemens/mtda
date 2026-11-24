@@ -9,15 +9,29 @@
 # SPDX-License-Identifier: MIT
 # ---------------------------------------------------------------------------
 
+import time
+
 import pytest
 
 from cli_fakes import FakeClient, invoke
 from mtda.cli.commands import interactive, target
 
+NOW = 1700000000.0
+
 
 @pytest.fixture
 def client():
     return FakeClient()
+
+
+@pytest.fixture
+def frozen_time(monkeypatch):
+    monkeypatch.setattr(target.time, 'time', lambda: NOW)
+
+
+def until(remaining):
+    return time.strftime('%Y-%m-%d %H:%M:%S',
+                         time.localtime(NOW + remaining))
 
 
 def test_power_on_off(client):
@@ -201,25 +215,27 @@ def test_target_lock_key_is_global(monkeypatch):
     assert keys == ['mykey']
 
 
-def test_target_lock_owned(client):
+def test_target_lock_owned(client, frozen_time):
     # the agent tells whether the lock is held by the key of the client,
     # whatever the name of the owner (e.g. the identity of its certificate)
     client.results.update(target_lock=False, session_identity='me@host',
                           target_owner=('cert:me', 60, None, True))
     result = invoke(['target', 'lock'], client)
     assert result.exit_code == 0
-    assert 'already locked by this session (cert:me, 60s remaining)' in \
-        result.stdout
+    assert f'already locked by this session (cert:me) until {until(60)} ' \
+           f'(1 minute remaining)' in result.stdout
     client.results['target_owner'] = ('me@host', 60, 'flashing', False)
     result = invoke(['target', 'lock'], client)
     assert result.exit_code == 1
-    assert result.stderr == 'the target is already locked by me@host (60s ' \
-                            'remaining, reason: flashing)\n'
+    assert result.stderr == f'the target is already locked by me@host ' \
+                            f'until {until(60)} (1 minute remaining, ' \
+                            f'reason: flashing)\n'
     client.results['target_owner'] = ('bob@pc', 60, 'flashing')
     result = invoke(['target', 'lock'], client)
     assert result.exit_code == 1
-    assert result.stderr == 'the target is already locked by bob@pc (60s ' \
-                            'remaining, reason: flashing)\n'
+    assert result.stderr == f'the target is already locked by bob@pc ' \
+                            f'until {until(60)} (1 minute remaining, ' \
+                            f'reason: flashing)\n'
 
 
 def test_target_unlock(client):
@@ -231,13 +247,14 @@ def test_target_unlock(client):
     assert invoke(['target', 'unlock'], client).exit_code == 0
 
 
-def test_target_status_output_with_reason(client):
+def test_target_status_output_with_reason(client, frozen_time):
     client.results['target_status'] = 'OFF'
     client.results['target_owner'] = ('alice@host', 120, 'kernel debugging')
     result = invoke(['target', 'status'], client)
     assert result.exit_code == 0
-    assert result.stdout == 'OFF (locked by alice@host, 120s remaining, ' \
-                            'reason: kernel debugging)\n'
+    assert result.stdout == f'OFF, locked by alice@host until {until(120)} ' \
+                            f'(2 minutes remaining, reason: kernel ' \
+                            f'debugging)\n'
 
 
 def test_target_status_unlocked(client):
@@ -246,12 +263,18 @@ def test_target_status_unlocked(client):
     assert result.stdout == 'ON\n'
 
 
-def test_target_locked_output_with_reason(client):
+def test_target_locked_output_with_reason(client, frozen_time):
     client.results['target_owner'] = ('bob@laptop', 300, 'flashing image')
     client.results['session_identity'] = 'bennie@host'
     result = invoke(['target', 'locked'], client)
     assert result.exit_code == 0
-    assert result.stdout == 'locked by bob@laptop (300s remaining, ' \
-                            'reason: flashing image)\n'
+    assert result.stdout == f'locked by bob@laptop until {until(300)} ' \
+                            f'(5 minutes remaining, reason: flashing ' \
+                            f'image)\n'
+    # the minutes are rounded up
+    client.results['target_owner'] = ('bennie@host', 1691, None, True)
+    assert invoke(['target', 'locked'], client).stdout == \
+        f'locked by this session (bennie@host) until {until(1691)} ' \
+        f'(29 minutes remaining)\n'
     client.results['target_owner'] = None
     assert invoke(['target', 'locked'], client).stdout == 'unlocked\n'

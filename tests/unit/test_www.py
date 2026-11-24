@@ -52,8 +52,8 @@ class FakeClient:
         self.calls.append(('storage_open', size, session, name))
         return unittest.mock.MagicMock()
 
-    def storage_compression(self, compr, name=None):
-        self.calls.append(('storage_compression', compr, name))
+    def storage_compression(self, compr, session=None, name=None):
+        self.calls.append(('storage_compression', compr, session, name))
 
     def storage_close(self, session=None, name=None):
         self.calls.append(('storage_close', session, name))
@@ -186,6 +186,10 @@ def test_storage_open_and_close_handler(mtda_www, www_client, call_handler):
         'name': 'usb',
     }, sockets=sockets)
     assert code == 204
+    # both calls are made for the session of the browser (the target may
+    # be locked by its key)
+    assert ('storage_compression', CONSTS.IMAGE.RAW.value, 'sess-123',
+            'usb') in www_client.calls
     assert ('storage_open', 1024, 'sess-123', 'usb') in www_client.calls
     assert 'sess-123' in sockets
 
@@ -224,6 +228,36 @@ def test_storage_open_handler_conflict(mtda_www, www_client, make_handler):
     assert result['status'] == 409
     assert json.loads(result['write']) == {'result': {'error': details}}
     assert 'sess-123' not in sockets
+
+
+def test_storage_open_handler_locked(mtda_www, www_client, make_handler):
+    """A call refused because of the target lock is reported as 403 with
+    the lock (its remaining seconds, the browser tells when it ends in its
+    own time zone)."""
+    details = 'target is locked by bob@pc (2 minutes remaining)'
+    trailing = ((CONSTS.SESSION.LOCK_OWNER, 'bob@pc'.encode()),
+                (CONSTS.SESSION.LOCK_REMAINING, '90'),
+                (CONSTS.SESSION.LOCK_REASON, 'flashing'.encode()))
+
+    def storage_compression(compr, session=None, name=None):
+        raise _RpcError(grpc.StatusCode.PERMISSION_DENIED, details, trailing)
+
+    www_client.storage_compression = storage_compression
+    handler = make_handler(mtda_www.StorageOpenHandler, {
+        'session': 'sess-123',
+        'file': 'image.raw',
+    }, sockets={})
+    result = {}
+    handler.set_status = lambda s: result.setdefault('status', s)
+    handler.set_header = lambda k, v: None
+    handler.write = lambda r: result.setdefault('write', r)
+    handler.finish = lambda: None
+    asyncio.run(handler.get())
+
+    assert result['status'] == 403
+    assert json.loads(result['write']) == {'result': {
+        'error': details,
+        'lock': {'owner': 'bob@pc', 'remaining': 90, 'reason': 'flashing'}}}
 
 
 def test_storage_to_host_and_target_handler(mtda_www, www_client,
@@ -437,16 +471,20 @@ def test_target_lock_and_unlock_handlers(mtda_www, www_client, call_handler):
 class _RpcError(grpc.RpcError):
     """Refusal of the agent as raised by the client."""
 
-    def __init__(self, code, details):
+    def __init__(self, code, details, trailing=()):
         super().__init__(details)
         self._code = code
         self._details = details
+        self._trailing = trailing
 
     def code(self):
         return self._code
 
     def details(self):
         return self._details
+
+    def trailing_metadata(self):
+        return self._trailing
 
 
 def test_target_lock_handler_force(mtda_www, www_client, call_handler):

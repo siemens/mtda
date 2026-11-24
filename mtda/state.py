@@ -1146,20 +1146,25 @@ class AgentState:
             return 0
         return max(0, int(round(s.owner_deadline - self._now(now))))
 
-    def lock_state(self, session=None):
+    def lock_state(self, session=None, now=None):
         """(locked, owner, is_owner) of the target lock for session."""
-        locked, owner, _, _, is_owner = self.lock_info(session)
+        locked, owner, _, _, is_owner = self.lock_info(session, now)
         return locked, owner, is_owner
 
     def lock_info(self, session=None, now=None):
         """(locked, owner, remaining seconds, reason, is_owner) of the target
-        lock for session, read from a single snapshot."""
+        lock for session, read from a single snapshot. A lock whose deadline
+        has passed is reported as unlocked, even if it was not released yet
+        (see expire_owner())."""
         s = self.snapshot()
+        now = self._now(now)
         owner = s.owner
+        if owner is not None and now >= (s.owner_deadline or 0):
+            return False, None, 0, None, False
         is_owner = owner is not None and owner.same_owner(session)
         remaining = 0
         if s.owner_deadline is not None:
-            remaining = max(0, int(round(s.owner_deadline - self._now(now))))
+            remaining = max(0, int(round(s.owner_deadline - now)))
         return owner is not None, owner.name if owner is not None else None, \
             remaining, s.owner_reason, is_owner
 
