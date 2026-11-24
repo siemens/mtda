@@ -219,23 +219,8 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
         subprocess.check_call(cmd)
 
         # Wait for merge to complete
-        while True:
-            cmd = ['/sbin/dmsetup', 'status', self.dm_base]
-            status = subprocess.check_output(cmd, text=True).strip()
-
-            if 'snapshort-merge' not in status:
-                break
-
-            status = status.split()
-            allocated = status[3].split('/')[0]
-            metadata = status[4]
-
-            self.ctx.debug(4, "storage.usbf.commit(): "
-                              f"allocated={allocated}, metadata={metadata}")
-            if allocated == metadata:
-                break
-
-            time.sleep(1000)
+        while not self._merged():
+            time.sleep(1)
 
         # Resume CoW device
         cmd = ['/sbin/dmsetup', 'suspend', self.dm_base]
@@ -253,6 +238,25 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
                f"{self.base_device} {self.cow_device} P 8"]
         subprocess.check_call(cmd)
         return True
+
+    def _merged(self):
+        """Whether the merge of the copy-on-write device into the base
+        device is complete: the snapshot-merge target reports
+        "<allocated>/<total> <metadata>" sectors, only metadata being left
+        once all chunks were merged. Raises OSError if the merge failed."""
+        cmd = ['/sbin/dmsetup', 'status', self.dm_base]
+        status = subprocess.check_output(cmd, text=True).split()
+        if len(status) < 3 or status[2] != 'snapshot-merge':
+            # no longer merging
+            return True
+        if len(status) < 5 or '/' not in status[3]:
+            raise OSError(f"merge of {self.cow_device} into "
+                          f"{self.base_device} failed: {' '.join(status[3:])}")
+        allocated = status[3].split('/')[0]
+        metadata = status[4]
+        self.ctx.debug(4, "storage.usbf.commit(): "
+                          f"allocated={allocated}, metadata={metadata}")
+        return allocated == metadata
 
     """ Get file used by the USB Function driver"""
     def probe(self):

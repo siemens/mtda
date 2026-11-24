@@ -179,6 +179,53 @@ def test_usbf_resources_named_after_storage(make_server):
         ('mtda-base-data', 'mtda-cow-data')
 
 
+def _usbf_with_cow(make_server, monkeypatch, statuses):
+    """usbf storage with a copy-on-write device whose dmsetup status
+    reports statuses in turn; returns (storage, commands run, sleeps)."""
+    from mtda.storage import usbf
+    storage = usbf.UsbFunctionController(make_server().driver_ctx)
+    storage.base_device = '/dev/sda'
+    storage.cow_device = '/dev/sdb'
+    storage.base_size = '2048'
+    calls = []
+    sleeps = []
+    statuses = list(statuses)
+    monkeypatch.setattr(usbf.subprocess, 'check_call',
+                        lambda cmd: calls.append(cmd[1:3]))
+
+    def check_output(cmd, text=False):
+        calls.append(cmd[1:3])
+        return statuses.pop(0)
+    monkeypatch.setattr(usbf.subprocess, 'check_output', check_output)
+    monkeypatch.setattr(usbf.time, 'sleep', sleeps.append)
+    return storage, calls, sleeps
+
+
+def test_usbf_commit_waits_for_merge(make_server, monkeypatch):
+    storage, calls, sleeps = _usbf_with_cow(make_server, monkeypatch, [
+        '0 2048 snapshot-merge 64/2048 16\n',
+        '0 2048 snapshot-merge 32/2048 16\n',
+        '0 2048 snapshot-merge 16/2048 16\n'])
+    assert storage.commit() is True
+    assert sleeps == [1, 1]
+    status = ['status', 'mtda-base']
+    assert calls == [
+        ['suspend', 'mtda-base'], ['remove', 'mtda-cow'],
+        ['reload', 'mtda-base'], ['resume', 'mtda-base'],
+        status, status, status,
+        # back to snapshot-origin once merged
+        ['suspend', 'mtda-base'], ['reload', 'mtda-base'],
+        ['resume', 'mtda-base'], ['create', 'mtda-cow']]
+
+
+def test_usbf_commit_merge_failed(make_server, monkeypatch):
+    storage, calls, _ = _usbf_with_cow(make_server, monkeypatch, [
+        '0 2048 snapshot-merge Merge failed\n'])
+    with pytest.raises(OSError, match='Merge failed'):
+        storage.commit()
+    assert ['create', 'mtda-cow'] not in calls
+
+
 def test_medium_skips_unready_storage(ctx, tmp_path, monkeypatch):
     import mtda.support.usb as usb
     gadget, storage, lun_file = _installed_gadget(ctx, tmp_path)
