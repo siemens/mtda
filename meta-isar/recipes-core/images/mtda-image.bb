@@ -87,10 +87,3 @@ USER_mtda[flags] = "system create-home clear-text-password"
 USER_mtda[groups] = "mtda sudo"
 USER_mtda[password] ??= "mtda"
 USER_mtda[shell] = "/bin/bash"
-
-# Precompile Python modules to avoid slow in-memory compilation on startup
-ROOTFS_FEATURES:remove = "clean-pycache"
-ROOTFS_POSTPROCESS_COMMAND += "image_compile_pycache"
-image_compile_pycache() {
-    sudo -E chroot '${ROOTFSDIR}' sh -c 'python3 -m compileall -q /usr/lib/python3*'
-}
