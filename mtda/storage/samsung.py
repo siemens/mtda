@@ -13,6 +13,7 @@
 import subprocess
 
 # Local imports
+from mtda import commands
 import mtda.constants as CONSTS
 from mtda.storage.helpers.image import Image
 
@@ -35,7 +36,7 @@ class SamsungSdMuxStorageController(Image, driver='samsung'):
             self.serial = conf['serial']
         else:
             try:
-                self.serial = subprocess.check_output([
+                self.serial = commands.check_output([
                     "sd-mux-ctrl", "--device-id", "0", "--show-serial"
                 ])
             except subprocess.CalledProcessError:
@@ -51,7 +52,7 @@ class SamsungSdMuxStorageController(Image, driver='samsung'):
 
         result = True
         try:
-            subprocess.check_output([
+            commands.check_output([
                 "sd-mux-ctrl", "-e", self.serial, "-i"
             ])
         except subprocess.CalledProcessError:
@@ -71,7 +72,7 @@ class SamsungSdMuxStorageController(Image, driver='samsung'):
 
         result = True
         try:
-            subprocess.check_output([
+            commands.check_output([
                 "sd-mux-ctrl", "-e", self.serial, "--ts"
             ])
         except subprocess.CalledProcessError:
@@ -88,7 +89,7 @@ class SamsungSdMuxStorageController(Image, driver='samsung'):
         result = self._close()
         if result is True:
             try:
-                subprocess.check_output([
+                commands.check_output([
                     "sd-mux-ctrl", "-e", self.serial, "--dut"
                 ])
             except subprocess.CalledProcessError:
@@ -103,7 +104,7 @@ class SamsungSdMuxStorageController(Image, driver='samsung'):
         self.ctx.debug(3, "storage.samsung.status()")
 
         try:
-            status = subprocess.check_output([
+            status = commands.check_output([
                 "sd-mux-ctrl", "-e", self.serial, "-u"
             ]).decode("utf-8").splitlines()
             result = CONSTS.STORAGE.UNKNOWN

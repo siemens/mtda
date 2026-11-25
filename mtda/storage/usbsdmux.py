@@ -13,6 +13,7 @@
 import subprocess
 
 # Local imports
+from mtda import commands
 import mtda.constants as CONSTS
 from mtda.storage.helpers.image import Image
 
@@ -42,7 +43,7 @@ class UsbSdMuxStorageController(Image, driver='usbsdmux'):
 
         result = True
         try:
-            subprocess.check_output([
+            commands.check_output([
                 "usbsdmux", self.control_device, "get"
             ])
         except subprocess.CalledProcessError:
@@ -62,7 +63,7 @@ class UsbSdMuxStorageController(Image, driver='usbsdmux'):
 
         result = True
         try:
-            subprocess.check_output([
+            commands.check_output([
                 "usbsdmux", self.control_device, "host"
             ])
         except subprocess.CalledProcessError:
@@ -79,7 +80,7 @@ class UsbSdMuxStorageController(Image, driver='usbsdmux'):
         result = self._close()
         if result is True:
             try:
-                subprocess.check_output([
+                commands.check_output([
                     "usbsdmux", self.control_device, "dut"
                 ])
             except subprocess.CalledProcessError:
@@ -94,7 +95,7 @@ class UsbSdMuxStorageController(Image, driver='usbsdmux'):
         self.ctx.debug(3, "storage.usbsdmux.status()")
 
         try:
-            status = subprocess.check_output([
+            status = commands.check_output([
                 "usbsdmux", self.control_device, "get"
             ]).decode("utf-8").splitlines()
             result = CONSTS.STORAGE.UNKNOWN

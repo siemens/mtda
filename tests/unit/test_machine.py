@@ -300,7 +300,7 @@ def test_qemu_disk_unsupported_format(tmp_path, monkeypatch):
     disk = tmp_path / 'ssd.img'
     disk.write_bytes(b'')
     backend = _backend(f'[machine]\ntype = qemu\ndisk.0 = {disk}\n')
-    monkeypatch.setattr(mtda.machine.qemu.subprocess, 'check_output',
+    monkeypatch.setattr(mtda.machine.qemu.commands, 'check_output',
                         lambda cmd, encoding=None: '{"format": "vmdk"}')
     with pytest.raises(ValueError, match='unsupported format'):
         backend._create_disks()
@@ -322,7 +322,7 @@ def test_qemu_disk_formats_accepted(tmp_path, monkeypatch):
             return '{"format": "raw"}'
         return '{"format": "qcow2"}'
 
-    monkeypatch.setattr(mtda.machine.qemu.subprocess, 'check_output', fake_check_output)
+    monkeypatch.setattr(mtda.machine.qemu.commands, 'check_output', fake_check_output)
     backend._create_disks()
     cmd = backend.build_command()
     drives = _options(cmd, '-drive')

@@ -17,6 +17,7 @@ import subprocess
 import time
 
 # Local imports
+from mtda import commands
 import mtda.constants as CONSTS
 from mtda.exceptions import MissingCowDeviceError
 from mtda.state import what
@@ -64,7 +65,7 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
             self.ctx.debug(2, "storage.usbf.cleanup(): "
                               f"removing {self.loop_device}")
             cmd = ['/usr/sbin/losetup', '-d', self.loop_device]
-            subprocess.check_call(cmd)
+            commands.check_call(cmd)
             self.loop_device = None
 
         self.ctx.debug(3, f"storage.usbf.cleanup(): {result}")
@@ -72,10 +73,10 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
 
     def cleanup_cow(self):
         if os.path.exists(f"/dev/mapper/{self.dm_cow}"):
-            subprocess.run(['/sbin/dmsetup', 'remove', self.dm_cow])
+            commands.run(['/sbin/dmsetup', 'remove', self.dm_cow])
 
         if os.path.exists(f"/dev/mapper/{self.dm_base}"):
-            subprocess.run(['/sbin/dmsetup', 'remove', self.dm_base])
+            commands.run(['/sbin/dmsetup', 'remove', self.dm_base])
 
     """ Configure this storage controller from the provided configuration"""
     def configure(self, conf):
@@ -102,7 +103,7 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
         self.file = self.user_device
         if self.user_file:
             cmd = ['/usr/sbin/losetup', '-f', '--show', self.user_file]
-            self.loop_device = subprocess.check_output(cmd, text=True).strip()
+            self.loop_device = commands.check_output(cmd, text=True).strip()
             self.file = self.loop_device
             self.ctx.debug(2, "storage.usbf.configure(): created loopback "
                               f"device {self.loop_device} for "
@@ -164,16 +165,16 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
         self.cleanup_cow()
         try:
             cmd = ['/sbin/blockdev', '--getsz', self.base_device]
-            self.base_size = subprocess.check_output(cmd, text=True).strip()
+            self.base_size = commands.check_output(cmd, text=True).strip()
 
             cmd = ['/sbin/dmsetup', 'create', self.dm_base, '--table',
                    f"0 {self.base_size} snapshot-origin {self.base_device}"]
-            subprocess.check_call(cmd)
+            commands.check_call(cmd)
 
             cmd = ['/sbin/dmsetup', 'create', self.dm_cow, '--table',
                    f"0 {self.base_size} snapshot "
                    f"{self.base_device} {self.cow_device} P 8"]
-            subprocess.check_call(cmd)
+            commands.check_call(cmd)
         except (OSError, subprocess.CalledProcessError):
             self.cleanup_cow()
             raise
@@ -188,16 +189,16 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
             raise MissingCowDeviceError('rollback')
 
         cmd = ['/sbin/dmsetup', 'remove', self.dm_cow]
-        subprocess.check_call(cmd)
+        commands.check_call(cmd)
 
         cmd = ['/bin/dd', 'if=/dev/zero', f'of={self.cow_device}',
                'bs=1M', 'count=4', 'conv=fsync']
-        subprocess.check_call(cmd)
+        commands.check_call(cmd)
 
         cmd = ['/sbin/dmsetup', 'create', self.dm_cow, '--table',
                f"0 {self.base_size} snapshot "
                f"{self.base_device} {self.cow_device} P 8"]
-        subprocess.check_call(cmd)
+        commands.check_call(cmd)
         return True
 
     def commit(self, ignore_missing=False):
@@ -208,18 +209,18 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
 
         # Trigger merge
         cmd = ['/sbin/dmsetup', 'suspend', self.dm_base]
-        subprocess.check_call(cmd)
+        commands.check_call(cmd)
 
         cmd = ['/sbin/dmsetup', 'remove', self.dm_cow]
-        subprocess.check_call(cmd)
+        commands.check_call(cmd)
 
         cmd = ['/sbin/dmsetup', 'reload', self.dm_base, '--table',
                f"0 {self.base_size} snapshot-merge "
                f"{self.base_device} {self.cow_device} P 8"]
-        subprocess.check_call(cmd)
+        commands.check_call(cmd)
 
         cmd = ['/sbin/dmsetup', 'resume', self.dm_base]
-        subprocess.check_call(cmd)
+        commands.check_call(cmd)
 
         # Wait for merge to complete
         while not self._merged():
@@ -227,19 +228,19 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
 
         # Resume CoW device
         cmd = ['/sbin/dmsetup', 'suspend', self.dm_base]
-        subprocess.check_call(cmd)
+        commands.check_call(cmd)
 
         cmd = ['/sbin/dmsetup', 'reload', self.dm_base, '--table',
                f"0 {self.base_size} snapshot-origin {self.base_device}"]
-        subprocess.check_call(cmd)
+        commands.check_call(cmd)
 
         cmd = ['/sbin/dmsetup', 'resume', self.dm_base]
-        subprocess.check_call(cmd)
+        commands.check_call(cmd)
 
         cmd = ['/sbin/dmsetup', 'create', self.dm_cow, '--table',
                f"0 {self.base_size} snapshot "
                f"{self.base_device} {self.cow_device} P 8"]
-        subprocess.check_call(cmd)
+        commands.check_call(cmd)
         return True
 
     def _merged(self):
@@ -248,7 +249,7 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
         "<allocated>/<total> <metadata>" sectors, only metadata being left
         once all chunks were merged. Raises OSError if the merge failed."""
         cmd = ['/sbin/dmsetup', 'status', self.dm_base]
-        status = subprocess.check_output(cmd, text=True).split()
+        status = commands.check_output(cmd, text=True).split()
         if len(status) < 3 or status[2] != 'snapshot-merge':
             # no longer merging
             return True

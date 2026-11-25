@@ -15,6 +15,7 @@ import subprocess
 import threading
 
 # Local imports
+from mtda import commands
 import mtda.constants as CONSTS
 from mtda.storage.controller import StorageController
 
@@ -66,9 +67,9 @@ class DockerController(StorageController, driver='docker'):
                 if self._proc is not None:
                     raise RuntimeError("an import is already in progress!")
                 cmd = ['docker', 'import', '-', self._image]
-                self._proc = subprocess.Popen(cmd,
-                                              stdin=subprocess.PIPE,
-                                              stdout=subprocess.PIPE)
+                self._proc = commands.Popen(cmd,
+                                            stdin=subprocess.PIPE,
+                                            stdout=subprocess.PIPE)
                 self._handle = self._proc.stdin
                 result = self._handle is not None
 

@@ -13,9 +13,11 @@
 import collections
 import json
 import socket
-import subprocess
 import threading
 import time
+
+# Local imports
+from mtda import commands
 
 
 class QmpClient:
@@ -223,7 +225,7 @@ def usb_storage_attach(qmp, id, file, bootindex):
     returns True on success."""
     qmp.debug(3, f"qmp.usb_storage_attach({id}, {file})")
 
-    info = subprocess.check_output(
+    info = commands.check_output(
             ['qemu-img', 'info', '--output=json', file],
             encoding="utf-8")
     fmt = json.loads(info)['format']

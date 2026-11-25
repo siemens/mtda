@@ -16,6 +16,7 @@ import signal
 import subprocess
 
 # Local imports
+from mtda import commands
 from mtda.video.controller import VideoController
 from mtda.video.vnc import MjpegStreamFrames, open_rfb_socket, \
     parse_resolution
@@ -71,7 +72,7 @@ class UStreamerVideoController(VideoController, driver='ustreamer'):
 
         result = True
         try:
-            subprocess.check_call([self.executable, '--version'])
+            commands.check_call([self.executable, '--version'])
         except subprocess.SubprocessError as e:
             self.ctx.debug(1, 'error calling %s: %s', self.executable, str(e))
             result = False
@@ -96,7 +97,7 @@ class UStreamerVideoController(VideoController, driver='ustreamer'):
             options += ['--static', self.www]
 
         with self.lock:
-            self.ustreamer = subprocess.Popen([self.executable] + options)
+            self.ustreamer = commands.Popen([self.executable] + options)
 
         return True
 

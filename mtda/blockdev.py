@@ -22,6 +22,9 @@ import stat
 import subprocess
 import time
 
+# Local imports
+from mtda import commands
+
 
 class Partition:
     """A partition (number > 0) or the whole device (number 0, when it
@@ -126,8 +129,8 @@ def settle():
     """Wait for udev to process the events of new block devices (best
     effort, udev may not be running)."""
     try:
-        subprocess.run(['udevadm', 'settle', '--timeout=10'],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        commands.run(['udevadm', 'settle', '--timeout=10'],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
         pass
 
@@ -136,7 +139,7 @@ def inspect(device):
     """Layout of device (lsblk)."""
     cmd = ['lsblk', '--json', '--bytes', '--output',
            'NAME,PATH,TYPE,SIZE,FSTYPE,LABEL,PTTYPE', device]
-    output = subprocess.check_output(cmd, text=True)
+    output = commands.check_output(cmd, text=True)
     return parse_lsblk(output)
 
 
@@ -215,7 +218,7 @@ def load_nbd_module():
 
 def _modprobe(*args):
     try:
-        subprocess.check_call(['modprobe', *args])
+        commands.check_call(['modprobe', *args])
     except (OSError, subprocess.CalledProcessError) as e:
         raise RuntimeError(f'could not load the nbd kernel module: {e}') \
             from e
@@ -336,8 +339,8 @@ def mount(device, mountpoint, readonly=False):
     if readonly:
         cmd += ['-o', 'ro']
     cmd += [device, mountpoint]
-    result = subprocess.run(cmd, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True)
+    result = commands.run(cmd, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True)
     if result.returncode != 0:
         if created:
             try:
@@ -359,8 +362,8 @@ def umount(mountpoint, lazy=False, remove=True):
         if lazy:
             cmd.append('-l')
         cmd.append(mountpoint)
-        result = subprocess.run(cmd, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL).returncode == 0
+        result = commands.run(cmd, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL).returncode == 0
     if result and remove:
         try:
             os.rmdir(mountpoint)
@@ -376,8 +379,8 @@ UMOUNT_INTERVAL = 0.5
 def sync_fs(mountpoint, timeout=60):
     """Write the cached data of the file system mounted on mountpoint."""
     try:
-        subprocess.run(['sync', '-f', mountpoint], stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=timeout)
+        commands.run(['sync', '-f', mountpoint], stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
         pass
 

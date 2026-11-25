@@ -31,7 +31,7 @@ def _mock_mtda():
 @pytest.mark.parametrize('case', ['default', 'custom', 'existing'])
 def test_storage_file_size(tmp_path, monkeypatch, driver_cls, extra_conf,
                            case):
-    monkeypatch.setattr('subprocess.check_output',
+    monkeypatch.setattr('mtda.commands.check_output',
                         lambda *args, **kw: '/dev/loop0')
     img = tmp_path / f'{driver_cls.__name__}_{case}.img'
     conf = {'file': str(img), **extra_conf}

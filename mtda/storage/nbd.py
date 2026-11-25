@@ -20,7 +20,7 @@ import time
 
 # Local imports
 import mtda.constants as CONSTS
-from mtda import blockdev
+from mtda import blockdev, commands
 
 # serializes the allocation of the NBD devices of the agent
 _lock = threading.Lock()
@@ -98,9 +98,9 @@ def cleanup():
         if device:
             for mountpoint in blockdev.mounts_of(device):
                 blockdev.umount_safely(mountpoint, remove=False)
-            subprocess.run(['qemu-nbd', '--disconnect', device],
-                           stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL)
+            commands.run(['qemu-nbd', '--disconnect', device],
+                         stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
             result.append(device)
         server = state.get('server')
         if server and _is_qemu_nbd(server):
@@ -141,8 +141,8 @@ class NbdAttachment:
                 if self.readonly:
                     cmd.append('--read-only')
                 cmd.append(self.medium.path)
-                result = subprocess.run(cmd, stdout=subprocess.PIPE,
-                                        stderr=subprocess.PIPE, text=True)
+                result = commands.run(cmd, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True)
                 if result.returncode == 0:
                     self.device = device
                     break
@@ -175,9 +175,9 @@ class NbdAttachment:
         if self.device is None:
             return True
         self.flush()
-        result = subprocess.run(['qemu-nbd', '--disconnect', self.device],
-                                stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL).returncode == 0
+        result = commands.run(['qemu-nbd', '--disconnect', self.device],
+                              stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL).returncode == 0
         if result:
             _forget(os.path.basename(self.device))
             self.device = None
@@ -216,9 +216,9 @@ class NbdExport:
         if self.readonly:
             cmd.append('--read-only')
         cmd.append(self.medium.path)
-        self._proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
-                                      stdout=subprocess.DEVNULL,
-                                      stderr=subprocess.PIPE, text=True)
+        self._proc = commands.Popen(cmd, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.PIPE, text=True)
         _record(self._record_name, {'server': self._proc.pid,
                                     'socket': self.path,
                                     'medium': self.medium.path})
