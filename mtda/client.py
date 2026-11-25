@@ -118,6 +118,22 @@ class _GrpcImpl:
                  'driver': c.driver or None, 'state': c.state or None}
                 for c in r.components]
 
+    def agent_system(self, **kwargs):
+        """System information of the agent host (see
+        mtda.server.Server.agent_system())."""
+        r = self._call(self._stub.AgentSystem, mtda_pb2.Empty(), **kwargs)
+        return {'hostname': r.hostname or None,
+                'machine_id': r.machine_id or None,
+                'os_release': dict(r.os_release),
+                'kernel': r.kernel or None,
+                'arch': r.arch or None,
+                'version': r.version or None,
+                'uptime': r.uptime if r.has_uptime else None,
+                'agent_uptime': r.agent_uptime,
+                'interfaces': [{'name': i.name, 'mac': i.mac or None,
+                                'addresses': list(i.addresses)}
+                               for i in r.interfaces]}
+
     # --- Config ---
 
     def config_get(self, **kwargs):

@@ -85,6 +85,26 @@ class FakeContext:
         raise RuntimeError(details)
 
 
+def test_agent_system(server):
+    info = server.agent_system()
+    assert set(info) == {'hostname', 'machine_id', 'os_release', 'kernel',
+                         'arch', 'version', 'uptime', 'agent_uptime',
+                         'interfaces'}
+    assert info['version'] == server.version
+    # the configured name ([main] name = unit) does not change the host name
+    assert server.name == 'unit'
+    assert info['hostname'] == server.system_info.hostname
+
+
+def test_agent_name_from_system_info(monkeypatch, make_server):
+    import mtda.support.sysinfo
+    monkeypatch.setattr(mtda.support.sysinfo.socket, 'gethostname',
+                        lambda: 'lab-agent')
+    s = make_server('')
+    assert s.name == 'lab-agent'
+    assert s.agent_system()['hostname'] == s.name
+
+
 def test_servicer(server):
     from mtda.grpc.servicer import MtdaServicer
     r = MtdaServicer(server).AgentStatus(mtda_pb2.Empty(), FakeContext())
@@ -106,6 +126,71 @@ def test_client():
     assert _GrpcImpl(stub, 's', 1).agent_status() == [
         {'kind': 'storage', 'name': 'data', 'driver': 'usbf', 'state': '???'},
         {'kind': 'keyboard', 'name': None, 'driver': 'hid', 'state': None}]
+
+
+SYSTEM = {
+    'hostname': 'mtda-home',
+    'machine_id': None,
+    'os_release': {'NAME': 'Debian GNU/Linux', 'VERSION_ID': '13'},
+    'kernel': '6.12.25-v8',
+    'arch': 'aarch64',
+    'version': '1.2.3',
+    'uptime': None,
+    'agent_uptime': 321.5,
+    'interfaces': [
+        {'name': 'eth0', 'mac': 'dc:a6:32:01:02:03',
+         'addresses': ['192.168.1.10/24', '2001:db8::5/64']},
+        {'name': 'usb0', 'mac': None, 'addresses': []},
+    ],
+}
+
+
+def test_servicer_system(monkeypatch, server):
+    from mtda.grpc.servicer import MtdaServicer
+    monkeypatch.setattr(server.system_info, 'describe', lambda: SYSTEM)
+    r = MtdaServicer(server).AgentSystem(mtda_pb2.Empty(), FakeContext())
+    assert (r.hostname, r.machine_id, r.kernel, r.arch, r.version) == (
+        'mtda-home', '', '6.12.25-v8', 'aarch64', '1.2.3')
+    assert dict(r.os_release) == SYSTEM['os_release']
+    assert (r.has_uptime, r.uptime, r.agent_uptime) == (False, 0.0, 321.5)
+    assert [(i.name, i.mac, list(i.addresses)) for i in r.interfaces] == [
+        ('eth0', 'dc:a6:32:01:02:03', ['192.168.1.10/24', '2001:db8::5/64']),
+        ('usb0', '', [])]
+
+
+def test_servicer_system_uptime(monkeypatch, server):
+    from mtda.grpc.servicer import MtdaServicer
+    monkeypatch.setattr(server.system_info, 'describe',
+                        lambda: dict(SYSTEM, uptime=12.5))
+    r = MtdaServicer(server).AgentSystem(mtda_pb2.Empty(), FakeContext())
+    assert (r.has_uptime, r.uptime) == (True, 12.5)
+
+
+def test_client_system():
+    stub = SimpleNamespace(AgentSystem=lambda request, metadata, timeout:
+                           mtda_pb2.SystemInfo(
+                               hostname='mtda-home', kernel='6.12.25-v8',
+                               os_release={'NAME': 'Debian GNU/Linux'},
+                               agent_uptime=3.0,
+                               interfaces=[mtda_pb2.NetworkInterface(
+                                   name='usb0')]))
+    assert _GrpcImpl(stub, 's', 1).agent_system() == {
+        'hostname': 'mtda-home', 'machine_id': None,
+        'os_release': {'NAME': 'Debian GNU/Linux'},
+        'kernel': '6.12.25-v8', 'arch': None, 'version': None,
+        'uptime': None, 'agent_uptime': 3.0,
+        'interfaces': [{'name': 'usb0', 'mac': None, 'addresses': []}]}
+
+
+@pytest.mark.parametrize('uptime', [None, 0.0, 12345.6])
+def test_system_round_trip(monkeypatch, server, uptime):
+    from mtda.grpc.servicer import MtdaServicer
+    info = dict(SYSTEM, uptime=uptime)
+    monkeypatch.setattr(server.system_info, 'describe', lambda: info)
+    servicer = MtdaServicer(server)
+    stub = SimpleNamespace(AgentSystem=lambda request, metadata, timeout:
+                           servicer.AgentSystem(request, FakeContext()))
+    assert _GrpcImpl(stub, 's', 1).agent_system() == info
 
 
 # -- mtda-cli agent status ----------------------------------------------------
@@ -137,3 +222,102 @@ def test_cli_agent_status():
 def test_component_label(component, label):
     from mtda.cli.commands.agent import component_label
     assert component_label(component) == label
+
+
+# -- mtda-cli agent status --system -------------------------------------------
+
+SYSTEM_FULL = {
+    'hostname': 'mtda-home',
+    'machine_id': '3f2a9c',
+    'os_release': {'NAME': 'Debian GNU/Linux', 'VERSION_ID': '13',
+                   'VERSION_CODENAME': 'trixie',
+                   'DEBIAN_VERSION_FULL': '13.2', 'BUILD_ID': '20261120',
+                   'VARIANT': 'mtda-image', 'VARIANT_VERSION': '1.2'},
+    'kernel': '6.12.25-v8',
+    'arch': 'aarch64',
+    'version': '1.2.3',
+    'uptime': 2 * 86400 + 3 * 3600 + 4 * 60 + 5.5,
+    'agent_uptime': 3 * 3600 + 2 * 60 + 1.0,
+    'interfaces': [
+        {'name': 'eth0', 'mac': 'dc:a6:32:01:02:03',
+         'addresses': ['192.168.1.10/24', '2001:db8::5/64']},
+        {'name': 'wlan0', 'mac': None, 'addresses': ['10.0.0.2/8']},
+        {'name': 'usb0', 'mac': '02:00:00:00:00:01', 'addresses': []},
+    ],
+}
+
+
+def _fields(lines):
+    """label -> value of the 'label : value' lines."""
+    return {line.split(':', 1)[0].strip(): line.split(':', 1)[1].strip()
+            for line in lines if not line.startswith(' ')}
+
+
+@pytest.mark.parametrize('option', ['--system', '-s'])
+def test_cli_agent_system(option):
+    client = FakeClient(agent_system=SYSTEM_FULL)
+    result = invoke(['agent', 'status', option], client)
+    assert result.exit_code == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert _fields(lines) == {
+        'hostname': 'mtda-home',
+        'machine-id': '3f2a9c',
+        'os': 'Debian GNU/Linux 13 (trixie) 13.2',
+        'variant': 'mtda-image 1.2',
+        'build': '20261120',
+        'kernel': '6.12.25-v8 (aarch64)',
+        'mtda': '1.2.3',
+        'uptime': '2 days 3 hours 4 minutes 5 seconds',
+        'agent uptime': '3 hours 2 minutes 1 seconds',
+        'interfaces': 'eth0   dc:a6:32:01:02:03  '
+                      '192.168.1.10/24, 2001:db8::5/64'}
+    # labels and continuation lines are aligned to the value column
+    column = lines[0].index('mtda-home')
+    assert all(line.index(': ') + 2 == column
+               for line in lines if not line.startswith(' '))
+    rows = lines[-3:]
+    assert rows[0].startswith('interfaces')
+    assert [row[column:].split() for row in rows] == [
+        ['eth0', 'dc:a6:32:01:02:03', '192.168.1.10/24,', '2001:db8::5/64'],
+        ['wlan0', '-', '10.0.0.2/8'],
+        ['usb0', '02:00:00:00:00:01', '-']]
+    # name and MAC columns are aligned across the interfaces
+    assert len({rows[0].index('dc:a6'), rows[1].index(' - ') + 1,
+                rows[2].index('02:00')}) == 1
+    assert len({rows[0].index('192.168'), rows[1].index('10.0'),
+                len(rows[2]) - 1}) == 1
+    # the drivers are not listed
+    assert 'COMPONENT' not in result.stdout
+    assert [call[0] for call in client.calls] == ['agent_system']
+
+
+def test_cli_agent_system_missing_values():
+    info = {'hostname': 'mtda-home', 'machine_id': None, 'os_release': {},
+            'kernel': None, 'arch': None, 'version': None, 'uptime': None,
+            'agent_uptime': 0.25, 'interfaces': []}
+    result = invoke(['agent', 'status', '--system'],
+                    FakeClient(agent_system=info))
+    assert result.exit_code == 0, result.stderr
+    assert _fields(result.stdout.splitlines()) == {
+        'hostname': 'mtda-home', 'machine-id': '-', 'os': '-',
+        'kernel': '-', 'mtda': '-', 'uptime': '-',
+        'agent uptime': '0 seconds', 'interfaces': '-'}
+
+
+def test_cli_agent_system_os_release():
+    from mtda.cli.commands.agent import system_lines
+    # DEBIAN_VERSION_FULL is only shown if it differs from VERSION_ID
+    lines = system_lines(dict(SYSTEM, os_release={
+        'NAME': 'Debian GNU/Linux', 'VERSION_ID': '13',
+        'DEBIAN_VERSION_FULL': '13'}))
+    assert _fields(lines)['os'] == 'Debian GNU/Linux 13'
+    assert 'variant' not in _fields(lines)
+    lines = system_lines(dict(SYSTEM, os_release={'VARIANT_VERSION': '2'}))
+    assert _fields(lines)['os'] == '-'
+    assert _fields(lines)['variant'] == '2'
+
+
+def test_cli_agent_status_without_system():
+    client = FakeClient(agent_status=COMPONENTS)
+    assert invoke(['agent', 'status'], client).exit_code == 0
+    assert [call[0] for call in client.calls] == ['agent_status']

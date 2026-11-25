@@ -66,6 +66,30 @@ message AgentStatusResponse {
     repeated ComponentStatus components = 1;  // in configuration order
 }
 
+// Network interface of the agent host: name, MAC address (empty if
+// unknown) and addresses with prefix length (e.g. "192.168.1.10/24")
+message NetworkInterface {
+    string          name      = 1;
+    string          mac       = 2;
+    repeated string addresses = 3;
+}
+
+// System information of the agent host (see
+// mtda.support.sysinfo.SystemInfo.describe()); empty strings for
+// unknown values
+message SystemInfo {
+    string              hostname            = 1;
+    string              machine_id          = 2;
+    map<string, string> os_release          = 3;
+    string              kernel              = 4;
+    string              arch                = 5;
+    string              version             = 6;
+    bool                has_uptime          = 7;
+    double              uptime              = 8;   // seconds
+    double              agent_uptime        = 9;   // seconds
+    repeated NetworkInterface interfaces    = 10;
+}
+
 // ---------------------------------------------------------------------------
 // Config
 // ---------------------------------------------------------------------------
@@ -492,6 +516,7 @@ service MtdaService {
     rpc AgentVersion       (Empty)                   returns (AgentVersionResponse);
     rpc AgentInfo          (Empty)                   returns (AgentInfoResponse);
     rpc AgentStatus        (Empty)                   returns (AgentStatusResponse);
+    rpc AgentSystem        (Empty)                   returns (SystemInfo);
 
     // --- Config ---
     rpc ConfigGet               (Empty)                    returns (ConfigResponse);

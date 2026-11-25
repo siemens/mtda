@@ -189,3 +189,16 @@ def test_agent_status():
          'driver': 'shellcmd', 'state': 'ON'},
         {'component': 'network', 'kind': 'network', 'name': None,
          'driver': 'usbf', 'state': None}]
+
+
+def test_agent_status_system():
+    info = {'hostname': 'mtda-home', 'machine_id': '3f2a9c',
+            'os_release': {'NAME': 'Debian GNU/Linux', 'VERSION_ID': '13'},
+            'kernel': '6.12.25-v8', 'arch': 'aarch64', 'version': '1.2.3',
+            'uptime': None, 'agent_uptime': 321.5,
+            'interfaces': [{'name': 'eth0', 'mac': 'dc:a6:32:01:02:03',
+                            'addresses': ['192.168.1.10/24']},
+                           {'name': 'usb0', 'mac': None, 'addresses': []}]}
+    client = FakeClient(agent_system=info)
+    assert run_json(['agent', 'status', '--system'], client) == info
+    assert [call[0] for call in client.calls] == ['agent_system']

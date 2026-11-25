@@ -255,6 +255,27 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
         except Exception as e:
             _abort(context, e)
 
+    def AgentSystem(self, request, context):
+        try:
+            info = self._agent.agent_system(session=_session(context))
+            uptime = info['uptime']
+            response = mtda_pb2.SystemInfo(
+                hostname=info['hostname'] or '',
+                machine_id=info['machine_id'] or '',
+                os_release=info['os_release'],
+                kernel=info['kernel'] or '',
+                arch=info['arch'] or '',
+                version=info['version'] or '',
+                has_uptime=uptime is not None,
+                uptime=uptime or 0.0,
+                agent_uptime=info['agent_uptime'] or 0.0)
+            for i in info['interfaces']:
+                response.interfaces.add(name=i['name'], mac=i['mac'] or '',
+                                        addresses=i['addresses'])
+            return response
+        except Exception as e:
+            _abort(context, e)
+
     # ------------------------------------------------------------------
     # Config
     # ------------------------------------------------------------------
