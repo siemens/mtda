@@ -115,10 +115,13 @@ def _rpc_code(error):
 
 def rpc_error_response(error):
     """HTTP status and response (the "result" object sent to the browser)
-    for the gRPC error of a remote call."""
+    for the gRPC error of a remote call: the agent not answering in time
+    or not reachable is a gateway timeout, other errors carry the reason
+    given by the agent."""
     code = _rpc_code(error)
+    details = error.details() if hasattr(error, 'details') else None
     if code == grpc.StatusCode.PERMISSION_DENIED:
-        response = {"error": error.details() or "Permission denied"}
+        response = {"error": details or "Permission denied"}
         lock = lock_from_error(error)
         if lock is not None:
             # the browser tells when the lock ends in its own time zone
@@ -126,10 +129,14 @@ def rpc_error_response(error):
             response["lock"] = lock
         return 403, response
     if code == grpc.StatusCode.INVALID_ARGUMENT:
-        return 400, {"error": error.details() or "Invalid argument"}
-    if code == grpc.StatusCode.FAILED_PRECONDITION:
-        return 409, {"error": error.details() or "Conflict"}
-    return 504, {"error": "Remote service timed out."}
+        return 400, {"error": details or "Invalid argument"}
+    if code in (grpc.StatusCode.FAILED_PRECONDITION,
+                grpc.StatusCode.ABORTED):
+        return 409, {"error": details or "Conflict"}
+    if code in (grpc.StatusCode.DEADLINE_EXCEEDED,
+                grpc.StatusCode.UNAVAILABLE):
+        return 504, {"error": "Remote service timed out."}
+    return 500, {"error": details or "Internal error"}
 
 
 # ---------------------------------------------------------------------------

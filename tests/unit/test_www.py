@@ -401,8 +401,22 @@ def test_rpc_error_response(mtda_www):
     error = _RpcError(grpc.StatusCode.UNAVAILABLE, 'down')
     assert mtda_www.rpc_error_response(error) == (
         504, {'error': 'Remote service timed out.'})
+    error = _RpcError(grpc.StatusCode.DEADLINE_EXCEEDED, 'late')
+    assert mtda_www.rpc_error_response(error) == (
+        504, {'error': 'Remote service timed out.'})
     error = _RpcError(grpc.StatusCode.INVALID_ARGUMENT, 'bad')
     assert mtda_www.rpc_error_response(error) == (400, {'error': 'bad'})
+    error = _RpcError(grpc.StatusCode.ABORTED, 'storage busy')
+    assert mtda_www.rpc_error_response(error) == (
+        409, {'error': 'storage busy'})
+    # failures of the agent are reported, not taken for timeouts
+    error = _RpcError(grpc.StatusCode.INTERNAL,
+                      '/sbin/dmsetup not found on the agent')
+    assert mtda_www.rpc_error_response(error) == (
+        500, {'error': '/sbin/dmsetup not found on the agent'})
+    error = _RpcError(grpc.StatusCode.INTERNAL, '')
+    assert mtda_www.rpc_error_response(error) == (
+        500, {'error': 'Internal error'})
 
 
 def test_storage_to_host_and_target_handler(mtda_www, www_client,
@@ -681,7 +695,9 @@ def test_target_lock_handler_in_use(mtda_www, www_client, call_handler):
     ('PERMISSION_DENIED', 403),
     ('INVALID_ARGUMENT', 400),
     ('FAILED_PRECONDITION', 409),
+    ('ABORTED', 409),
     ('UNAVAILABLE', 504),
+    ('INTERNAL', 500),
 ])
 def test_remote_call_handler_status(mtda_www, make_handler, code, status):
     handler = make_handler(mtda_www.TargetLockHandler, {})
