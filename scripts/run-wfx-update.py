@@ -17,6 +17,7 @@
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import sys
 from collections.abc import Iterator
@@ -263,6 +264,7 @@ class JobWatcher:
         progress = job_status.get("progress")
         progress = f"{progress:3d}%" if progress is not None else "   -"
         message = job_status.get("message") or ""
+        message = re.sub(r"\bwith ('[^']+')", r"via \1 handler", message)
         status.update(f"{self.state:<12} {progress}  {message}")
 
         group = group_of(self.workflow, self.state)
