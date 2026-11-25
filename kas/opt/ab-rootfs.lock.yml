@@ -3,4 +3,4 @@ header:
 overrides:
     repos:
         cip-core:
-            commit: 9a94aa33303270af38a89802dcd294c93b4c7781
+            commit: 2e382ba5998f111c415b47d7876eb18ec186ba03
