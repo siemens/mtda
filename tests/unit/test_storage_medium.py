@@ -120,7 +120,7 @@ def cmds(monkeypatch):
         code = 1 if cmd[0] in calls.fail else 0
         return SimpleNamespace(returncode=code, stdout='', stderr='boom')
 
-    monkeypatch.setattr(blockdev.subprocess, 'run', run)
+    monkeypatch.setattr(blockdev.commands, 'run', run)
     monkeypatch.setattr(blockdev, 'wait_for', lambda path, timeout: True)
     return calls
 
@@ -210,7 +210,7 @@ def test_umount_busy(cmds, tmp_path, monkeypatch):
             code = 1
         return SimpleNamespace(returncode=code, stdout='', stderr='')
 
-    monkeypatch.setattr(blockdev.subprocess, 'run', run)
+    monkeypatch.setattr(blockdev.commands, 'run', run)
     # retried while busy
     cmds.clear()
     assert mounts.release(timeout=5) == []
@@ -246,7 +246,7 @@ def test_mounts_of(monkeypatch, tmp_path):
 def test_detect_format_of_block_device(monkeypatch):
     from mtda.storage import medium
     monkeypatch.setattr(medium, 'is_block_device', lambda path: True)
-    monkeypatch.setattr(medium.subprocess, 'check_output',
+    monkeypatch.setattr(medium.commands, 'check_output',
                         lambda *a, **kw: pytest.fail('qemu-img run'))
     assert medium.Medium('/dev/sda').format == 'raw'
 
@@ -260,7 +260,7 @@ def test_detect_format_of_image(monkeypatch, tmp_path, fmt):
         calls.append(cmd)
         return json.dumps({'format': fmt})
 
-    monkeypatch.setattr(medium.subprocess, 'check_output', check_output)
+    monkeypatch.setattr(medium.commands, 'check_output', check_output)
     image = tmp_path / 'disk.img'
     image.write_bytes(b'')
     assert medium.Medium(str(image)).format == fmt
@@ -270,7 +270,7 @@ def test_detect_format_of_image(monkeypatch, tmp_path, fmt):
 
 def test_unsupported_format(monkeypatch, tmp_path):
     from mtda.storage import medium
-    monkeypatch.setattr(medium.subprocess, 'check_output',
+    monkeypatch.setattr(medium.commands, 'check_output',
                         lambda *a, **kw: json.dumps({'format': 'vmdk'}))
     with pytest.raises(RuntimeError, match="unsupported format 'vmdk'"):
         medium.Medium(str(tmp_path / 'disk.vmdk'))
@@ -282,7 +282,7 @@ def test_uninspectable_image(monkeypatch, tmp_path):
     def check_output(cmd, **kwargs):
         raise subprocess.CalledProcessError(1, cmd)
 
-    monkeypatch.setattr(medium.subprocess, 'check_output', check_output)
+    monkeypatch.setattr(medium.commands, 'check_output', check_output)
     with pytest.raises(RuntimeError, match='could not inspect'):
         medium.detect_format(str(tmp_path / 'missing.img'))
 
@@ -323,8 +323,8 @@ def qemu_nbd(monkeypatch, sysfs):
             (sysfs / 'block' / name / 'size').write_text('2048\n')
         return SimpleNamespace(returncode=0, stdout='', stderr='')
 
-    monkeypatch.setattr(nbd.subprocess, 'run', run)
-    monkeypatch.setattr(nbd.subprocess, 'check_call',
+    monkeypatch.setattr(nbd.commands, 'run', run)
+    monkeypatch.setattr(nbd.commands, 'check_call',
                         lambda cmd: calls.append(cmd))
     monkeypatch.setattr(CONSTS.STORAGE, 'RUN_DIR', str(sysfs.parent / 'run'))
     return calls
@@ -519,7 +519,7 @@ def test_image_written_through_nbd(monkeypatch, tmp_path, fmt, through_nbd):
             events.append('rollback')
 
     monkeypatch.setattr(image, 'NbdAttachment', Attachment)
-    monkeypatch.setattr(image.subprocess, 'check_output', lambda cmd: b'')
+    monkeypatch.setattr(image.commands, 'check_output', lambda cmd: b'')
     driver = Driver()
     assert driver.open() is True
     driver.write(b'data')

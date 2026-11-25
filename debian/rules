@@ -73,6 +73,7 @@ override_dh_auto_install:
 	mv debian/mtda-service$(MTDA_DIST)/__init__.py debian/mtda-common$(MTDA_DIST)/
 	mv debian/mtda-service$(MTDA_DIST)/__version__.py debian/mtda-common$(MTDA_DIST)/
 	mv debian/mtda-service$(MTDA_DIST)/blockdev.py debian/mtda-common$(MTDA_DIST)/
+	mv debian/mtda-service$(MTDA_DIST)/commands.py debian/mtda-common$(MTDA_DIST)/
 	mv debian/mtda-service$(MTDA_DIST)/config.py debian/mtda-common$(MTDA_DIST)/
 	mv debian/mtda-service$(MTDA_DIST)/constants.py debian/mtda-common$(MTDA_DIST)/
 	mv debian/mtda-service$(MTDA_DIST)/discovery.py debian/mtda-common$(MTDA_DIST)/

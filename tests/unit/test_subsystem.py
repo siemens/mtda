@@ -456,6 +456,22 @@ def test_manager_probe_failure():
     assert agent.errors == ['probe of the power (None) failed!']
 
 
+def test_manager_load_reports_missing_command():
+    from mtda import commands
+    agent = FakeDriverContext()
+    manager = SubsystemManager(agent)
+
+    def create(*args, **kwargs):
+        # a driver running a command to configure itself
+        commands.check_output(['mtda-no-such-command'])
+
+    manager.create = create
+    section = _section('[power.psu]\ndriver = shellcmd\n', 'power.psu')
+    assert manager._load('power', section, 'power', 'psu') is None
+    assert agent.errors == ['configuration of power.psu failed: '
+                            'mtda-no-such-command: command not found']
+
+
 def test_create_driver_with_role_and_name():
     manager = SubsystemManager(FakeDriverContext())
     section = _section('[console.debug]\ndriver = serial\n'
@@ -689,10 +705,10 @@ def usbf_commands(monkeypatch):
         commands.append(cmd)
         return '/dev/loop7\n' if 'losetup' in cmd[0] else '2048\n'
 
-    monkeypatch.setattr(usbf.subprocess, 'check_output', check_output)
-    monkeypatch.setattr(usbf.subprocess, 'check_call',
+    monkeypatch.setattr(usbf.commands, 'check_output', check_output)
+    monkeypatch.setattr(usbf.commands, 'check_call',
                         lambda cmd: commands.append(cmd))
-    monkeypatch.setattr(usbf.subprocess, 'run',
+    monkeypatch.setattr(usbf.commands, 'run',
                         lambda cmd: commands.append(cmd))
     monkeypatch.setattr(atexit, 'register', lambda func: None)
     return commands
@@ -747,7 +763,7 @@ def test_usbf_cow_activation_failure(usbf_commands, monkeypatch):
     def fail(cmd, text=None):
         raise subprocess.CalledProcessError(1, cmd)
 
-    monkeypatch.setattr(usbf.subprocess, 'check_output', fail)
+    monkeypatch.setattr(usbf.commands, 'check_output', fail)
     cleanups = []
     monkeypatch.setattr(storage, 'cleanup_cow',
                         lambda: cleanups.append('cleanup'))

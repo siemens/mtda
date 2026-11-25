@@ -11,9 +11,9 @@
 
 # System imports
 import os
-import subprocess
 
 # Local imports
+from mtda import commands
 import mtda.constants as CONSTS
 from mtda.exceptions import MissingCowDeviceError, PowerError
 from mtda.storage.helpers.image import Image
@@ -147,7 +147,7 @@ class QemuController(Image, driver='qemu'):
             raise MissingCowDeviceError('commit')
 
         cmd = ['qemu-img', 'commit', self.cow]
-        subprocess.check_call(cmd)
+        commands.check_call(cmd)
         return True
 
     def rollback(self, ignore_missing=False):
@@ -159,7 +159,7 @@ class QemuController(Image, driver='qemu'):
         cmd = ['qemu-img', 'create', '-F', detect_format(self.file),
                '-f', 'qcow2', '-b', self.file, self.cow,
                f'{int(self.size / 1024**2)}M']
-        subprocess.check_call(cmd)
+        commands.check_call(cmd)
         return True
 
     def _medium(self):

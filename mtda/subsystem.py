@@ -442,8 +442,8 @@ class SubsystemManager:
         label = section.name
         try:
             return self.create(kind, section, role, name)
-        except RuntimeError:
-            self.ctx.error(f"configuration of {label} failed!")
+        except (RuntimeError, OSError) as e:
+            self.ctx.error(f"configuration of {label} failed: {e}")
         return None
 
     def wait_for_devices(self, timeout):

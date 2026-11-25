@@ -226,6 +226,7 @@ def test_usbf_network_kept_while_unsure(running_server, monkeypatch):
 
 def test_usbf_network_down_tolerates_partial_up(make_server, monkeypatch):
     import subprocess
+    from mtda import commands
     from mtda.network.usbf import UsbFunctionController
     network = UsbFunctionController(make_server().driver_ctx)
     network.device = 'usb0'
@@ -235,7 +236,7 @@ def test_usbf_network_down_tolerates_partial_up(make_server, monkeypatch):
         calls.append(cmd)
         raise subprocess.CalledProcessError(1, cmd)
 
-    monkeypatch.setattr(subprocess, 'check_call', check_call)
+    monkeypatch.setattr(commands, 'check_call', check_call)
     network.gadget_removed()
     # every step attempted, the interface forgotten
     assert any('link' in cmd for cmd in calls)

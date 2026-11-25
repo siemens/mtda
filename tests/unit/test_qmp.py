@@ -212,7 +212,7 @@ class RecordingQmp:
 
 @pytest.fixture
 def qemu_img(monkeypatch):
-    monkeypatch.setattr(mtda.support.qmp.subprocess, 'check_output',
+    monkeypatch.setattr(mtda.support.qmp.commands, 'check_output',
                         lambda cmd, encoding=None: '{"format": "qcow2"}')
 
 

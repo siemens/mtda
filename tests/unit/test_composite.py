@@ -204,13 +204,13 @@ def _usbf_with_cow(make_server, monkeypatch, statuses):
     calls = []
     sleeps = []
     statuses = list(statuses)
-    monkeypatch.setattr(usbf.subprocess, 'check_call',
+    monkeypatch.setattr(usbf.commands, 'check_call',
                         lambda cmd: calls.append(cmd[1:3]))
 
     def check_output(cmd, text=False):
         calls.append(cmd[1:3])
         return statuses.pop(0)
-    monkeypatch.setattr(usbf.subprocess, 'check_output', check_output)
+    monkeypatch.setattr(usbf.commands, 'check_output', check_output)
     monkeypatch.setattr(usbf.time, 'sleep', sleeps.append)
     return storage, calls, sleeps
 

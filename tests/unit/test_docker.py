@@ -392,7 +392,7 @@ def test_docker_machine_powers_target(make_server, client):
 
 @pytest.fixture
 def storage(make_server, monkeypatch):
-    monkeypatch.setattr(mtda.storage.docker.subprocess, 'Popen', FakeImport)
+    monkeypatch.setattr(mtda.storage.docker.commands, 'Popen', FakeImport)
     monkeypatch.setattr(FakeImport, 'started', [])
     driver = DockerController(make_server().driver_ctx)
     driver.configure({'image': 'target:latest'})

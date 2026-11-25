@@ -17,6 +17,7 @@ import subprocess
 import threading
 
 # Local imports
+from mtda import commands
 import mtda.constants as CONSTS
 from mtda.storage.controller import StorageController
 from mtda.storage.medium import Medium
@@ -110,7 +111,7 @@ class Image(StorageController):
                 self.rollback(ignore_missing=True)
             self._rollback = False
             try:
-                subprocess.check_output(["sync"])
+                commands.check_output(["sync"])
             except subprocess.CalledProcessError:
                 result = False
 

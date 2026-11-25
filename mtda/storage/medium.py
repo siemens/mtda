@@ -16,6 +16,7 @@ import stat
 import subprocess
 
 # Local imports
+from mtda import commands
 from mtda.blockdev import Layout, Partition, inspect  # noqa: F401
 
 FORMATS = ('raw', 'qcow2')
@@ -32,8 +33,8 @@ def image_info(path):
     """qemu-img info of the image at path (the image may be in use)."""
     cmd = ['qemu-img', 'info', '--force-share', '--output=json', path]
     try:
-        output = subprocess.check_output(cmd, text=True,
-                                         stderr=subprocess.PIPE)
+        output = commands.check_output(cmd, text=True,
+                                       stderr=subprocess.PIPE)
         return json.loads(output)
     except (subprocess.CalledProcessError, json.JSONDecodeError) as e:
         raise RuntimeError(f"could not inspect '{path}': {e}") from e

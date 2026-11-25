@@ -22,6 +22,7 @@ import time
 import uuid
 
 # Local imports
+from mtda import commands
 import mtda.constants as CONSTS
 from mtda.machine.backend import Backend
 from mtda.constants import storage_suffix
@@ -360,8 +361,8 @@ class QemuBackend(Backend, type='qemu'):
             self.ctx.error("qemu executable not specified!")
             return False
         try:
-            subprocess.run([self.executable, "--version"], check=True,
-                           stdout=subprocess.DEVNULL)
+            commands.run([self.executable, "--version"], check=True,
+                         stdout=subprocess.DEVNULL)
         except (OSError, subprocess.CalledProcessError):
             self.ctx.error(f"could not execute {self.executable}!")
             return False
@@ -533,7 +534,7 @@ class QemuBackend(Backend, type='qemu'):
     def _disk_format(self, drv):
         cmd = ['qemu-img', 'info', '--output=json', drv]
         try:
-            output = subprocess.check_output(cmd, encoding="utf-8")
+            output = commands.check_output(cmd, encoding="utf-8")
             info = json.loads(output)
         except (subprocess.CalledProcessError, json.JSONDecodeError) as e:
             raise ValueError(f"could not inspect disk '{drv}': {e}")
@@ -598,7 +599,7 @@ class QemuBackend(Backend, type='qemu'):
                 os.unlink(self.swtpm_pid_file)
             except OSError:
                 pass
-        result = subprocess.call([
+        result = commands.call([
             self.swtpm, "socket", "-d",
             "--tpmstate", f"dir={self.swtpm_dir}",
             "--ctrl", f"type=unixio,path={self.swtpm_sock}",
@@ -645,7 +646,7 @@ class QemuBackend(Backend, type='qemu'):
 
         cmd = self.build_command(self.qemu_pid_file, vm_uuid)
         self.ctx.debug(2, f"machine.qemu.start(): {' '.join(cmd)}")
-        result = subprocess.call(cmd)
+        result = commands.call(cmd)
         if result != 0:
             self.ctx.debug(1, "machine.qemu.start(): "
                               f"qemu process failed ({result})")

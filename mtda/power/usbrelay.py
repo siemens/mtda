@@ -16,6 +16,7 @@ import time
 import subprocess
 
 # Local imports
+from mtda import commands
 from mtda.power.controller import PowerController
 import mtda.constants as CONSTS
 
@@ -91,7 +92,7 @@ class UsbRelayPowerController(PowerController, driver='usbrelay'):
     def _get_lines(self):
         result = {}
         try:
-            lines = subprocess.check_output(
+            lines = commands.check_output(
                     [self.exe]).decode("utf-8").splitlines()
             for line in lines:
                 m = re.match(r"(\w+)=([01])", line)
@@ -107,7 +108,7 @@ class UsbRelayPowerController(PowerController, driver='usbrelay'):
     def _set_lines(self, value):
         try:
             for line in self.lines:
-                subprocess.check_call(
+                commands.check_call(
                         [self.exe, f"{line}={value}"])
         except subprocess.CalledProcessError:
             return False

@@ -12,9 +12,9 @@
 # System imports
 import ipaddress
 import os
-import subprocess
 
 # Local imports
+from mtda import commands
 from mtda.network.controller import NetworkController
 from mtda.support.usb import NetworkFunction, UsbFunction
 from mtda.utils import System, strtobool
@@ -108,7 +108,7 @@ class UsbFunctionController(UsbFunction, NetworkController,
             conf.write(f'dhcp-range={addr.ip},{self.peer},'
                        f'{addr.netmask},12h\n')
 
-        subprocess.check_call(cmd)
+        commands.check_call(cmd)
 
     def _stop_dhcp(self):
         if self.dhcp_pid_file and os.path.exists(self.dhcp_pid_file):
@@ -156,12 +156,12 @@ class UsbFunctionController(UsbFunction, NetworkController,
             cmd = ['/sbin/iptables', '-t', 'nat', '-A', 'PREROUTING', '-p',
                    proto, '--dport', str(local), '-j', 'DNAT',
                    '--to-destination', f'{self.peer}:{remote}']
-            subprocess.check_call(cmd)
+            commands.check_call(cmd)
 
             cmd = ['/sbin/iptables', '-t', 'nat', '-A', 'POSTROUTING', '-p',
                    proto, '-d', str(self.peer), '--dport', str(remote), '-j',
                    'MASQUERADE']
-            subprocess.check_call(cmd)
+            commands.check_call(cmd)
 
     def _remove_forward_rules(self):
         for rule in self.forward_rules:
@@ -170,28 +170,28 @@ class UsbFunctionController(UsbFunction, NetworkController,
             cmd = ['/sbin/iptables', '-t', 'nat', '-D', 'PREROUTING', '-p',
                    proto, '--dport', str(local), '-j', 'DNAT',
                    '--to-destination', f'{self.peer}:{remote}']
-            subprocess.check_call(cmd)
+            commands.check_call(cmd)
 
             cmd = ['/sbin/iptables', '-t', 'nat', '-D', 'POSTROUTING', '-p',
                    proto, '-d', str(self.peer), '--dport', str(remote), '-j',
                    'MASQUERADE']
-            subprocess.check_call(cmd)
+            commands.check_call(cmd)
 
     def _gateway_rules(self, remove=False):
         opt = '-A' if remove is False else '-D'
 
         cmd = ['/sbin/iptables', '-t', 'nat', opt, 'POSTROUTING', '!', '-o',
                self.device, '-j', 'MASQUERADE']
-        subprocess.check_call(cmd)
+        commands.check_call(cmd)
 
         cmd = ['/sbin/iptables', opt, 'FORWARD', '-i', self.device,
                '-j', 'ACCEPT']
-        subprocess.check_call(cmd)
+        commands.check_call(cmd)
 
         cmd = ['/sbin/iptables', opt, 'FORWARD', '-o', self.device,
                '-m', 'state', '--state', 'RELATED,ESTABLISHED',
                '-j', 'ACCEPT']
-        subprocess.check_call(cmd)
+        commands.check_call(cmd)
 
     """ Bring-up the network interface"""
     def up(self):
@@ -216,10 +216,10 @@ class UsbFunctionController(UsbFunction, NetworkController,
             raise RuntimeError(f'{host_addr} does not exist!')
 
         cmd = ["/sbin/ip", "addr", "replace", self.ipv4, "dev",  self.device]
-        subprocess.check_call(cmd)
+        commands.check_call(cmd)
 
         cmd = ["/sbin/ip", "link", "set", "dev", self.device, "up"]
-        subprocess.check_call(cmd)
+        commands.check_call(cmd)
 
         self.ctx.debug(2, f"dhcp for {self.device}? {self.dhcp}")
         if self.dhcp is True:
@@ -262,13 +262,13 @@ class UsbFunctionController(UsbFunction, NetworkController,
 
             try:
                 cmd = ["/sbin/ip", "addr", "del", self.ipv4, "dev",  self.device]
-                subprocess.check_call(cmd)
+                commands.check_call(cmd)
             except Exception as e:
                 self.ctx.debug(1, f"network.usbf.down: removing addr: {e}")
 
             try:
                 cmd = ["/sbin/ip", "link", "set", "dev", self.device, "down"]
-                subprocess.check_call(cmd)
+                commands.check_call(cmd)
             except Exception as e:
                 self.ctx.debug(1, f"network.usbf.down: link down: {e}")
 
