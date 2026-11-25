@@ -148,6 +148,25 @@ def test_storage_write(client, tmp_path):
     assert "'storage write' failed! (no space left)" in result.stderr
 
 
+def test_storage_write_rpc_error(client, tmp_path):
+    import grpc
+
+    class RpcError(grpc.RpcError):
+        def details(self):
+            return 'qemu-nbd not found on the agent'
+
+        def __str__(self):
+            return '<_InactiveRpcError of RPC ...>'
+
+    image = tmp_path / 'image.wic'
+    image.write_bytes(b'')
+    client.results['storage_write_image'] = RpcError()
+    result = invoke(['storage', 'write', str(image)], client)
+    assert result.exit_code == 1
+    assert "'storage write' failed! (qemu-nbd not found on the agent)" \
+        in result.stderr
+
+
 @pytest.mark.parametrize('part,mountpoint,expected', [
     (None, None, (None, None)),
     ('p1', None, ('p1', None)),

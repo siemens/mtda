@@ -16,7 +16,7 @@ import os
 
 import click
 
-from mtda.cli.errors import CliError, MtdaGroup
+from mtda.cli.errors import CliError, MtdaGroup, describe
 from mtda.cli.options import instance_option, pass_context
 from mtda.cli.output import ProgressOutput, aligned, human_bytes
 
@@ -180,7 +180,7 @@ def storage_write(ctx, image, name):
         client.storage_write_image(image, name=name)
         ctx.output.text('')
     except Exception as e:
-        msg = e.msg if hasattr(e, 'msg') else str(e)
+        msg = getattr(e, 'msg', None) or describe(e) or str(e)
         raise CliError(f"\n'storage write' failed! ({msg})")
     finally:
         client.console_remote(None, None)
