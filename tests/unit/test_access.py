@@ -99,9 +99,10 @@ def test_check_owner_exemption():
 
 @pytest.mark.parametrize('rpc', ['TargetLocked', 'TargetStatus',
                                  'TargetUptime', 'AgentVersion', 'AgentInfo',
-                                 'AgentStatus', 'ConfigGet', 'ConsoleList',
-                                 'PowerList', 'PowerStatus', 'StorageList',
-                                 'StorageStatus', 'VideoFormat'])
+                                 'AgentStatus', 'AgentSystem', 'ConfigGet',
+                                 'ConsoleList', 'PowerList', 'PowerStatus',
+                                 'StorageList', 'StorageStatus',
+                                 'VideoFormat'])
 def test_check_read_only_exemption(rpc):
     state = State(owner=OWNER, owner_deadline=FUTURE)
     check(state, Session('bob@host', 'other-key'), rpc)

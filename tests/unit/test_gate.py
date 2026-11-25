@@ -419,6 +419,7 @@ def test_gate_owner_allowed_for_other_key(grpc_gate):
                              timeout=5).value is True
     stub.TargetStatus(mtda_pb2.Empty(), metadata=bob_meta, timeout=5)
     stub.AgentStatus(mtda_pb2.Empty(), metadata=bob_meta, timeout=5)
+    stub.AgentSystem(mtda_pb2.Empty(), metadata=bob_meta, timeout=5)
 
     # Other operations stay rejected
     with pytest.raises(grpc.RpcError) as exc:

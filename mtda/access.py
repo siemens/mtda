@@ -80,6 +80,7 @@ _ALWAYS_ALLOWED = frozenset({
     'AgentVersion',
     'AgentInfo',
     'AgentStatus',
+    'AgentSystem',
     'ConfigGet',
     'ConsoleList',
     'PowerList',

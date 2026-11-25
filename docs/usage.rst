@@ -340,6 +340,28 @@ The listed names may be passed to ``-r``/``--remote``.
     storage     usbf      TARGET
     network     usbf      -
 
+With ``-s``/``--system``, ``agent status`` prints the system information of
+the agent host instead of its drivers: host name, machine ID, operating system
+(from ``/etc/os-release``), kernel, version of MTDA, uptime of the host and of
+the agent, and the network interfaces with their MAC address and their IPv4
+and IPv6 addresses (loopback and IPv6 link-local addresses are not listed)::
+
+    $ mtda-cli agent status --system
+    hostname     : mtda-home
+    machine-id   : 3f2a9c0d5e6b4a1f8c7d2e3b4a5f6c7d
+    os           : Debian GNU/Linux 13 (trixie) 13.2
+    variant      : mtda-image 1.2
+    build        : 20261120
+    kernel       : 6.12.25-v8 (aarch64)
+    mtda         : 0.42.0
+    uptime       : 2 days 3 hours 4 minutes 5 seconds
+    agent uptime : 3 hours 2 minutes 1 seconds
+    interfaces   : eth0  dc:a6:32:01:02:03  192.168.1.10/24, 2001:db8::5/64
+                   usb0  02:00:00:00:00:01  192.168.7.1/24
+
+Values the agent could not read are printed as ``-``; the ``variant`` and
+``build`` lines are only printed if ``/etc/os-release`` defines them.
+
 ``agent config`` prints the merged configuration of the remote agent, preceded
 by a header naming the configuration files that were read (use ``-s`` or
 ``--skip-header`` to omit this header)::
@@ -835,6 +857,14 @@ The following commands support ``--json``, their fields are stable:
    * - ``agent status``
      - List of components: ``component`` (name as in the configuration, e.g.
        ``power.psu1``), ``kind``, ``name``, ``driver``, ``state``.
+   * - ``agent status --system``
+     - System information of the agent host: ``hostname``, ``machine_id``,
+       ``os_release`` (object of the ``/etc/os-release`` keys ``NAME``,
+       ``VERSION_ID``, ``VERSION_CODENAME``, ``DEBIAN_VERSION_FULL``,
+       ``BUILD_ID``, ``VARIANT``, ``VARIANT_VERSION`` that are defined),
+       ``kernel``, ``arch``, ``version`` (of MTDA), ``uptime`` and
+       ``agent_uptime`` (seconds), ``interfaces`` (list of ``name``, ``mac``,
+       ``addresses`` with prefix length).
    * - ``console list``
      - List of consoles: ``name``, ``driver``, ``default`` (boolean).
    * - ``power list``

@@ -10,7 +10,6 @@
 # ---------------------------------------------------------------------------
 
 # System imports
-import socket
 import sys
 import threading
 
@@ -31,6 +30,7 @@ from mtda.session import SessionManager
 from mtda.state import AgentState
 from mtda.subsystem import (SUBSYSTEMS, DriverContext, default_instance,
                             is_subsystem_section)
+from mtda.support.sysinfo import SystemInfo
 
 SECTIONS = (
     'main', 'environment', 'remote', 'security', 'timeouts', 'scripts',
@@ -99,7 +99,9 @@ class Server:
         self.device_wait_timeout = CONSTS.DEFAULTS.DEVICE_WAIT_TIMEOUT
         self.env = {}
         self.mtda = self
-        self.name = socket.gethostname()
+        # system information of the agent host (see agent_system())
+        self.system_info = SystemInfo(__version__)
+        self.name = self.system_info.hostname
         self.version = __version__
         self.blksz = CONSTS.WRITER.READ_SIZE
 
@@ -219,6 +221,12 @@ class Server:
         order = {spec.name: index for index, spec in enumerate(SUBSYSTEMS)}
         return sorted(rows, key=lambda row: order.get(row['kind'],
                                                       len(order)))
+
+    def agent_system(self, session=None, **kwargs):
+        """System information of the agent host (see
+        mtda.support.sysinfo.SystemInfo.describe())."""
+        self.session_ping(session)
+        return self.system_info.describe()
 
     def config_get(self, session=None, **kwargs):
         """Configuration files of the agent and the merged configuration
