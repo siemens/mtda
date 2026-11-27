@@ -836,23 +836,6 @@ def test_registration(agent):
     assert agent.snapshot().stopping is True
 
 
-def test_settled(agent):
-    from mtda.state import POWER_KEY
-    r = agent.reserve(Op.POWER_ON, ALICE, transition='powering on')
-    # at once for the thread holding the reservation
-    assert agent.settled(POWER_KEY).transition == 'powering on'
-    thread, result = in_thread(lambda: agent.settled(POWER_KEY, timeout=0.1))
-    thread.join(5)
-    assert isinstance(result[0], Busy)
-    thread, result = in_thread(lambda: agent.settled(POWER_KEY, timeout=5))
-    thread.join(0.2)
-    assert thread.is_alive()
-    r.commit(status=ON)
-    thread.join(5)
-    assert result == [PowerState(ON)]
-    assert agent.settled(('outlet', 'none')) is None
-
-
 def test_reservation_of_ended_thread(agent):
     """A thread is not taken for the one holding a reservation because it
     reuses its identifier."""

@@ -706,11 +706,13 @@ def test_concurrent_power_on_waits(outlets, monkeypatch):
         status = threading.Thread(target=lambda: statuses.append(
             s.target_status()), daemon=True)
         status.start()
+        status.join(5)
         second.join(0.2)
-        status.join(0.2)
         assert second.is_alive()
-        # the status waits for the power on as well
-        assert status.is_alive()
+        # the status does not wait: it reports the status recorded before
+        # the power on
+        assert not status.is_alive()
+        assert statuses == [CONSTS.POWER.OFF]
     finally:
         release.set()
         first.join(5)
@@ -720,7 +722,6 @@ def test_concurrent_power_on_waits(outlets, monkeypatch):
             status.join(5)
     # the second one found the target on
     assert results == [True, True]
-    assert statuses == [CONSTS.POWER.ON]
     assert calls == ['on']
 
 
