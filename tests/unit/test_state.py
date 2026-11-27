@@ -666,6 +666,12 @@ def test_reservation_ends_once(agent):
         r.commit()
 
 
+def lock_state(agent, session, now):
+    """(locked, owner, is_owner) of the target lock for session."""
+    info = agent.lock_info(session, now)
+    return info[0], info[1], info[4]
+
+
 def test_target_lock(agent):
     agent.lock_timeout = 60
     assert agent.lock(ALICE, duration=1, now=100) is True
@@ -673,10 +679,10 @@ def test_target_lock(agent):
     # locking again with same key re-arms the deadline
     assert agent.lock(ALICE, duration=1, now=100) is True
     assert agent.owner_of() == ALICE.name
-    assert agent.lock_state(ALICE, now=100) == (True, ALICE.name, True)
-    assert agent.lock_state(BOB, now=100) == (True, ALICE.name, False)
+    assert lock_state(agent, ALICE, now=100) == (True, ALICE.name, True)
+    assert lock_state(agent, BOB, now=100) == (True, ALICE.name, False)
     # a lock past its deadline is reported unlocked before it is released
-    assert agent.lock_state(ALICE, now=160) == (False, None, False)
+    assert lock_state(agent, ALICE, now=160) == (False, None, False)
     assert agent.owner_of() == ALICE.name
     # locking by the owner re-arms the deadline
     agent.lock(ALICE, duration=1, now=150)
@@ -696,12 +702,12 @@ def test_target_lock(agent):
 def test_target_lock_duration_bounds(agent):
     # duration=0 defaults to 30 minutes
     assert agent.lock(ALICE, duration=0, now=100) is True
-    assert agent.owner_remaining(now=100) == 30 * 60
+    assert agent.lock_info(now=100)[2] == 30 * 60
     agent.unlock(ALICE)
 
     # Valid upper bound: 240 minutes
     assert agent.lock(ALICE, duration=240, now=100) is True
-    assert agent.owner_remaining(now=100) == 240 * 60
+    assert agent.lock_info(now=100)[2] == 240 * 60
     agent.unlock(ALICE)
 
     # Negative duration and beyond 240 minutes raise ValueError
@@ -715,19 +721,19 @@ def test_target_lock_with_reason(agent):
     agent.lock_timeout = 60
     assert agent.lock(ALICE, duration=10, reason="flashing firmware", now=100) is True
     assert agent.owner_of() == ALICE.name
-    assert agent.owner_reason() == "flashing firmware"
+    assert agent.snapshot().owner_reason == "flashing firmware"
 
     # Re-arming preserves reason if reason is None
     assert agent.lock(ALICE, duration=20, now=150) is True
-    assert agent.owner_reason() == "flashing firmware"
+    assert agent.snapshot().owner_reason == "flashing firmware"
 
     # Re-arming with new reason updates it
     assert agent.lock(ALICE, duration=20, reason="running tests", now=150) is True
-    assert agent.owner_reason() == "running tests"
+    assert agent.snapshot().owner_reason == "running tests"
 
     # Unlocking clears reason
     assert agent.unlock(ALICE) is True
-    assert agent.owner_reason() is None
+    assert agent.snapshot().owner_reason is None
 
 
 def test_target_lock_with_secret_key(agent):
@@ -737,12 +743,12 @@ def test_target_lock_with_secret_key(agent):
     assert agent.lock(alice_full, now=100) is True
     # owner_of returns only the public identity
     assert agent.owner_of() == 'alice@laptop'
-    assert agent.lock_state(alice_full, now=100) == \
+    assert lock_state(agent, alice_full, now=100) == \
         (True, 'alice@laptop', True)
     # matching public identity without secret key is NOT owner
-    assert agent.lock_state(Session('alice@laptop'), now=100) == \
+    assert lock_state(agent, Session('alice@laptop'), now=100) == \
         (True, 'alice@laptop', False)
-    assert agent.lock_state(bob_full, now=100) == \
+    assert lock_state(agent, bob_full, now=100) == \
         (True, 'alice@laptop', False)
 
     # cannot unlock without secret key or with wrong key

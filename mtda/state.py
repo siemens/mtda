@@ -1096,22 +1096,6 @@ class AgentState:
         owner = self.snapshot().owner
         return owner.name if owner is not None else None
 
-    def owner_reason(self):
-        """Reason given for the target lock, None if not set or unlocked."""
-        return self.snapshot().owner_reason
-
-    def owner_remaining(self, now=None):
-        """Remaining duration of the target lock in seconds, 0 if unlocked."""
-        s = self.snapshot()
-        if s.owner_deadline is None:
-            return 0
-        return max(0, int(round(s.owner_deadline - self._now(now))))
-
-    def lock_state(self, session=None, now=None):
-        """(locked, owner, is_owner) of the target lock for session."""
-        locked, owner, _, _, is_owner = self.lock_info(session, now)
-        return locked, owner, is_owner
-
     def lock_info(self, session=None, now=None):
         """(locked, owner, remaining seconds, reason, is_owner) of the target
         lock for session, read from a single snapshot. A lock whose deadline
