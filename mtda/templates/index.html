@@ -161,6 +161,66 @@ SPDX-License-Identifier: MIT
       .mk-btn.primary { background: var(--mk-accent); border-color: var(--mk-accent); color: #fff; }
       .mk-btn.success { background: var(--green); border-color: var(--green); color: #fff; }
       .mk-btn:hover { filter: brightness(1.08); }
+      .mk-btn:disabled { opacity: .5; cursor: not-allowed; filter: none; }
+
+      .mk-st-list { display: flex; flex-direction: column; gap: 6px; }
+      .mk-st-item {
+        display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 6px;
+        background: var(--mk-surface); border: 1px solid var(--mk-border); color: var(--mk-fg);
+      }
+      .mk-st-item > i { font-size: 24px; }
+      .mk-st-info { flex: 1; min-width: 0; }
+      .mk-st-name { font-weight: 700; font-size: 13px; display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: center; }
+      .mk-st-tag {
+        font-size: 9px; font-weight: 600; text-transform: uppercase; padding: 1px 4px;
+        border-radius: 3px; background: var(--mk-accent); color: #fff;
+      }
+      .mk-st-driver { font-weight: 400; font-size: 11px; color: var(--mk-muted); }
+      .mk-st-state { font-size: 11px; color: var(--mk-muted); margin-top: 2px; }
+      .mk-st-actions { display: flex; gap: 4px; }
+      .mk-st-empty { font-size: 12px; color: var(--mk-muted); padding: 6px 0; }
+      .mk-btn-icon {
+        display: inline-flex; align-items: center; justify-content: center; width: 28px;
+        height: 28px; border-radius: 4px; border: 1px solid var(--mk-border); background: var(--mk-bg);
+        color: var(--mk-fg); cursor: pointer; padding: 0;
+      }
+      .mk-btn-icon:hover:not(:disabled) { border-color: var(--mk-accent); color: var(--mk-accent); }
+      .mk-btn-icon:disabled { opacity: .4; cursor: not-allowed; }
+      .mk-btn-icon i { font-size: 17px; }
+
+      .mk-overlay {
+        position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex;
+        align-items: center; justify-content: center; z-index: 50000;
+      }
+      .mk-overlay[hidden] { display: none; }
+      .mk-dialog {
+        background: var(--mk-bg); color: var(--mk-fg); border-radius: 10px; width: 520px;
+        max-width: calc(100vw - 32px); box-shadow: 0 10px 40px rgba(0,0,0,.4); overflow: hidden;
+        font-family: system-ui, sans-serif; outline: none;
+      }
+      .mk-dialog header {
+        display: flex; align-items: center; justify-content: space-between;
+        padding: 10px 14px; border-bottom: 1px solid var(--mk-border); font-weight: 600;
+      }
+      .mk-dialog header button { background: none; border: none; color: var(--mk-muted); cursor: pointer; }
+      .mk-dialog header button:hover { color: var(--mk-fg); }
+      .mk-dialog .body { padding: 16px; }
+      .mk-drop {
+        border: 2px dashed var(--mk-border); border-radius: 8px; padding: 34px 10px;
+        text-align: center; color: var(--mk-muted); cursor: pointer;
+      }
+      .mk-drop:hover, .mk-drop.hover { border-color: var(--mk-accent); color: var(--mk-accent); }
+      .mk-drop i { font-size: 40px; display: block; margin-bottom: 6px; }
+      .mk-drop-hint { font-size: 11px; margin-top: 4px; }
+      .upload-file { margin: 10px 0; font-size: 13px; min-height: 18px; overflow-wrap: anywhere; }
+      .upload-start { width: 100%; }
+      .upload-progress, .upload-result { text-align: center; }
+      .xfer { display: flex; justify-content: center; align-items: center; gap: 16px; }
+      .upload-status { font-size: 13px; margin-top: 8px; }
+      .upload-note { font-size: 11px; color: var(--mk-muted); margin: 6px 0 12px; }
+      .upload-result-text { display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 14px; margin: 24px 0; overflow-wrap: anywhere; }
+      .upload-result-text i { font-size: 28px; }
+      .upload-progress .mk-btn, .upload-result .mk-btn { flex: none; min-width: 120px; }
     </style>
   </head>
   <body>
@@ -181,7 +241,7 @@ SPDX-License-Identifier: MIT
       <div class="status">
         <button class="ibtn" id="s-power" title="Power state unknown"><i class="material-icons" id="power-status-icon">help</i></button>
         <button class="ibtn" id="s-lock" title="Target is unlocked (click for lock options)"><i class="material-icons" id="lock-status-icon">lock_open</i></button>
-        <button class="ibtn" id="s-storage" title="Default storage: switch host/target" hidden><i class="material-icons" id="storage-status-icon">no_sim</i></button>
+        <button class="ibtn" id="s-storage" title="Default storage: switch host/target"><i class="material-icons" id="storage-status-icon">no_sim</i></button>
         <button class="ibtn" id="s-kbd" title="Virtual keyboard"><i class="material-icons">keyboard</i></button>
         <button class="ibtn" id="s-api" title="API documentation"><i class="material-icons">functions</i></button>
       </div>
@@ -653,6 +713,16 @@ SPDX-License-Identifier: MIT
 
       // while the video is focused, every key goes to the target (below)
       addEventListener('keydown', e => {
+        // an upload dialog takes the keys: Esc hides it (and is not sent
+        // to the target)
+        const dialog = shownDialog();
+        if (dialog) {
+          if (e.key === 'Escape') {
+            e.stopImmediatePropagation();
+            dialog.hide();
+          }
+          return;
+        }
         if (focused === 'video') return;
         if (e.target.closest && e.target.closest('input, textarea, .xterm')) return;
         if (e.altKey && e.key >= '1' && e.key <= String(PRESETS.length)) {
@@ -704,6 +774,7 @@ SPDX-License-Identifier: MIT
 
       addEventListener('keydown', e => {
         if (focused !== 'video') return;
+        if (shownDialog()) return;
         if (e.target.closest && e.target.closest('input, textarea')) return;
         if (!guard()) return;
         const key = keysight(e);
@@ -887,6 +958,8 @@ SPDX-License-Identifier: MIT
             onSince = null;
           }
           powerStatus = status;
+          // storages that cannot be hotplugged are locked unless OFF
+          renderStorageList();
         }
         powerSwitching = false;
         paintPower();
@@ -1140,6 +1213,928 @@ SPDX-License-Identifier: MIT
         }
       });
 
+      /* ---------------- storages ---------------- */
+      const storageTile = makeTile('storage', 'Storages', 'sd_storage', { bodyClass: 'pad' });
+      // the storages of the agent by name ({name, driver, default, status,
+      // cow, hotplug})
+      const storages = {};
+      let storageDefault = null;
+      // the request running on a storage, by name: 'toggle', 'commit' or
+      // 'rollback'
+      const storageBusy = {};
+      // the HTML of the storage list last rendered
+      let storageHtml = null;
+      const STORAGE_LOCKED_TITLE = 'Storage cannot be used while the target is on';
+
+      // storages that cannot be hotplugged may only be used while the
+      // target is OFF (powerStatus: see target_event())
+      function storageLocked(st) {
+        return !st.hotplug && powerStatus !== 'OFF';
+      }
+
+      function defaultStorage() {
+        return storages[storageDefault] || Object.values(storages)[0] || null;
+      }
+
+      // the upload dialog of each storage, by storage name (created on
+      // first use, then hidden and reused)
+      const uploadDialogs = {};
+
+      // the job of the upload dialog of <name> if it still runs
+      function runningJob(name) {
+        const job = uploadDialogs[name] ? uploadDialogs[name].job : null;
+        return (job && !job.finished) ? job : null;
+      }
+
+      function anyRunningJob() {
+        return Object.values(uploadDialogs).some(d => d.job && !d.job.finished);
+      }
+
+      function shownDialog() {
+        return Object.values(uploadDialogs).find(d => !d.ov.hidden) || null;
+      }
+
+      // Show the upload dialog of <name>. A storage that is being written
+      // shows its running job; dialogs of different storages are
+      // independent.
+      function openUploadForStorage(name) {
+        if (!uploadDialogs[name]) {
+          uploadDialogs[name] = new UploadDialog(name);
+        }
+        uploadDialogs[name].open();
+      }
+
+      // Without /mtda, the progress events of the writes no longer
+      // arrive (their pacing would stall): fail every running job
+      function failRunningJobs(reason) {
+        Object.values(uploadDialogs).forEach((d) => {
+          if (d.job && !d.job.finished) {
+            d.job.finish('failed', reason);
+          }
+        });
+      }
+
+      function storage_list(data) {
+        if (data.storages) {
+          data.storages.forEach(s => {
+            storages[s.name] = {
+              name: s.name,
+              driver: s.driver,
+              default: s.default,
+              status: s.status,
+              cow: !!s.cow,
+              hotplug: !!s.hotplug
+            };
+            if (s.default) {
+              storageDefault = s.name;
+            }
+          });
+          renderStorageList();
+        }
+      }
+
+      function storage_default(data) {
+        storageDefault = data.name;
+        Object.values(storages).forEach(st => { st.default = (st.name === storageDefault); });
+        renderStorageList();
+      }
+
+      // Label of a storage written by one of our uploads, or null if the
+      // storage is not ours: OPENING before the storage is open,
+      // WRITING NN% while data is sent and written, CLOSING once the job
+      // ended but the storage is not released yet.
+      function uploadStateLabel(name) {
+        const job = uploadDialogs[name] ? uploadDialogs[name].job : null;
+        if (!job) {
+          return null;
+        }
+        if (job.finished) {
+          return (job.opened && !job.released) ? 'CLOSING' : null;
+        }
+        if (job.state === 'opening' || job.state === 'new') {
+          return 'OPENING';
+        }
+        let pct = 0;
+        if (job.size > 0) {
+          pct = Math.min(100, Math.floor((job.acked * 100) / job.size));
+        }
+        return `WRITING ${pct}%`;
+      }
+
+      // icon, color and label of the state of <st>
+      function storageState(st) {
+        const upload = uploadStateLabel(st.name);
+        if (upload) {
+          return { icon: 'upload_file', color: COLOR.blue, label: upload, upload: true };
+        }
+        if (storageLocked(st)) {
+          // not hotpluggable and the target is not off: unusable
+          // whatever its location
+          return { icon: 'no_sim', color: COLOR.red, label: `LOCKED (${st.status || 'UNKNOWN'})`, locked: true };
+        }
+        if (st.status === 'HOST') {
+          return { icon: 'save', color: COLOR.green, label: 'HOST' };
+        }
+        if (st.status === 'TARGET') {
+          return { icon: 'eject', color: COLOR.blue, label: 'TARGET' };
+        }
+        return { icon: 'no_sim', color: COLOR.muted, label: st.status || 'UNKNOWN' };
+      }
+
+      // Run the storage operation <op> (storage-<op>) on storage <name>
+      // (busy until the agent replied) and tell its outcome
+      async function storageRequest(name, op, done, failed) {
+        if (!guard() || storageBusy[name]) return;
+        storageBusy[name] = op;
+        renderStorageList();
+        try {
+          const resp = await request('storage-' + op, { name: name, session: sessionId() });
+          if (!resp.ok) {
+            toast(errorText(await responseResult(resp), failed));
+          } else if (done) {
+            toast(done, true);
+          }
+        } catch (err) {
+          toast(`${failed}: ${err}`);
+        } finally {
+          delete storageBusy[name];
+          renderStorageList();
+        }
+      }
+
+      function toggleStorage(name) {
+        storageRequest(name, 'toggle', null, `Switching ${name} failed`);
+      }
+
+      function paintStorageButton() {
+        const def = defaultStorage();
+        const btn = $('s-storage');
+        const icon = $('storage-status-icon');
+        btn.hidden = !def;
+        if (!def) return;
+        const s = storageState(def);
+        const busy = storageBusy[def.name] === 'toggle';
+        icon.textContent = busy ? 'sync' : s.icon;
+        icon.style.color = busy ? COLOR.yellow : s.color;
+        icon.classList.toggle('mk-rotating', busy);
+        if (busy) {
+          btn.title = `Storage ${def.name}: switching...`;
+        } else if (s.upload) {
+          btn.title = `Storage ${def.name}: ${s.label}`;
+        } else if (s.locked) {
+          btn.title = `Storage ${def.name} locked (target is on)`;
+        } else if (def.status === 'HOST') {
+          btn.title = `Storage ${def.name} on host (click to switch to target)`;
+        } else if (def.status === 'TARGET') {
+          btn.title = `Storage ${def.name} on target (click to switch to host)`;
+        } else {
+          btn.title = `Storage ${def.name}: ${s.label} (click to switch host/target)`;
+        }
+      }
+
+      function renderStorageList() {
+        paintStorageButton();
+        const list = Object.values(storages);
+        let html;
+        if (list.length === 0) {
+          html = '<div class="mk-st-empty">No storage configured</div>';
+        } else {
+          html = '<div class="mk-st-list">' + list.map(st => {
+            const s = storageState(st);
+            const busy = storageBusy[st.name];
+            let icon = s.icon, color = s.color, label = s.label;
+            if (busy === 'toggle') {
+              icon = 'sync';
+              color = COLOR.yellow;
+              label = 'SWITCHING...';
+            }
+            let toggleTitle = 'Toggle storage';
+            if (s.upload) {
+              toggleTitle = 'Storage is being written';
+            } else if (s.locked) {
+              toggleTitle = STORAGE_LOCKED_TITLE;
+            } else if (st.status === 'HOST') {
+              toggleTitle = `Switch ${st.name} to target`;
+            } else if (st.status === 'TARGET') {
+              toggleTitle = `Switch ${st.name} to host`;
+            }
+            // toggle, commit and rollback are refused while the storage
+            // is written or locked (the agent tells why otherwise)
+            const usable = !s.upload && !s.locked && !busy;
+            const changeTitle = s.upload ? 'Storage is being written' : STORAGE_LOCKED_TITLE;
+            const uploadTitle = runningJob(st.name) ? 'Show the running upload' : 'Upload image to ' + st.name;
+            const rot = op => busy === op ? ' mk-rotating' : '';
+            const button = (op, icon, title) =>
+              `<button type="button" class="mk-btn-icon" data-op="${op}" title="${esc(title)}" ${usable || op === 'upload' ? '' : 'disabled'}><i class="material-icons${rot(op)}">${icon}</i></button>`;
+            return `
+              <div class="mk-st-item" data-name="${esc(st.name)}">
+                <i class="material-icons${busy === 'toggle' ? ' mk-rotating' : ''}" style="color: ${color};">${icon}</i>
+                <div class="mk-st-info">
+                  <div class="mk-st-name">${esc(st.name)}${st.default ? '<span class="mk-st-tag">default</span>' : ''}
+                    <span class="mk-st-driver">${esc(st.driver || '')}</span></div>
+                  <div class="mk-st-state">${esc(label)}${st.cow ? ' · COW' : ''}</div>
+                </div>
+                <div class="mk-st-actions">
+                  ${button('toggle', 'swap_horiz', toggleTitle)}
+                  ${button('upload', 'upload', uploadTitle)}
+                  ${st.cow ? button('commit', 'done_all', usable ? 'Commit changes of ' + st.name : changeTitle) +
+                             button('rollback', 'restore', usable ? 'Roll back changes of ' + st.name : changeTitle) : ''}
+                </div>
+              </div>`;
+          }).join('') + '</div>';
+        }
+        // the list is rendered on every progress event of an upload: keep
+        // the elements (hover, clicks) unless something changed
+        if (html !== storageHtml) {
+          storageHtml = html;
+          storageTile.body.innerHTML = html;
+        }
+      }
+
+      storageTile.body.addEventListener('click', e => {
+        const btn = e.target.closest('button[data-op]');
+        if (!btn || btn.disabled) return;
+        const name = btn.closest('.mk-st-item').dataset.name;
+        switch (btn.dataset.op) {
+          case 'toggle':
+            toggleStorage(name);
+            break;
+          case 'upload':
+            openUploadForStorage(name);
+            break;
+          case 'commit':
+            storageRequest(name, 'commit', `${name}: changes committed`,
+                           `Committing ${name} failed`);
+            break;
+          case 'rollback':
+            if (confirm(`Discard all changes on ${name} since the last commit?`)) {
+              storageRequest(name, 'rollback', `${name}: changes rolled back`,
+                             `Rolling back ${name} failed`);
+            }
+            break;
+        }
+      });
+
+      // the default storage, unless it cannot be switched now
+      $('s-storage').onclick = () => {
+        const def = defaultStorage();
+        if (!def || !guard() || storageBusy[def.name]) return;
+        if (uploadStateLabel(def.name)) {
+          toast(`${def.name} is being written`, false, 'upload_file');
+        } else if (storageLocked(def)) {
+          toast(`${def.name} cannot be used while the target is on`, false, 'no_sim');
+        } else {
+          toggleStorage(def.name);
+        }
+      };
+
+      function storage_event(data) {
+        // STORAGE <name> <status> [args...]: HOST and TARGET (location)
+        // describe the state of the storage, the others actions on it
+        // (OPENED, WRITING, INITIALIZED, CORRUPTED). Whether a storage is
+        // locked is derived from its hotplug flag and the power status
+        // (see storageLocked()).
+        // OPENED is informational only: the upload starts once our own
+        // /storage-write socket reports the storage opened (see
+        // UploadJob.start()), as the session published with OPENED
+        // carries the key_id and not the raw key, so it cannot be matched
+        // with our session.
+        // Write progress (WRITING) and the end of a write (INITIALIZED,
+        // CORRUPTED) go to the running UploadJob of that storage (several
+        // storages may be written at once); events of other browsers'
+        // writes and late events of finished jobs are ignored.
+        const parts = data.event.split(' ');
+        const name = parts[0];
+        const event = parts[1];
+        const args = parts.slice(2);
+
+        if (!storages[name]) {
+          storages[name] = {
+            name: name,
+            driver: '',
+            default: (name === storageDefault),
+            status: event,
+            cow: false,
+            hotplug: false
+          };
+        }
+
+        switch (event) {
+          case 'OPENED':
+            break;
+          case 'WRITING':
+            // WRITING <received> <size> <speed> <written>
+            runningJob(name)?.onProgress(Number(args[0]), Number(args[2]));
+            break;
+          case 'CORRUPTED':
+          case 'INITIALIZED':
+            runningJob(name)?.onEnd(event === 'INITIALIZED', args.join(' '));
+            break;
+          default:
+            // HOST / TARGET: the location changed
+            storages[name].status = event;
+            renderStorageList();
+            break;
+        }
+      }
+
+      /* ---------------- upload ---------------- */
+      const CHUNK_SIZE = 512 * 1024;
+      // at most this many bytes may be sent but not yet received by the
+      // agent (as reported by its STORAGE ... WRITING events)
+      const UPLOAD_WINDOW = 128 * 1024 * 1024;
+      // how long to wait for the server to release a storage
+      const CLOSE_TIMEOUT = 30000;
+
+      function formatGB(bytes) {
+        return (bytes / 1000 / 1000 / 1000).toFixed(1);
+      }
+
+      function uploadBeforeUnload(e) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+
+      // The upload dialog of one storage, with three views (see
+      // showView()): file selection, progress and result. It shows the
+      // last job of its storage (job) until "Close" is clicked. Hiding it
+      // (✕, Esc, click outside) does not stop the job: its state shows
+      // in the Storages tile, and several storages may be written at the
+      // same time.
+      class UploadDialog {
+        constructor(name) {
+          this.name = name;
+          this.selectedFile = null;
+          this.selectedBmapFile = null;
+          this.job = null;
+          const ov = document.createElement('div');
+          ov.className = 'mk-overlay';
+          ov.hidden = true;
+          ov.innerHTML = `
+            <div class="mk-dialog" tabindex="-1">
+              <header><span>Upload: ${esc(name)}</span>
+                <button type="button" class="upload-hide" title="Hide (a running write continues)"><i class="material-icons">close</i></button></header>
+              <div class="body">
+                <div class="upload-select">
+                  <div class="mk-drop"><i class="material-icons">cloud_upload</i>Drop an image here or click to choose one
+                    <div class="mk-drop-hint">raw image or .gz, .bz2, .xz, .zst (+ optional .bmap)</div></div>
+                  <input type="file" class="upload-input" multiple hidden>
+                  <div class="upload-file"></div>
+                  <button type="button" class="mk-btn primary upload-start" disabled>Write to ${esc(name)}</button>
+                </div>
+                <div class="upload-progress" hidden>
+                  <div class="xfer">
+                    <svg width="110" height="110" viewBox="0 0 100 100">
+                      <circle cx="50" cy="50" r="40" stroke="var(--mk-border)" stroke-width="8" fill="none"/>
+                      <circle class="xfer-progress" cx="50" cy="50" r="40" stroke="${COLOR.blue}" stroke-width="8" fill="none"
+                        stroke-dasharray="251.2" stroke-dashoffset="251.2" stroke-linecap="round" transform="rotate(-90 50 50)"/>
+                      <text class="xfer-percent" x="50" y="56" font-size="16" text-anchor="middle" fill="currentColor">0%</text>
+                    </svg>
+                    <canvas class="xfer-canvas" width="240" height="100"></canvas>
+                  </div>
+                  <div class="upload-status"></div>
+                  <div class="upload-note">Keep this tab open until the write completes.</div>
+                  <button type="button" class="mk-btn upload-cancel">Cancel</button>
+                </div>
+                <div class="upload-result" hidden>
+                  <div class="upload-result-text"><i class="material-icons"></i><span></span></div>
+                  <button type="button" class="mk-btn upload-done">Close</button>
+                </div>
+              </div>
+            </div>`;
+          this.ov = ov;
+          document.body.appendChild(ov);
+
+          // a click outside the dialog hides it (unless it started in
+          // the dialog, e.g. when selecting text)
+          let downOutside = false;
+          ov.addEventListener('mousedown', (e) => { downOutside = (e.target === ov); });
+          ov.addEventListener('click', (e) => {
+            if (e.target === ov && downOutside) {
+              this.hide();
+            }
+          });
+          // files dropped next to the drop zone must not open in the tab
+          ['dragover', 'drop'].forEach(eventName => {
+            ov.addEventListener(eventName, (e) => e.preventDefault());
+          });
+          this.el('upload-hide').addEventListener('click', () => this.hide());
+          this.el('upload-start').addEventListener('click', () => this.startJob());
+          this.el('upload-cancel').addEventListener('click', () => this.confirmCancel());
+          this.el('upload-done').addEventListener('click', () => this.dismiss());
+          this.initDropzone();
+          this.reset();
+        }
+
+        // the element of class <cls> in this dialog
+        el(cls) {
+          return this.ov.querySelector('.' + cls);
+        }
+
+        hide() {
+          this.ov.hidden = true;
+        }
+
+        // hide the dialog and forget the result of the last job, unless
+        // that job still runs or releases its storage
+        dismiss() {
+          const job = this.job;
+          if (job && !job.finished) {
+            return;
+          }
+          if (job && job.opened && !job.released) {
+            return;
+          }
+          this.job = null;
+          this.hide();
+          this.reset();
+          renderStorageList();
+        }
+
+        // show exactly one view: 'select' (file selection), 'progress'
+        // (write in progress) or 'result'
+        showView(name) {
+          ['select', 'progress', 'result'].forEach(view => {
+            this.el('upload-' + view).hidden = (view !== name);
+          });
+        }
+
+        reset() {
+          this.selectedFile = null;
+          this.selectedBmapFile = null;
+          this.showView('select');
+          this.el('mk-drop').classList.remove('hover');
+          this.el('upload-file').textContent = '';
+          this.el('upload-start').disabled = true;
+        }
+
+        // show the dialog; unless a job runs (or still releases its
+        // storage), start with a new file selection
+        open() {
+          const job = this.job;
+          if (!job || (job.finished && (!job.opened || job.released))) {
+            this.job = null;
+            this.reset();
+          }
+          this.ov.hidden = false;
+          this.el('mk-dialog').focus();
+        }
+
+        // Ask whether to cancel the running write. Returns false if no
+        // job runs, true otherwise (whether or not the user confirmed).
+        confirmCancel() {
+          const job = this.job;
+          if (!job || job.finished) {
+            return false;
+          }
+          if (confirm(`Cancel the write to ${this.name}? The storage content will be incomplete.`)) {
+            job.cancel();
+          }
+          return true;
+        }
+
+        startJob() {
+          const upload = this.el('upload-start');
+          if (upload.disabled || !this.selectedFile || runningJob(this.name) || !guard()) {
+            return;
+          }
+          upload.disabled = true;
+          const job = new UploadJob(this, this.selectedFile, this.selectedBmapFile);
+          job.start().catch((err) => {
+            job.finish('failed', String((err && err.message) || err));
+          });
+        }
+
+        // an image and an optional bmap file, dropped or chosen
+        selectFiles(files) {
+          const line = this.el('upload-file');
+          const upload = this.el('upload-start');
+          this.selectedFile = null;
+          this.selectedBmapFile = null;
+          for (const f of files) {
+            if (f.name.endsWith('.bmap')) {
+              this.selectedBmapFile = f;
+            } else {
+              this.selectedFile = f;
+            }
+          }
+          if (this.selectedFile) {
+            const size = this.selectedFile.size;
+            line.textContent = `${this.selectedFile.name} (` +
+              (size >= 1e9 ? `${formatGB(size)} GB)` : `${(size / 1e6).toFixed(1)} MB)`) +
+              (this.selectedBmapFile ? ` + ${this.selectedBmapFile.name}` : '');
+            upload.disabled = false;
+          } else if (this.selectedBmapFile) {
+            line.textContent = `Only bmap file ${this.selectedBmapFile.name} provided`;
+            upload.disabled = true;
+          } else {
+            line.textContent = '';
+            upload.disabled = true;
+          }
+        }
+
+        initDropzone() {
+          const dropzone = this.el('mk-drop');
+          const input = this.el('upload-input');
+          ['dragenter', 'dragover'].forEach(eventName => {
+            dropzone.addEventListener(eventName, () => dropzone.classList.add('hover'));
+          });
+          ['dragleave', 'drop'].forEach(eventName => {
+            dropzone.addEventListener(eventName, () => dropzone.classList.remove('hover'));
+          });
+          dropzone.addEventListener('drop', (e) => this.selectFiles(e.dataTransfer.files));
+          dropzone.addEventListener('click', () => input.click());
+          input.addEventListener('change', () => {
+            this.selectFiles(input.files);
+            // choosing the same files again is a change as well
+            input.value = '';
+          });
+        }
+      }
+
+      // One write of an image to a storage, shown in the upload dialog of
+      // that storage: opening -> sending -> finishing -> done, or
+      // failed/cancelled from any of these states. finish() is the only
+      // place a job ends.
+      class UploadJob {
+        constructor(win, file, bmapFile) {
+          this.win = win;
+          this.storage = win.name;
+          this.file = file;
+          this.bmapFile = bmapFile;
+          this.session = null;
+          // the /storage-write socket of this job (see open())
+          this.ws = null;
+          this.openWaiter = null;
+          this.closeWaiter = null;
+          this.state = 'new';
+          this.opened = false;
+          // set once closeStorage() released the storage
+          this.released = false;
+          this.sent = 0;
+          this.acked = 0;
+          this.size = file.size;
+          this.stopped = false;
+          this.finished = false;
+          this.waiter = null;
+          this.chart = null;
+          this.series = null;
+        }
+
+        setStatus(text) {
+          this.win.el('upload-status').textContent = text;
+        }
+
+        // the progress ring of the dialog
+        setPercent(percent) {
+          this.win.el('xfer-progress').style.strokeDashoffset =
+              251.2 - (percent / 100) * 251.2;
+          this.win.el('xfer-percent').textContent = percent + '%';
+        }
+
+        wake() {
+          const waiter = this.waiter;
+          this.waiter = null;
+          if (waiter) {
+            waiter();
+          }
+        }
+
+        // the error of a failed request, as an error string
+        async requestError(resp, fallback) {
+          return errorText(await responseResult(resp), fallback);
+        }
+
+        async start() {
+          this.win.job = this;
+          this.session = sessionId();
+          window.addEventListener('beforeunload', uploadBeforeUnload);
+
+          this.setPercent(0);
+          this.win.showView('progress');
+          this.state = 'opening';
+          this.setStatus('Opening…');
+
+          this.series = new TimeSeries();
+          this.chart = new SmoothieChart({
+              millisPerPixel: 100,
+              maxValueScale: 1.2,
+              minValueScale: 1.2,
+              minValue: 0,
+              grid: { fillStyle: '#1f2329', strokeStyle: 'rgba(255, 255, 255, 0.06)',
+                      verticalSections: 4, borderVisible: false },
+              labels: { fillStyle: '#8b949e' },
+          });
+          this.chart.streamTo(this.win.el('xfer-canvas'), 1000);
+          this.chart.addTimeSeries(this.series, { strokeStyle: COLOR.blue, lineWidth: 2 });
+          renderStorageList();
+
+          if (this.bmapFile) {
+            const formData = new FormData();
+            formData.append('filename', this.bmapFile);
+            formData.append('session', this.session);
+            if (this.storage) {
+              formData.append('name', this.storage);
+            }
+            try {
+              const resp = await fetch('./storage-set-bmap', {
+                method: 'POST',
+                body: formData
+              });
+              if (!resp.ok) {
+                return this.finish('failed', await this.requestError(
+                    resp, 'Setting the bmap file failed'));
+              }
+            } catch (err) {
+              return this.finish('failed', 'storage-set-bmap request failed: ' + err);
+            }
+            if (this.stopped) {
+              return;
+            }
+          }
+
+          const params = {
+            file: this.file.name,
+            size: this.size,
+            session: this.session
+          };
+          if (this.storage) {
+            params.name = this.storage;
+          }
+          const res = await this.open(params);
+          if (this.stopped) {
+            // finish() closed the socket: the server releases the storage
+            // if it was opened meanwhile
+            return;
+          }
+          if (res.error) {
+            return this.finish('failed', res.error);
+          }
+          // the storage was opened even if the job got stopped meanwhile:
+          // it has to be closed again
+          this.opened = true;
+          if (this.stopped) {
+            return this.closeStorage();
+          }
+          this.state = 'sending';
+          this.setStatus(`Writing 0.0 / ${formatGB(this.size)} GB`);
+          renderStorageList();
+          await this.send();
+        }
+
+        // Open the storage over a /storage-write socket of this job.
+        // Resolves {} once the server sent {"opened": true}, or {error}
+        // if it refused to open the storage or the socket got closed.
+        open(params) {
+          return new Promise((resolve) => {
+            this.openWaiter = resolve;
+            let ws;
+            try {
+              ws = new WebSocket(wsEndpoint('storage-write') + '?' +
+                                 new URLSearchParams(params));
+            } catch (err) {
+              this.openWaiter = null;
+              resolve({error: 'Opening the storage failed: ' + err});
+              return;
+            }
+            ws.binaryType = 'arraybuffer';
+            ws.onmessage = (event) => this.onSocketMessage(event);
+            ws.onclose = () => this.onSocketClose();
+            ws.onerror = (event) => console.error('storage-write socket error:', event);
+            this.ws = ws;
+          });
+        }
+
+        // {"opened": true}, {"closed": true} or {"error": ..., "lock"?: ...}
+        // from the server on our /storage-write socket
+        onSocketMessage(event) {
+          if (typeof event.data !== 'string') {
+            return;
+          }
+          let msg;
+          try {
+            msg = JSON.parse(event.data);
+          } catch (err) {
+            console.error('storage-write: invalid message', event.data);
+            return;
+          }
+          if (!msg || typeof msg !== 'object') {
+            return;
+          }
+          if (this.openWaiter) {
+            const resolve = this.openWaiter;
+            if (msg.opened) {
+              this.openWaiter = null;
+              resolve({});
+            } else if (msg.error) {
+              this.openWaiter = null;
+              resolve({error: errorText(msg, 'Opening the storage failed')});
+            }
+            return;
+          }
+          if (msg.closed) {
+            this.wakeClose();
+          } else if (msg.error) {
+            if (!this.finished) {
+              this.finish('failed', errorText(msg, 'Writing the storage failed'));
+            } else {
+              console.error('storage-write:', msg.error);
+            }
+          }
+        }
+
+        onSocketClose() {
+          if (this.openWaiter) {
+            const resolve = this.openWaiter;
+            this.openWaiter = null;
+            resolve({error: 'Opening the storage failed (connection closed)'});
+            return;
+          }
+          this.wakeClose();
+          if (!this.finished) {
+            this.finish('failed', 'connection lost');
+          }
+        }
+
+        wakeClose() {
+          const waiter = this.closeWaiter;
+          this.closeWaiter = null;
+          if (waiter) {
+            waiter();
+          }
+        }
+
+        socketOpen() {
+          return this.ws && this.ws.readyState === WebSocket.OPEN;
+        }
+
+        // Send the file in CHUNK_SIZE slices, paced by the progress of the
+        // agent: at most UPLOAD_WINDOW bytes may be sent but not yet
+        // received by the writer (see onProgress()). When the window is
+        // full, wait until the next WRITING event or finish() wakes us up.
+        // No timers are used, so this keeps going in background tabs.
+        async send() {
+          try {
+            let offset = 0;
+            while (offset < this.size) {
+              if (this.stopped) {
+                return;
+              }
+              if (!this.socketOpen()) {
+                return this.finish('failed', 'connection lost');
+              }
+              if (this.sent - this.acked >= UPLOAD_WINDOW) {
+                await new Promise((resolve) => { this.waiter = resolve; });
+                this.waiter = null;
+                continue;
+              }
+              const data = await this.file.slice(offset, offset + CHUNK_SIZE).arrayBuffer();
+              if (this.stopped) {
+                return;
+              }
+              if (!this.socketOpen()) {
+                return this.finish('failed', 'connection lost');
+              }
+              this.ws.send(data);
+              offset += data.byteLength;
+              this.sent = offset;
+            }
+            if (this.stopped) {
+              return;
+            }
+            if (!this.socketOpen()) {
+              return this.finish('failed', 'connection lost');
+            }
+            this.ws.send(new ArrayBuffer(0));
+            this.state = 'finishing';
+            this.setStatus('Finishing…');
+          } catch (err) {
+            this.finish('failed', String((err && err.message) || err));
+          }
+        }
+
+        // STORAGE <name> WRITING <received> <size> <speed> ... of our storage
+        onProgress(received, speed) {
+          if (this.finished) {
+            return;
+          }
+          if (!isNaN(received)) {
+            this.acked = Math.max(this.acked, received);
+          }
+          let percent = 0;
+          if (this.size) {
+            percent = Math.min(100, Math.round((this.acked * 100) / this.size));
+          }
+          this.setPercent(percent);
+          if (this.state === 'sending') {
+            this.setStatus(`Writing ${formatGB(this.acked)} / ${formatGB(this.size)} GB`);
+          }
+          if (this.series && !isNaN(speed)) {
+            this.series.append(Date.now(), speed / 1024 / 1024);
+          }
+          this.wake();
+          renderStorageList();
+        }
+
+        // INITIALIZED (ok) or CORRUPTED of our storage
+        onEnd(ok, reason) {
+          if (ok) {
+            this.finish('done');
+          } else {
+            this.finish('failed', reason || 'write failed on the agent');
+          }
+        }
+
+        cancel() {
+          return this.finish('cancelled');
+        }
+
+        // Ask the server to release the storage ({"close": true}) and wait
+        // for {"closed": true} or the socket to close (at most
+        // CLOSE_TIMEOUT), then close the socket. If the socket is no
+        // longer open, the server already released the storage when it
+        // got closed.
+        async closeStorage() {
+          const ws = this.ws;
+          if (!ws) {
+            return;
+          }
+          try {
+            if (ws.readyState === WebSocket.OPEN) {
+              let timer = null;
+              await new Promise((resolve) => {
+                this.closeWaiter = resolve;
+                timer = setTimeout(() => {
+                  console.error('storage-write: no reply to close, closing the socket');
+                  this.wakeClose();
+                }, CLOSE_TIMEOUT);
+                ws.send(JSON.stringify({close: true}));
+              });
+              clearTimeout(timer);
+            }
+          } catch (err) {
+            // a close error must not hide the result of the write
+            console.error('storage-write close failed:', err);
+          } finally {
+            this.closeWaiter = null;
+            ws.close();
+            this.released = true;
+          }
+        }
+
+        async finish(result, reason) {
+          if (this.finished) {
+            return;
+          }
+          this.finished = true;
+          this.stopped = true;
+          this.wake();
+          if (this.chart) {
+            this.chart.stop();
+            this.chart = null;
+          }
+          if (this.opened) {
+            this.setStatus('Closing…');
+            renderStorageList();
+            await this.closeStorage();
+          } else if (this.ws) {
+            // still opening: the server releases the storage if it gets
+            // opened after all (see onSocketClose() for start())
+            this.ws.close();
+          }
+          this.state = result;
+          if (!anyRunningJob()) {
+            window.removeEventListener('beforeunload', uploadBeforeUnload);
+          }
+
+          let text, icon, color;
+          if (result === 'done') {
+            text = `Written ${this.file.name} to ${this.storage}`;
+            icon = 'task_alt';
+            color = COLOR.green;
+          } else if (result === 'cancelled') {
+            text = 'Cancelled';
+            icon = 'cancel';
+            color = COLOR.muted;
+          } else {
+            text = 'Failed: ' + (reason || 'unknown error');
+            icon = 'error';
+            color = COLOR.red;
+          }
+          const res = this.win.el('upload-result-text');
+          res.querySelector('i').textContent = icon;
+          res.querySelector('i').style.color = color;
+          res.querySelector('span').textContent = text;
+          this.win.showView('result');
+          // the dialog may be hidden meanwhile: tell the outcome
+          if (this.win.ov.hidden && result !== 'cancelled') {
+            toast(result === 'done' ? text : `Upload to ${this.storage}: ${text}`,
+                  result === 'done', icon, result === 'done' ? 4000 : 8000);
+          }
+          renderStorageList();
+        }
+      }
+
       /* ---------------- system load ---------------- */
       const loadTile = makeTile('load', 'System load', 'show_chart');
       loadTile.body.innerHTML = `<div class="load"><canvas></canvas>
@@ -1253,6 +2248,7 @@ SPDX-License-Identifier: MIT
           return;
         }
         set_status('Disconnected', COLOR.red);
+        failRunningJobs('connection lost');
         reconnectTimer = setTimeout(connect, reconnectDelay);
         reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX);
       }
@@ -1261,6 +2257,7 @@ SPDX-License-Identifier: MIT
       // the whole state for that key (the events of the old socket are
       // ignored since it is no longer the current one)
       function reconnect_with_key() {
+        failRunningJobs('connection lost');
         const old = socket;
         socket = null;
         if (old) {
@@ -1300,15 +2297,15 @@ SPDX-License-Identifier: MIT
               case 'BOOT': ignore_message(message); break;
               case 'POWER': ignore_message(message); break;
               case 'SESSION': session_event(message); break;
-              case 'STORAGE': ignore_message(message); break;
+              case 'STORAGE': storage_event(message); break;
               case 'SYSTEM': system_event(message); break;
               case 'TARGET': target_event(message); break;
               case 'console-list': console_list(message); break;
               case 'console-output': console_output(message); break;
               case 'mtda-version': mtda_version(message); break;
               case 'session': session_set_id(message); break;
-              case 'storage-list': ignore_message(message); break;
-              case 'storage-default': ignore_message(message); break;
+              case 'storage-list': storage_list(message); break;
+              case 'storage-default': storage_default(message); break;
               case 'target-lock': target_lock_event(message); break;
               case 'target-lock-blocked':
                 // input was denied: the local lock state may be stale
@@ -1330,6 +2327,7 @@ SPDX-License-Identifier: MIT
 
       /* ---------------- start ---------------- */
       paintPower();
+      renderStorageList();
       if (loadLayout()) {
         render();
       } else {
