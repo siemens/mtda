@@ -1026,30 +1026,93 @@ Usage
 
    Where <PORT> is as configured in the [www] section of the configuration settings.
    Default is 5000.
- * A web UI with MTDA control options and video stream console will be loaded as shown:
+ * The web UI shows a top bar and a grid of tiles, described below.
 
- .. image:: www-1.png
+.. TODO: add a screenshot of the tiled web UI
 
- * Hover mouse over the right panel to access the MTDA controls
+Top bar
+^^^^^^^
 
- .. image:: www-3.png
+From left to right, the top bar shows:
 
- * The highlighted section in the panel is used for following actions on clicking it:
+ * the MTDA version, the state of the connection to the agent and the state of
+   the video stream;
+ * ``Layout``: one button per layout preset (see `Layout`_);
+ * ``Hidden``: one button per hidden tile, click it to show the tile again;
+ * the following buttons (their tooltips tell what they do):
 
-    * 1] Turn ON/OFF the device under test
-    * 2] Toggle storage to host or target
-    * 3] Provides option to upload image file to write to storage if connected towards host
-    * 4] Opens a virtual keyboard to control the device under test
-    * 5] Opens a python terminal for quick prototyping test scripts with MTDA
-    * 6] Opens a window of MTDA REST API documentation
+    * power: shows whether the device under test is on and turns it on or off;
+    * lock: shows the state of the target lock and shows the ``Power & lock``
+      tile (see `Target lock in the web UI`_);
+    * storage: shows whether the default storage is attached to the host or to
+      the target and switches it (hidden when no storage is configured; a
+      notice is shown instead while the target is locked by another key or the
+      storage is being written or cannot be switched);
+    * keyboard: opens a virtual keyboard to control the device under test;
+    * API: opens the MTDA REST API documentation in a new browser tab.
+
+Tiles
+^^^^^
+
+ * ``Video``: the video stream of the device under test. While this tile has
+   the focus, the keys typed are sent to the device under test. The buttons
+   ``1`` to ``8`` in its header switch the target to the matching tty
+   (``Ctrl+Alt+F1`` to ``Ctrl+Alt+F8``).
+ * one tile per console (e.g. ``Console`` and ``Monitor``): a terminal of the
+   console; the button in the header clears it.
+ * ``Power & lock``: a power button with the time since when the device is on,
+   and the lock form (see `Target lock in the web UI`_).
+ * ``Storages``: one line per storage with its state (host or target). The
+   buttons switch the storage between host and target, upload an image (see
+   `Upload`_) and, for storages with a copy-on-write layer, commit or roll back
+   the changes. Storages that cannot be hotplugged are shown as ``LOCKED``
+   while the device under test is on: power it off to switch or write them.
+ * ``System load``: the load average of the agent host as a chart, the current
+   load and the memory used by the agent host.
+ * ``Python``: a python terminal for quick prototyping of test scripts with
+   MTDA. It is loaded when the tile is shown for the first time. The button in
+   its header uploads a ZIP file and extracts it to ``/user``.
+
+Layout
+^^^^^^
+
+ * ``Alt+1`` to ``Alt+5`` (or the ``Layout`` buttons) select a layout preset. The
+   shortcuts are ignored while the ``Video`` tile has the focus (the keys go to
+   the device under test) and while typing into a terminal or an input field.
+ * Drag the gap between two tiles to resize them; a double-click on the gap
+   gives both sides the same size.
+ * Drag the header of a tile onto another tile to swap them.
+ * ``✕`` in the header hides a tile; a button in ``Hidden`` shows it again.
+ * The maximise button in the header or a double-click on the header maximises
+   a tile; the same again or ``Esc`` restores the layout.
+
+The layout is stored in the browser, separately for each agent address (also
+when the agent is accessed through a path prefix of a reverse proxy), and
+restored on the next visit.
+
+Upload
+^^^^^^
+
+The upload button of a storage in the ``Storages`` tile opens the upload dialog
+of that storage. Drop the image there or click the drop area to select it. A
+``.bmap`` file may be added to the image to write only the mapped blocks; a
+``.bmap`` file alone is not enough. The storage must be attached to the host.
+
+While the image is written, the dialog may be closed (``✕``, ``Esc`` or a click
+outside of it): writing continues and its progress is shown in the
+``Storages`` tile, where the upload button opens the dialog again. ``Cancel``
+stops the write after a confirmation. Several storages may be written at the
+same time. The browser tab must stay open until the write completes.
 
 Target lock in the web UI
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The lock icon of the panel shows the state of the target lock (see
-`Target lock`_) and opens the lock options when clicked. The key entered there
-is the session key of the browser; it is stored in the browser and used for the
-next connections. The buttons offered depend on the lock:
+The lock icon of the top bar shows the state of the target lock (see
+`Target lock`_) and shows the ``Power & lock`` tile when clicked. The lock form
+of that tile takes the key, the duration of the lock in minutes (1 to 240) and
+an optional reason. The key entered there is the session key of the browser; it
+is stored in the browser and used for the next connections. The buttons offered
+depend on the lock:
 
 .. list-table::
    :header-rows: 1
@@ -1072,10 +1135,10 @@ unlocked or joined.
 
 To work with a target locked by another session (e.g. locked with
 ``mtda-cli -k <key> target lock``), enter the key of the lock in the lock
-options and press ``Join`` (or Enter). The browser then connects again with
-that key and loads the consoles, power and storage state. On success the lock
-options close, the lock icon turns blue and the target may be used as by the
-owner of the lock (the lock options briefly show ``Joined``). If the key is not
-the one of the lock, the lock options show ``Key does not match the lock`` and
+form and press ``Join`` (or Enter in the key field). The browser then connects
+again with that key and loads the consoles, power and storage state. On
+success the lock icon turns blue and the target may be used as by the owner of
+the lock (the lock form briefly shows ``Joined``). If the key is not the one of
+the lock, the lock form shows ``Key does not match the lock`` and
 the target remains locked out. Joining does not renew the lock: its deadline is
 left unchanged.
