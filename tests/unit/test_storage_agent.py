@@ -146,7 +146,7 @@ def test_operations_refused_while_target_not_off(server, fake_export,
     s = server
     writable(s, monkeypatch)
     s.storage_to_target()
-    s.state.set_power(status=status)
+    s.state.power_status = status
     calls = list(s.storage_service.driver.calls)
     for name, call in operations(s):
         with pytest.raises(RuntimeError, match=POWERED):
@@ -157,13 +157,33 @@ def test_operations_refused_while_target_not_off(server, fake_export,
     assert fake_export == []
 
 
+def test_operations_refused_while_power_busy(server, fake_export,
+                                             monkeypatch):
+    """The target is off but a power operation is running (it may be
+    powering the target on)."""
+    s = server
+    writable(s, monkeypatch)
+    s.storage_to_target()
+    assert s.state.power_status == CONSTS.POWER.OFF
+    s.state.power_busy = True
+    calls = list(s.storage_service.driver.calls)
+    try:
+        for name, call in operations(s):
+            with pytest.raises(RuntimeError,
+                               match='being powered on or off'):
+                call()
+    finally:
+        s.state.power_busy = False
+    assert s.storage_service.driver.calls == calls
+
+
 def test_operations_allowed_while_target_off(server, fake_nbd, fake_export,
                                              monkeypatch, tmp_path):
     s = server
     writable(s, monkeypatch)
     (tmp_path / 'fs' / 'fake-primaryp1').mkdir(parents=True)
     (tmp_path / 'fs' / 'fake-primaryp1' / 'x').write_bytes(b'x')
-    assert s.state.snapshot().power.status == CONSTS.POWER.OFF
+    assert s.state.power_status == CONSTS.POWER.OFF
     for name, call in operations(s):
         result = call()
         if name == 'open':
@@ -184,7 +204,7 @@ def test_hotplug_storage_always_usable(hotplug, fake_nbd, fake_export,
     (tmp_path / 'fs' / 'fake-primaryp1' / 'x').write_bytes(b'x')
     assert s.target_on() is True
     for status in (CONSTS.POWER.ON, CONSTS.POWER.UNSURE):
-        s.state.set_power(status=status)
+        s.state.power_status = status
         for name, call in operations(s):
             result = call()
             if name == 'open':
@@ -555,7 +575,7 @@ def test_no_lock_held_during_storage_operations(server, fake_nbd,
         original = getattr(s.storage_service.driver, call)
 
         def checked(original=original):
-            held.append(s.state.held())
+            held.append(s.state._mutex.locked())
             return original()
         monkeypatch.setattr(s.storage_service.driver, call, checked)
     s.storage_mount(session=OWNER)

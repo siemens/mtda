@@ -16,7 +16,7 @@ import time
 # Local imports
 import mtda.constants as CONSTS
 from mtda.exceptions import PowerError
-from mtda.state import Busy, Op, POWER_KEY, idle_deadline, target_status
+from mtda.state import Busy, OperationLock, idle_deadline, target_status
 
 # longest wait for a power operation in progress when the agent stops
 STOP_TIMEOUT = 30
@@ -75,11 +75,11 @@ class TargetHooks:
     end of each start or stop and when a change made outside of the agent
     is detected: it only reports. refresh_target() is called to detect
     such changes (periodically and before the target is switched): it may
-    not wait for reservations of the agent state.
+    not wait for the operation lock of the power of the target.
 
-    Hooks are run without any lock held, while the power of the target is
-    reserved in the agent state (see mtda.state): other power operations
-    wait meanwhile. Hooks must not run power operations of the target
+    Hooks are run while the power of the target is busy (its operation
+    lock is held, see MachinePower): other power operations wait
+    meanwhile. Hooks must not run power operations of the target
     themselves (e.g. Server.target_*()): they are refused."""
 
     def before_target_start(self):
@@ -132,9 +132,11 @@ class MachinePower:
     physical machine without board outlets cannot be powered: it is
     assumed on.
 
-    Power operations reserve the power of the target in the agent state
-    (see mtda.state): other power operations wait meanwhile. The
-    lifecycle runs without any lock held. The shared storages attached to
+    Power operations hold the operation lock of the power (see
+    mtda.state.OperationLock): other power operations wait meanwhile, the
+    status poller skips its round. The status of the target is recorded
+    in the agent state (power_status, power_busy while an operation
+    runs). The shared storages attached to
     the target are locked by it through the hooks of their services (see
     mtda.services.storage), which refuse to start the target while a
     session holds one of them.
@@ -144,11 +146,6 @@ class MachinePower:
     listeners then learn the new status with target_changed(). The idle
     power off is driven by the sessions of the agent (see
     start_idle_countdown() and check_idle()), subscribed to by start()."""
-
-    OP_ON = Op.POWER_ON
-    OP_OFF = Op.POWER_OFF
-    OP_TOGGLE = Op.POWER_TOGGLE
-    key = POWER_KEY
 
     def __init__(self, server, machine):
         self.server = server
@@ -163,7 +160,8 @@ class MachinePower:
         # serializing the publications
         self._reported = None
         self._reporting = threading.Lock()
-        server.state.set_power_observer(self._observe)
+        # serializes the power operations of the target
+        self._op = OperationLock('power')
 
     def debug(self, level, msg):
         self.server.debug(level, msg)
@@ -214,7 +212,7 @@ class MachinePower:
         target_status()): the one reported by the backend (virtual
         machines) and those of the board outlets."""
         statuses = []
-        backend = self.server.state.snapshot().power.backend
+        backend = self.server.state.backend_status
         if backend is not None:
             statuses.append(backend)
         statuses.extend(service.status for service in self._board_outlets())
@@ -246,7 +244,7 @@ class MachinePower:
         except Exception as e:
             exception = e
         observed = self._backend_status()
-        self.server.state.set_power(backend=observed)
+        self.server.state.backend_status = observed
         if observed == status:
             return True
         msg = f'the target could not be switched {status.lower()}'
@@ -266,9 +264,9 @@ class MachinePower:
             fallback=CONSTS.DEFAULTS.POWER_TIMEOUT)) * 60)
 
         if not self.virtual:
-            state.set_power(backend=None)
-        elif state.snapshot().power.backend is None:
-            state.set_power(backend=CONSTS.POWER.UNSURE)
+            state.backend_status = None
+        elif state.backend_status is None:
+            state.backend_status = CONSTS.POWER.UNSURE
 
         if parser.has_section('scripts'):
             scripts = parser['scripts']
@@ -319,17 +317,21 @@ class MachinePower:
 
     # -- agent state ---------------------------------------------------------
 
-    def _state(self):
-        return self.server.state.snapshot().power
-
     def _set_status(self, status):
-        """Record status in the agent state and publish it if it changed,
-        returns whether it did (not if the power is reserved by another
-        thread)."""
-        changed = self.server.state.set_power(status=status)
-        if changed:
-            self._report(status, force=True)
-        return changed
+        """Record status in the agent state (and since when the target is
+        on) and publish it if it changed, returns whether it did."""
+        state = self.server.state
+        old = state.power_status
+        if status == old:
+            return False
+        if status == CONSTS.POWER.ON:
+            if old != CONSTS.POWER.ON or state.on_since is None:
+                state.on_since = time.monotonic()
+        elif status == CONSTS.POWER.OFF:
+            state.on_since = None
+        state.power_status = status
+        self._report(status, force=True)
+        return True
 
     def _report(self, status, force=False):
         """Publish TARGET <status> unless it was the last status published
@@ -340,30 +342,29 @@ class MachinePower:
             self._reported = status
             self.server.notify(CONSTS.EVENTS.TARGET, status)
 
-    def _reserve(self, op, session, transition):
-        """Reserve the power for op."""
-        return self.server.state.reserve(op, session, transition=transition)
+    def _run(self, action, session, act, timeout=None):
+        """Run act() (action, e.g. 'power on', describes it in messages)
+        with the power busy, returns its result. Raises Busy if another
+        operation holds it for too long and RuntimeError if the calling
+        thread holds it already (e.g. from a power script)."""
+        self._op.acquire(timeout, action=action)
+        state = self.server.state
+        state.power_busy = True
+        try:
+            return act()
+        finally:
+            state.power_busy = False
+            self._op.release()
 
-    def _run(self, op, session, transition, act):
-        """Reserve the power for op and run act(), returns its result."""
-        r = self._reserve(op, session, transition)
-        with r:
-            result = act()
-            r.commit()
-        return result
-
-    def _system_off(self, transition, timeout=None, refresh=False):
+    def _system_off(self, timeout=None, refresh=False):
         """Power the target off for the agent itself, returns whether it was.
         The status of the target is refreshed first if refresh (without
         reporting it: the listeners learn the status it ends with)."""
-        r = self.server.state.reserve(self.OP_OFF,
-                                      transition=transition, timeout=timeout)
-        with r:
+        def act():
             if refresh:
-                self.refresh()
-            result = self.stop_target()
-            r.commit()
-        return result
+                self._refresh_drivers()
+            return self.stop_target()
+        return self._run('power off', None, act, timeout)
 
     # -- life cycle ----------------------------------------------------------
 
@@ -385,13 +386,13 @@ class MachinePower:
         # publish the boot firmware of the machine (its initial value is
         # not reported as an event)
         if self.backend.supports_firmware:
-            self.server.state.set_power(firmware=self.backend.firmware())
+            self.server.state.firmware = self.backend.firmware()
 
         # start from a known state: the agent fails to start otherwise (to
         # be restarted once the power controller is reachable)
         if self.controllable:
             try:
-                result = self._system_off('powering off', refresh=True)
+                result = self._system_off(refresh=True)
             except Exception as e:
                 raise PowerError('the target could not be switched off: '
                                  f'{e}') from e
@@ -415,8 +416,7 @@ class MachinePower:
         # starting): failures are reported, the agent stops anyway
         if self.controllable:
             try:
-                result = self._system_off('powering off (stopping)',
-                                          timeout=STOP_TIMEOUT)
+                result = self._system_off(timeout=STOP_TIMEOUT)
                 reason = ''
             except Exception as e:
                 result, reason = False, f': {e}'
@@ -531,7 +531,7 @@ class MachinePower:
         return result
 
     def start_target(self):
-        """Start the target (with the power reserved): a failure stops it
+        """Start the target (with the power busy): a failure stops it
         completely (see stop_target()). Returns whether it was started."""
         if not self.controllable:
             return False
@@ -542,7 +542,7 @@ class MachinePower:
         return True
 
     def stop_target(self):
-        """Stop the target (with the power reserved): every step is run,
+        """Stop the target (with the power busy): every step is run,
         failures are reported. Returns whether it was stopped."""
         result = True
         try:
@@ -578,24 +578,35 @@ class MachinePower:
         self._changed(status)
         return result
 
-    def refresh(self):
+    def _refresh_drivers(self):
         """Record the current status of the backend (virtual machines) and
-        of the listeners (see TargetHooks.refresh_target()), skipping what
-        another thread is switching (see mtda.state.AgentState.record()).
-        If the power is not in transition, the power status of the target
-        is then derived from it (see outlet_changed())."""
+        of the listeners (see TargetHooks.refresh_target(); the power
+        outlets skip themselves while they are switched). The power status
+        of the target is not derived (see refresh())."""
         if self.virtual:
-            self.server.state.record(self.key, 'backend',
-                                     self._backend_status)
+            self.server.state.backend_status = self._backend_status()
         for listener in list(self._listeners):
             try:
                 listener.refresh_target()
             except Exception as e:
                 self.debug(1, f"power: {type(listener).__name__}."
                               f"refresh_target() failed: {_reason(e)}")
-        # the backend and the board outlets together (also unchanged: a
-        # change skipped during a power operation is learnt now)
-        self.outlet_changed()
+
+    def refresh(self):
+        """Record the changes made outside of the agent (see
+        _refresh_drivers()) and derive the power status of the target from
+        them (see _derive()), unless a power operation is in progress (the
+        round is then skipped: the operation sets the status)."""
+        if not self._op.try_acquire():
+            return
+        try:
+            self._refresh_drivers()
+            # the backend and the board outlets together (also unchanged: a
+            # change skipped during a power operation is learnt now)
+            status = self._derive_locked()
+        finally:
+            self._op.release()
+        self._outside(status)
 
     def _status_check(self):
         """Record the power changes made outside of the agent (see
@@ -606,21 +617,21 @@ class MachinePower:
             self.debug(1, f"power._status_check(): {_reason(e)}")
 
     def _current(self):
-        """Refresh the status of the target (with the power reserved) and
+        """Refresh the status of the target (with the power busy) and
         return it: a change made outside of the agent is recorded and
         reported first."""
-        self.refresh()
-        snapshot = self.server.state.snapshot()
+        self._refresh_drivers()
+        recorded = self.server.state.power_status
         status = target_status(self._board_statuses())
         if status is None:
-            return snapshot.power.status
-        if status != snapshot.power.status:
+            return recorded
+        if status != recorded:
             self._set_status(status)
             self._changed_outside(status)
         return status
 
     def _switch(self, status):
-        """Start or stop the target (with the power reserved), unless it
+        """Start or stop the target (with the power busy), unless it
         already is."""
         if self._current() == status:
             return True
@@ -633,7 +644,7 @@ class MachinePower:
         self.debug(3, "power.on()")
 
         self.server.session_ping(session)
-        result = self._run(self.OP_ON, session, 'powering on',
+        result = self._run('power on', session,
                            lambda: self._switch(CONSTS.POWER.ON))
         if result is None:
             result = False
@@ -646,7 +657,7 @@ class MachinePower:
         self.debug(3, "power.off()")
 
         self.server.session_ping(session)
-        result = self._run(self.OP_OFF, session, 'powering off',
+        result = self._run('power off', session,
                            lambda: self._switch(CONSTS.POWER.OFF))
         if result is None:
             result = False
@@ -658,9 +669,8 @@ class MachinePower:
         self.debug(3, "power.status()")
 
         # the status recorded so far, at once: an operation switching it is
-        # not waited for (its transition is shown in the agent state)
-        state = self._state()
-        result = CONSTS.POWER.UNSURE if state is None else state.status
+        # not waited for
+        result = self.server.state.power_status
 
         self.debug(3, f"power.status(): {result}")
         return result
@@ -679,7 +689,7 @@ class MachinePower:
             return CONSTS.POWER.UNSURE
 
         self.server.session_ping(session)
-        result = self._run(self.OP_TOGGLE, session, 'toggling', toggle)
+        result = self._run('toggle', session, toggle)
         if result is None:
             result = CONSTS.POWER.LOCKED
 
@@ -690,33 +700,46 @@ class MachinePower:
 
     def outlet_changed(self):
         """A board outlet reported a changed status (see
-        mtda.services.power.PowerService): unless a power operation is in
-        progress (it sets the status itself), the power status of the
-        target is derived again (see _board_statuses()); a change is
-        recorded, published and the listeners learn it (see _observe())."""
-        if self.server.state.snapshot().power.transition is not None:
-            return
-        status = target_status(self._board_statuses())
-        if status is None or status == self._state().status:
-            return
-        if self.server.state.set_power(status=status):
-            self._observe(status)
+        mtda.services.power.PowerService): the power status of the target
+        is derived again (see _derive())."""
+        self._derive()
 
-    def _observe(self, status):
-        """Power observer of the agent state (see
-        mtda.state.AgentState.set_power_observer()): the status of the
-        target was derived from a change of the backend or of the board
-        outlets. It is published and the listeners learn it, failures are
-        reported."""
+    def _derive(self):
+        """Derive the power status of the target from the backend and the
+        board outlets (see _derive_locked()), unless a power operation is
+        in progress (it sets the status itself, e.g. a power script
+        switching outlets)."""
+        if not self._op.try_acquire():
+            return
         try:
-            self._report(status)
+            status = self._derive_locked()
+        finally:
+            self._op.release()
+        self._outside(status)
+
+    def _derive_locked(self):
+        """Derive the power status of the target from the backend and the
+        board outlets (see _board_statuses(), with the operation lock
+        held): a change is recorded and published. Returns the new status,
+        None if it did not change."""
+        status = target_status(self._board_statuses())
+        if status is None or not self._set_status(status):
+            return None
+        return status
+
+    def _outside(self, status):
+        """The listeners learn status (see _changed_outside()) unless None,
+        failures are reported."""
+        if status is None:
+            return
+        try:
             self._changed_outside(status)
         except Exception as e:
-            self.server.error(f'power observer failed: {_reason(e)}')
+            self.server.error(f'power status change failed: {_reason(e)}')
 
     def _changed_outside(self, status):
         """The power status of the target changed outside of the agent
-        (see _observe(), already published): the listeners learn it."""
+        (already published): the listeners learn it."""
         self.debug(2, f"power status changed to {status} outside of the "
                       "agent")
         self._notify(status)
@@ -737,21 +760,24 @@ class MachinePower:
         result = backend.firmware()
         if mode is not None and mode != result:
             backend.check_firmware(mode)
-            r = self.server.state.reserve(Op.FIRMWARE, session,
-                                          transition='switching firmware')
-            before = self._state().firmware
+            state = self.server.state
+            self._op.acquire(action='switch firmware')
+            state.power_busy = True
+            before = state.firmware
             try:
-                with r:
-                    try:
-                        result = self._switch_firmware(backend, mode)
-                    except BaseException:
-                        # a later step (e.g. powering the target on again)
-                        # may have failed after the firmware was switched
-                        r.commit(**self._probe_firmware(backend))
-                        raise
-                    r.commit(firmware=result)
+                result = self._switch_firmware(backend, mode)
+                state.firmware = result
+            except BaseException:
+                # a later step (e.g. powering the target on again) may have
+                # failed after the firmware was switched
+                firmware = self._probe_firmware(backend)
+                if firmware is not None:
+                    state.firmware = firmware
+                raise
             finally:
-                after = self._state().firmware
+                state.power_busy = False
+                self._op.release()
+                after = state.firmware
                 if after is not None and after != before:
                     self.server.notify(CONSTS.EVENTS.FIRMWARE, after)
 
@@ -759,13 +785,12 @@ class MachinePower:
         return result
 
     def _probe_firmware(self, backend):
-        """Changes recording the firmware reported by backend in the power
-        of the target (none if it cannot tell)."""
+        """Firmware reported by backend (None if it cannot tell)."""
         try:
-            return {'firmware': backend.firmware()}
+            return backend.firmware()
         except Exception as e:
             self.debug(1, f"power.firmware(): {e}")
-            return {}
+            return None
 
     def _switch_firmware(self, backend, mode):
         result = backend.firmware()
@@ -787,7 +812,7 @@ class MachinePower:
         return self.server.is_lock_owner(session)
 
     def uptime(self):
-        on_since = self._state().on_since
+        on_since = self.server.state.on_since
         if on_since is None:
             return 0
         return time.monotonic() - on_since
@@ -830,7 +855,7 @@ class MachinePower:
         if time.time() < idle_deadline(snapshot):
             return
         try:
-            result = self._system_off('powering off (idle)', timeout=0)
+            result = self._system_off(timeout=0)
         except Busy:
             return
         except Exception as e:
