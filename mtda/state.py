@@ -10,8 +10,7 @@
 # ---------------------------------------------------------------------------
 #
 # The state of the resources the agent arbitrates between sessions: the
-# power of the target (and its boot firmware), the
-# shared storages (their location), the target lock, the idle
+# power of the target (and its boot firmware), the target lock, the idle
 # power off and whether the agent is stopping. It is described by
 # immutable snapshots (State); describe_state() describes a snapshot for
 # consumers. The state only arbitrates and stores: it publishes no event.
@@ -54,7 +53,7 @@ import math
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Dict, Optional
+from typing import Optional
 
 # Local imports
 import mtda.constants as CONSTS
@@ -79,13 +78,6 @@ class PowerState:
 
 
 @dataclass(frozen=True)
-class StorageState:
-    """A shared storage: where it is attached (location, see
-    mtda.services.storage)."""
-    location: str = CONSTS.STORAGE.UNKNOWN
-
-
-@dataclass(frozen=True)
 class IdleState:
     """Idle power off of the target: its timeout (seconds, 0 when
     disabled) and when the target is powered off (time.time(), None when
@@ -102,7 +94,6 @@ class State:
     changes create new ones (dataclasses.replace(), the dictionaries are
     replaced as well)."""
     power: PowerState = field(default_factory=PowerState)
-    storages: Dict[str, StorageState] = field(default_factory=dict)
     # target lock: session owning it, when it expires and why it was taken
     owner: Optional[Session] = None
     owner_deadline: Optional[float] = None
@@ -129,15 +120,6 @@ def what(name):
     if name in (None, CONSTS.STORAGE.DEFAULT, 'primary', 'storage'):
         return 'storage'
     return f"storage '{name}'"
-
-
-def storage_status_text(state, name):
-    """Status of the name storage as reported by the agent status: its
-    location, STORAGE.UNKNOWN if there is no such storage."""
-    storage = state.storages.get(name)
-    if storage is None:
-        return CONSTS.STORAGE.UNKNOWN
-    return storage.location
 
 
 def idle_deadline(state):
@@ -208,7 +190,8 @@ def _remaining(deadline, now):
 
 def describe_state(state, now=None):
     """JSON-serializable description of state for consumers: the power of
-    the target (uptime in seconds, None when off), the storages, the idle power off and the target lock
+    the target (uptime in seconds, None when off), the idle power off and
+    the target lock
     (remaining seconds at now, time.time() if None). Sessions are given
     by their name only."""
     now = time.time() if now is None else now
@@ -216,15 +199,12 @@ def describe_state(state, now=None):
     uptime = None
     if power.on_since is not None:
         uptime = max(0.0, time.monotonic() - power.on_since)
-    storages = {name: {'location': storage.location}
-                for name, storage in state.storages.items()}
     return {
         'power': {'status': power.status,
                   'transition': power.transition,
                   'uptime': uptime,
                   'backend': power.backend,
                   'firmware': power.firmware},
-        'storages': storages,
         'idle': {'timeout': state.idle.timeout,
                  'remaining': _remaining(idle_deadline(state), now)},
         'lock': {'owner': _name(state.owner),
@@ -358,20 +338,6 @@ def with_resource(state, key, **changes):
     return dataclasses.replace(state, power=new)
 
 
-def with_storage(state, name, **changes):
-    """state with changes made to the name storage (if there is one and
-    they change it)."""
-    current = state.storages.get(name)
-    if current is None:
-        return state
-    new = dataclasses.replace(current, **changes)
-    if new == current:
-        return state
-    items = dict(state.storages)
-    items[name] = new
-    return dataclasses.replace(state, storages=items)
-
-
 def involved(state, op, name=None):
     """Keys of the resources involved in op: the power of the target for
     power operations (the power outlets serialize their operations
@@ -457,9 +423,6 @@ class AgentState:
     poller may not (see record()). A holder reserving one of its own
     resources again (e.g. a power script powering the target on) gets an
     error instead of deadlocking on itself.
-
-    The shared storages are never reserved: the state only records where
-    they are (set_storage(), see mtda.services.storage).
 
     The state publishes no event: the owner of a change publishes it
     (the setters return whether they changed the state, see
@@ -603,40 +566,6 @@ class AgentState:
         changed (applied and different). on_since follows the status unless
         given."""
         return self._set(POWER_KEY, changes)
-
-    def set_storage(self, name, **changes):
-        """Change the name storage (location), never waits.
-        Returns whether it was changed."""
-        changed = []
-
-        def change(state):
-            new = with_storage(state, name, **changes)
-            if new is not state:
-                changed.append(True)
-            return new
-        self.update(change)
-        return bool(changed)
-
-    def register_storage(self, name, location=None):
-        """Register the name storage (or update its location if given)."""
-        def change(state):
-            current = state.storages.get(name)
-            if current is None:
-                current = StorageState()
-            storage = dataclasses.replace(
-                current, location=location or current.location)
-            items = dict(state.storages)
-            items[name] = storage
-            return dataclasses.replace(state, storages=items)
-        self.update(change)
-
-    def retain_storages(self, names):
-        """Forget the storages not in names."""
-        names = set(names)
-        self.update(lambda state: dataclasses.replace(
-            state, storages={name: storage
-                             for name, storage in state.storages.items()
-                             if name in names}))
 
     def set_stopping(self, stopping=True):
         """Record that the agent is stopping."""

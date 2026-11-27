@@ -378,7 +378,7 @@ def _gadget_with_medium(server, tmp_path, monkeypatch, hotplug=True):
     storage = UsbStorage(server.driver_ctx, str(medium))
     storage.hotplug = hotplug
     attach_storage(server, storage)
-    server.state.set_storage('primary', location=CONSTS.STORAGE.ON_TARGET)
+    server.storage_services['primary'].location = CONSTS.STORAGE.ON_TARGET
     attach_network(server, Function(server.driver_ctx, []))
     server.network_service.driver.setup()
     gadget = attach_gadget(server)
@@ -424,7 +424,7 @@ def test_power_on_with_medium(running_server, tmp_path, monkeypatch,
 
     monkeypatch.setattr(usb, 'write', write)
     assert storage.usb.set_medium(False) is True
-    s.state.set_storage('primary', location=CONSTS.STORAGE.ON_HOST)
+    s.storage_services['primary'].location = CONSTS.STORAGE.ON_HOST
     if reverse:
         # the storage services follow the other services: the medium is
         # still chosen before the gadget is installed

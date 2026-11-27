@@ -766,7 +766,6 @@ class Server:
 
         # drivers, then the services owning them
         self._build_services(self.machine.load(parser))
-        self.state.retain_storages(self.storage_services)
         if parser.has_section('environment'):
             self.load_environment(parser)
         for service in self.services:

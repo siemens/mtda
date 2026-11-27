@@ -15,23 +15,17 @@ import pytest
 import mtda.constants as CONSTS
 from mtda.session_id import Session
 from mtda.state import (Busy, IdleState, Op, PowerState, State,
-                        StorageState, describe_state, idle_deadline,
-                        involved, storage_status_text, target_status,
-                        with_storage)
+                        describe_state, idle_deadline, involved,
+                        target_status)
 
 ON, OFF, UNSURE = CONSTS.POWER.ON, CONSTS.POWER.OFF, CONSTS.POWER.UNSURE
-HOST, TARGET = CONSTS.STORAGE.ON_HOST, CONSTS.STORAGE.ON_TARGET
 ALICE = Session('alice')
 BOB = Session('bob')
 
 
-def make(power=OFF, location=HOST, owner=None, stopping=False,
-         name='storage'):
-    """State with the power of the target and a single storage."""
-    return State(power=PowerState(power),
-                 storages={name: StorageState(location)},
-                 owner=owner,
-                 stopping=stopping)
+def make(power=OFF, owner=None, stopping=False):
+    """State with the power of the target."""
+    return State(power=PowerState(power), owner=owner, stopping=stopping)
 
 
 def test_involved():
@@ -43,15 +37,6 @@ def test_involved():
         assert involved(state, op) == (('power',),)
 
 
-def test_with_storage():
-    state = make()
-    assert with_storage(state, 'storage', location=TARGET).storages[
-        'storage'] == StorageState(TARGET)
-    # unchanged or unknown: the same state
-    assert with_storage(state, 'storage', location=HOST) is state
-    assert with_storage(state, 'missing', location=TARGET) is state
-
-
 def test_describe_state():
     import json
     import time
@@ -59,8 +44,6 @@ def test_describe_state():
     state = State(
         power=PowerState(ON, on_since=time.monotonic() - 10,
                          backend=ON, firmware='efi'),
-        storages={'storage': StorageState(HOST),
-                  'data': StorageState(TARGET)},
         owner=alice, owner_deadline=1100, owner_reason='flashing',
         idle=IdleState(timeout=60, deadline=500))
     described = describe_state(state, now=1000)
@@ -69,9 +52,6 @@ def test_describe_state():
     assert described == {
         'power': {'status': ON, 'transition': None, 'backend': ON,
                   'firmware': 'efi'},
-        'storages': {
-            'storage': {'location': HOST},
-            'data': {'location': TARGET}},
         # locked: the timeout after the end of the lock
         'idle': {'timeout': 60, 'remaining': 160},
         'lock': {'owner': 'alice', 'remaining': 100, 'reason': 'flashing'},
@@ -90,17 +70,10 @@ def test_describe_empty_state():
     assert described == {
         'power': {'status': UNSURE, 'transition': None, 'uptime': None,
                   'backend': None, 'firmware': None},
-        'storages': {},
         'idle': {'timeout': 0, 'remaining': None},
         'lock': {'owner': None, 'remaining': None, 'reason': None},
         'stopping': False}
     assert json.loads(json.dumps(described)) == described
-
-
-def test_storage_status_text():
-    assert storage_status_text(make(), 'storage') == HOST
-    assert storage_status_text(make(location=TARGET), 'storage') == TARGET
-    assert storage_status_text(make(), 'missing') == CONSTS.STORAGE.UNKNOWN
 
 
 # -- AgentState ---------------------------------------------------------------
@@ -112,8 +85,6 @@ def agent():
     from mtda.state import AgentState
     agent = AgentState()
     agent.set_power(status=OFF)
-    agent.register_storage('storage', location=HOST)
-    agent.register_storage('data', location=HOST)
     return agent
 
 
@@ -157,20 +128,6 @@ def test_abort_clears_transitions(agent):
     assert agent.snapshot().power.transition is None
     with agent.reserve(Op.POWER_ON, ALICE, timeout=0) as r:
         r.abort()
-
-
-def test_set_storage(agent):
-    """Storages are never reserved: they are changed at once."""
-    unknown = CONSTS.STORAGE.UNKNOWN
-    assert agent.set_storage('storage', location=unknown) is True
-    assert agent.set_storage('storage', location=unknown) is False
-    assert agent.set_storage('missing', location=unknown) is False
-    with agent.reserve(Op.POWER_ON, ALICE):
-        thread, result = in_thread(
-            lambda: agent.set_storage('storage', location=TARGET))
-        thread.join(5)
-        assert result == [True]
-    assert agent.snapshot().storages['storage'] == StorageState(TARGET)
 
 
 def test_waiting_operation_proceeds_after_commit(agent):
@@ -399,14 +356,7 @@ def test_lock_release_keeps_later_idle_deadline(agent):
     assert agent.snapshot().idle.deadline == 1000
 
 
-def test_registration(agent):
-    agent.register_storage('storage', location=TARGET)
-    # registered again: the location is kept unless given
-    agent.register_storage('storage')
-    state = agent.snapshot()
-    assert state.storages['storage'] == StorageState(TARGET)
-    agent.retain_storages(['data'])
-    assert list(agent.snapshot().storages) == ['data']
+def test_stopping(agent):
     agent.set_stopping()
     assert agent.snapshot().stopping is True
 

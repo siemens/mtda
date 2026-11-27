@@ -25,8 +25,8 @@ def server(running_server):
     s = running_server
     attach_storage(s, FakeStorage(s.driver_ctx))
     attach_storage(s, FakeStorage(s.driver_ctx), 'data')
-    s.state.set_storage('primary', location=CONSTS.STORAGE.ON_HOST)
-    s.state.set_storage('data', location=CONSTS.STORAGE.ON_TARGET)
+    s.storage_services['primary'].location = CONSTS.STORAGE.ON_HOST
+    s.storage_services['data'].location = CONSTS.STORAGE.ON_TARGET
     return s
 
 
@@ -64,7 +64,7 @@ def test_storage_location_in_state(server):
         return _components(server)[('storage', 'primary')]['state']
 
     assert state() == 'HOST'
-    server.state.set_storage('primary', location='TARGET')
+    server.storage_services['primary'].location = 'TARGET'
     assert state() == 'TARGET'
 
 
