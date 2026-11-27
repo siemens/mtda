@@ -98,6 +98,7 @@ SPDX-License-Identifier: MIT
       .th .ctl button { background: none; border: none; color: var(--mk-muted); cursor: pointer; width: 24px; height: 22px; padding: 0; border-radius: 4px; display: flex; align-items: center; justify-content: center; }
       .th .ctl button:hover { background: var(--mk-surface); color: var(--mk-fg); }
       .th .ctl button i { font-size: 16px; }
+      .th .ctl button:disabled { opacity: .35; cursor: not-allowed; background: none; color: var(--mk-muted); }
       .th .tty { display: flex; }
       .th .tty button { width: 22px; font: 600 10px monospace; }
       .th .tty button.active { color: var(--mk-accent); background: rgba(59,158,255,.12); }
@@ -2175,6 +2176,296 @@ SPDX-License-Identifier: MIT
           ? `mem <b>${formatGiB(u)}</b> / ${formatGiB(t)} GiB`
           : 'mem <b>—</b>';
       }
+
+      /* ---------------- python ---------------- */
+      function loadScript(src) {
+        return new Promise((resolve, reject) => {
+          const s = document.createElement('script');
+          s.src = src;
+          s.onload = resolve;
+          s.onerror = () => reject(new Error('cannot load ' + src));
+          document.head.appendChild(s);
+        });
+      }
+
+      // Python REPL (pyodide) in the tile <tile>
+      class PythonTerminal {
+        constructor(tile) {
+          this.tile = tile;
+          this.pyodide = null;
+          this.terminal = null;
+          this.ready = false;
+          this.currentLine = '';
+          this.history = [];
+          this.historyIndex = 0;
+          this.multiLineMode = false;
+          this.multiLineBuffer = [];
+
+          this.initTerminal(tile.body.querySelector('.mtda-terminal'));
+          this.terminal.write('Loading Python…\r\n');
+          this.initPyodide();
+        }
+
+        initTerminal(container) {
+          this.terminal = new Terminal({
+            convertEol: true,
+            cursorBlink: true,
+            fontSize: 14,
+            fontFamily: 'Menlo, Monaco, "Courier New", monospace',
+            theme: {
+              background: '#000000',
+              foreground: '#f8f8f8',
+              cursor: '#f8f8f8'
+            }
+          });
+
+          this.fitAddon = new FitAddon.FitAddon();
+          this.terminal.loadAddon(this.fitAddon);
+          fitTerminal(this.terminal, this.fitAddon, container);
+          this.tile.el.addEventListener('mousedown', () => setTimeout(() => this.terminal.focus()));
+
+          this.terminal.onKey(({ key, domEvent }) => {
+            // keys typed while Python loads are dropped
+            if (!this.ready) {
+              return;
+            }
+            const printable = !domEvent.altKey && !domEvent.ctrlKey && !domEvent.metaKey;
+
+            // domEvent.key, not keyCode: for characters xterm may pass the
+            // keypress event, whose keyCode is the character code ('(' = 40)
+            if (domEvent.key === 'Enter') {
+              this.handleEnter();
+            } else if (domEvent.key === 'Backspace') {
+              if (this.currentLine.length > 0) {
+                this.currentLine = this.currentLine.slice(0, -1);
+                this.terminal.write('\b \b');
+              }
+            } else if (domEvent.key === 'ArrowUp') {
+              this.handleHistory('up');
+            } else if (domEvent.key === 'ArrowDown') {
+              this.handleHistory('down');
+            } else if (domEvent.key === 'Tab') {
+              domEvent.preventDefault();
+              this.handleTab();
+            } else if (printable && key.length === 1 && key >= ' ') {
+              this.currentLine += key;
+              this.terminal.write(key);
+            }
+          });
+        }
+
+        async initPyodide() {
+          try {
+            await loadScript('./pyodide/pyodide.js');
+            this.putc = (c) => this.terminal.write(new Uint8Array([c]));
+            this.pyodide = await loadPyodide();
+            this.pyodide.setStdout({ raw: (c) => this.putc(c) });
+            this.pyodide.setStderr({ raw: (c) => this.putc(c) });
+
+            // pytest (with its dependencies) and pygments ship with pyodide
+            await this.pyodide.loadPackage(['pytest', 'pygments']);
+
+            await this.setupPython();
+            await this.setupPytest();
+            this.ready = true;
+            this.showPrompt();
+            this.initUpload();
+          } catch (error) {
+            this.terminal.write(`\x1b[31mError loading Python: ${error.message}\x1b[0m\r\n`);
+          }
+        }
+
+        async setupPython() {
+          try {
+            this.pyodide.FS.mkdir('/opt');
+            const response = await fetch('./assets/www.py');
+            if (!response.ok) {
+                throw new Error(`HTTP error! status: ${response.status}`);
+            }
+            const pythonCode = await response.text();
+            await this.pyodide.runPythonAsync(pythonCode);
+          } catch (error) {
+            console.error('Failed to load Python code:', error);
+          }
+        }
+
+        async setupPytest() {
+          try {
+            this.pyodide.FS.mkdir('/opt/mtda');
+            this.pyodide.FS.writeFile('/opt/mtda/__init__.py', '');
+
+            const modules = [ "asyncio", "pytest" ];
+            for (const module of modules) {
+              var response = await fetch(`./assets/${module}.py`);
+              if (!response.ok) {
+                throw new Error(`Could not fetch ${module}.py: ${response.status}`);
+              }
+              var pythonCode = await response.text();
+              this.pyodide.FS.writeFile(`/opt/mtda/${module}.py`, pythonCode);
+            }
+          } catch (error) {
+            console.error('Failed to load Python code:', error);
+          }
+        }
+
+        showPrompt() {
+          this.terminal.write(this.multiLineMode ? '... ' : '>>> ');
+          this.currentLine = '';
+        }
+
+        async handleEnter() {
+          this.terminal.write('\r\n');
+          const trimmed = this.currentLine.trim();
+
+          if (this.multiLineMode) {
+            if (trimmed === '') {
+              // Empty line: try to execute the multi-line block
+              const code = this.multiLineBuffer.join('\n');
+              try {
+                const result = await this.pyodide.runPythonAsync(code);
+                if (result !== undefined) {
+                  this.terminal.write(`${result}\r\n`);
+                }
+              } catch (error) {
+                this.terminal.write(`\x1b[31m${error.message}\x1b[0m\r\n`);
+              }
+              this.multiLineMode = false;
+              this.multiLineBuffer = [];
+            } else {
+              // Still building the multi-line block
+              this.multiLineBuffer.push(this.currentLine);
+            }
+            this.showPrompt();
+            return;
+          }
+
+          if (trimmed !== '') {
+            this.history.push(this.currentLine);
+            this.historyIndex = this.history.length;
+            this.multiLineBuffer = [this.currentLine];
+
+            const code = this.multiLineBuffer.join('\n');
+            if (await this.isIncomplete(code)) {
+              this.multiLineMode = true;
+            } else {
+              try {
+                const result = await this.pyodide.runPythonAsync(code);
+                if (result !== undefined) {
+                  this.terminal.write(`${result}\r\n`);
+                }
+              } catch (error) {
+                this.terminal.write(`\x1b[31m${error.message}\x1b[0m\r\n`);
+              }
+              this.multiLineBuffer = [];
+            }
+          }
+
+          this.showPrompt();
+        }
+
+        async isIncomplete(code) {
+          try {
+            return await this.pyodide.runPythonAsync(`
+              import codeop
+              compiled = codeop.compile_command("""${code}""", symbol="exec")
+              compiled is None
+            `);
+          } catch (e) {
+            return false;
+          }
+        }
+
+        handleHistory(direction) {
+          if (direction === 'up' && this.historyIndex > 0) {
+            this.historyIndex--;
+          } else if (direction === 'down' && this.historyIndex < this.history.length) {
+            this.historyIndex++;
+          }
+
+          while (this.currentLine.length > 0) {
+            this.terminal.write('\b \b');
+            this.currentLine = this.currentLine.slice(0, -1);
+          }
+
+          if (this.historyIndex < this.history.length) {
+            this.currentLine = this.history[this.historyIndex];
+            this.terminal.write(this.currentLine);
+          }
+        }
+
+        async handleTab() {
+          const text = this.currentLine.split(' ').pop();
+          if (text) {
+            try {
+              const completions = JSON.parse(
+                await this.pyodide.runPythonAsync(`get_completions("${text}")`)
+              );
+
+              if (completions.length === 1) {
+                const completion = completions[0].slice(text.length);
+                this.currentLine += completion;
+                this.terminal.write(completion);
+              } else if (completions.length > 1) {
+                this.terminal.write('\r\n');
+                this.terminal.write(completions.join('  '));
+                this.terminal.write('\r\n');
+                this.showPrompt();
+                this.terminal.write(this.currentLine);
+              }
+            } catch (error) {
+              console.error('Tab completion error:', error);
+            }
+          }
+        }
+
+        // the upload button of the tile header extracts a ZIP to /user
+        initUpload() {
+          const fileInput = this.tile.el.querySelector('.py-upload-input');
+          const button = this.tile.el.querySelector('.py-upload');
+
+          fileInput.addEventListener('change', async (event) => {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            try {
+              const arrayBuffer = await file.arrayBuffer();
+              const fileName = file.name;
+              const tmpFile = `/tmp/${fileName}`;
+
+              await this.pyodide.runPythonAsync('init_user_workspace()');
+              this.pyodide.FS.writeFile(tmpFile, new Uint8Array(arrayBuffer), { encoding: 'binary' });
+              await this.pyodide.unpackArchive(this.pyodide.FS.readFile(tmpFile), 'zip', { extractDir: '/user' });
+              this.pyodide.FS.unlink(tmpFile);
+              this.terminal.write(`\r\n\x1b[32m${fileName} Uploaded and extracted to /user\x1b[0m\r\n`);
+            } catch (err) {
+              this.terminal.write(`\r\n\x1b[31mFailed to extract zip: ${err.message}\x1b[0m\r\n`);
+            } finally {
+              this.showPrompt();
+              fileInput.value = '';
+            }
+          });
+
+          button.onclick = () => fileInput.click();
+          button.disabled = false;
+        }
+      }
+
+      const pythonTile = makeTile('python', 'Python', 'code', {
+        ctl: '<button class="py-upload" title="Upload ZIP to /user" disabled><i class="material-icons">upload</i></button>' +
+             '<input type="file" class="py-upload-input" accept=".zip" hidden>',
+        bodyClass: 'black'
+      });
+      pythonTile.body.innerHTML = '<div class="mtda-terminal"></div>';
+
+      // pyodide is large: it is only loaded once the tile is shown (a
+      // tile not shown is parked in a hidden element)
+      let python = null;
+      const pythonShown = new ResizeObserver(() => {
+        if (python || !pythonTile.body.clientWidth || !pythonTile.body.clientHeight) return;
+        pythonShown.disconnect();
+        python = new PythonTerminal(pythonTile);
+      });
+      pythonShown.observe(pythonTile.body);
 
       /* ---------------- bar buttons ---------------- */
       $('s-lock').onclick = () => reveal('control');
