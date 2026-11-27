@@ -501,10 +501,8 @@ def test_reserve_sets_transitions(agent):
 
 def test_commit_publishes_events_outside_lock(agent):
     with agent.reserve(Op.POWER_ON, ALICE) as r:
-        r.emit('STORAGE', 'storage OPENED')
         r.commit(status=ON)
     assert agent.server.events == [
-        ('STORAGE', 'storage OPENED', False),
         ('TARGET', 'ON', False),
         ('STORAGE', 'storage LOCKED target is on', False)]
 

@@ -630,32 +630,16 @@ class Reservation:
     Changes of the other reserved resources may be made meanwhile by the
     thread holding the reservation (AgentState.set_*()), e.g. the
     location of the storages attached to the target when it is powered
-    on."""
+    on. The holder reads the state with AgentState.snapshot(), checks
+    further operations with AgentState.check() and publishes events
+    describing its actions itself (before commit() so that they precede
+    the events derived from the committed changes)."""
 
-    def __init__(self, agent_state, op, keys, session, name):
+    def __init__(self, agent_state, op, keys):
         self.op = op
         self.keys = keys
-        self.session = session
-        self.name = name
         self._agent_state = agent_state
-        self._events = []
         self._ended = False
-
-    @property
-    def state(self):
-        """Current snapshot of the state."""
-        return self._agent_state.snapshot()
-
-    def check(self, op, force=False):
-        """Raise Denied if op may not be run (by the session of the
-        reservation) in the current state, e.g. once a toggle knows what it
-        is about to do."""
-        self._agent_state.check(op, self.session, self.name, force)
-
-    def emit(self, kind, info):
-        """Publish an event describing an action once the reservation ends
-        (before the events derived from its changes)."""
-        self._events.append((kind, info))
 
     def commit(self, **changes):
         """Apply changes to the main resource and end the reservation."""
@@ -670,7 +654,7 @@ class Reservation:
             raise RuntimeError(f'{self.op.value}: the reservation already '
                                'ended')
         self._ended = True
-        self._agent_state._release(self, changes, self._events)
+        self._agent_state._release(self, changes)
 
     def __enter__(self):
         return self
@@ -1023,9 +1007,9 @@ class AgentState:
                     self._holders[key] = me
             # transitions are not reported
             self._state = state
-        return Reservation(self, op, keys, session, name)
+        return Reservation(self, op, keys)
 
-    def _release(self, reservation, changes, events):
+    def _release(self, reservation, changes):
         """End reservation, applying changes to its main resource."""
         with self._cond:
             state = self._state
@@ -1034,7 +1018,6 @@ class AgentState:
                 self._holders.pop(key, None)
             if changes and reservation.keys:
                 state = with_resource(state, reservation.keys[0], **changes)
-            self._events.extend(events)
             self._apply(state)
         self._publish()
 

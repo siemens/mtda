@@ -407,8 +407,7 @@ class StorageService(InstanceService):
         the result of setup() and the resources."""
         resources = LeaseResources(kind, session)
         try:
-            if r.state.storages[self.name].location != \
-                    CONSTS.STORAGE.ON_HOST:
+            if self._state().location != CONSTS.STORAGE.ON_HOST:
                 if self._attach_to(CONSTS.STORAGE.ON_HOST) is not True:
                     raise RuntimeError('shared storage could not be attached '
                                        'to the host')
@@ -436,8 +435,8 @@ class StorageService(InstanceService):
             self._cleanup(lease)
             self._lease = None
             if reason:
-                r.emit(CONSTS.EVENTS.STORAGE, f'{self.name} '
-                       f'{CONSTS.STORAGE.RELEASED} {lease.kind} {reason}')
+                # before the commit: RELEASED precedes the derived UNLOCKED
+                self.event(CONSTS.STORAGE.RELEASED, f'{lease.kind} {reason}')
             r.commit(lease=None)
         lease.done.set()
         self.debug(2, f"storage.lease(): {lease.kind} by {lease.session} "
