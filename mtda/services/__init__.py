@@ -44,10 +44,13 @@ class Service(TargetHooks):
     its drivers, given to its constructor by the agent (see drivers), and
     forwards the hooks to them after its own logic. Besides their
     drivers, they only use resources of the agent (sessions, events,
-    agent state...). The state arbitrated between sessions (power, shared
-    storages and their leases, target lock) is kept in the agent state
-    (mtda.state): its rules decide what may be done and its single lock
-    is never held while drivers are called. Power scripts and device
+    agent state...). The state shared between sessions (power, outlets,
+    location and holder of the shared storages, target lock) is kept in
+    the agent state (mtda.state): it serializes the operations on the
+    power and outlets and stores the state, its single lock is never held
+    while drivers are called. The storage services lock their storage
+    themselves (see mtda.services.storage) and each service publishes
+    the events of what it changed (see publish()). Power scripts and device
     scripts (mtda.scripts) are not services: they use the API of the
     agent like clients do."""
 
