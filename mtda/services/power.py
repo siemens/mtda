@@ -171,11 +171,10 @@ class PowerService(InstanceService):
                                          transition=transition)
 
     def _run(self, op, session, transition, act):
-        """Reserve the outlet for op and run act(reservation), returns its
-        result."""
+        """Reserve the outlet for op and run act(), returns its result."""
         r = self._reserve(op, session, transition)
         with r:
-            result = act(r)
+            result = act()
             r.commit()
         return result
 
@@ -185,7 +184,7 @@ class PowerService(InstanceService):
 
         self.ping(session)
         result = self._run(self.OP_ON, session, 'powering on',
-                           lambda r: self._switch_reported(CONSTS.POWER.ON))
+                           lambda: self._switch_reported(CONSTS.POWER.ON))
         if result is None:
             result = False
 
@@ -198,7 +197,7 @@ class PowerService(InstanceService):
 
         self.ping(session)
         result = self._run(self.OP_OFF, session, 'powering off',
-                           lambda r: self._switch_reported(CONSTS.POWER.OFF))
+                           lambda: self._switch_reported(CONSTS.POWER.OFF))
         if result is None:
             result = False
 
@@ -219,7 +218,7 @@ class PowerService(InstanceService):
     def toggle(self, session=None):
         self.debug(3, "power.toggle()")
 
-        def toggle(r):
+        def toggle():
             self._record_status()
             status = self._status()
             if status == CONSTS.POWER.OFF:
@@ -252,7 +251,7 @@ class PowerService(InstanceService):
         op = self.OP_ON if status == CONSTS.POWER.ON else self.OP_OFF
         try:
             result = self._run(op, None, 'following the target',
-                               lambda r: self._switch(status))
+                               lambda: self._switch(status))
         except (Busy, Denied) as e:
             self.debug(1, f"power.follow(): {e}")
             raise PowerError(self._failed(status)) from e

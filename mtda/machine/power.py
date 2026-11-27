@@ -309,11 +309,10 @@ class MachinePower:
         return self.server.state.reserve(op, session, transition=transition)
 
     def _run(self, op, session, transition, act):
-        """Reserve the power for op and run act(reservation), returns its
-        result."""
+        """Reserve the power for op and run act(), returns its result."""
         r = self._reserve(op, session, transition)
         with r:
-            result = act(r)
+            result = act()
             r.commit()
         return result
 
@@ -596,7 +595,7 @@ class MachinePower:
 
         self.server.session_ping(session)
         result = self._run(self.OP_ON, session, 'powering on',
-                           lambda r: self._switch(CONSTS.POWER.ON))
+                           lambda: self._switch(CONSTS.POWER.ON))
         if result is None:
             result = False
 
@@ -609,7 +608,7 @@ class MachinePower:
 
         self.server.session_ping(session)
         result = self._run(self.OP_OFF, session, 'powering off',
-                           lambda r: self._switch(CONSTS.POWER.OFF))
+                           lambda: self._switch(CONSTS.POWER.OFF))
         if result is None:
             result = False
 
@@ -630,11 +629,11 @@ class MachinePower:
     def toggle(self, session=None):
         self.debug(3, "power.toggle()")
 
-        def toggle(r):
+        def toggle():
             status = self._current()
             if status == CONSTS.POWER.OFF:
                 # the rules of a power on apply
-                r.check(self.OP_ON)
+                self.server.state.check(self.OP_ON, session)
                 if self.start_target() is True:
                     return CONSTS.POWER.ON
             elif status == CONSTS.POWER.ON:
