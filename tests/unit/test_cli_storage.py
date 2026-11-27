@@ -336,42 +336,51 @@ def test_mount_local_background(client, monkeypatch):
 def test_umount_remote(client, monkeypatch):
     from mtda.tunnel import LocalMount
     monkeypatch.setattr(LocalMount, 'load', lambda agent, storage: None)
-    client.results.update(storage_name='storage', storage_release=True)
+    client.results.update(storage_name='storage', storage_unmount=True)
     result = invoke(['storage', 'umount'], client)
     assert result.exit_code == 0
-    assert client.calls[-1] == ('storage_release', (), {'name': 'storage'})
+    assert client.calls[-1] == ('storage_unmount', (), {'name': 'storage'})
 
 
-@pytest.mark.parametrize('verb,noun', [
-    ('umount', 'mounted'),
-    ('disconnect', 'connected'),
-])
-def test_release_not_attached(client, monkeypatch, verb, noun):
+def test_umount_not_mounted(client, monkeypatch):
     from mtda.tunnel import LocalMount
     monkeypatch.setattr(LocalMount, 'load', lambda agent, storage: None)
-    client.results.update(storage_name='storage', storage_release=False)
-    result = invoke(['storage', verb], client)
+    client.results.update(storage_name='storage', storage_unmount=False)
+    result = invoke(['storage', 'umount'], client)
     assert result.exit_code == 1
-    assert f"storage 'storage' is not {noun}" in result.stderr
+    assert "storage 'storage' is not mounted" in result.stderr
+    assert client.calls[-1] == ('storage_unmount', (), {'name': 'storage'})
 
 
+def test_disconnect_not_connected(client, monkeypatch):
+    from mtda.tunnel import LocalMount
+    monkeypatch.setattr(LocalMount, 'load', lambda agent, storage: None)
+    client.results.update(storage_name='storage', storage_unmount=True)
+    result = invoke(['storage', 'disconnect'], client)
+    assert result.exit_code == 1
+    assert "storage 'storage' is not connected" in result.stderr
+    # connections are local only: the agent is not asked to unmount
+    assert [c for c in client.calls if c[0] == 'storage_unmount'] == []
+
+
+@pytest.mark.parametrize('verb', ['umount', 'disconnect'])
 @pytest.mark.parametrize('force', [False, True])
-def test_umount_local(client, monkeypatch, force):
+def test_umount_local(client, monkeypatch, verb, force):
     from mtda.tunnel import LocalMount
     unmounted = []
     monkeypatch.setattr(LocalMount, 'load', lambda agent, storage: {})
     monkeypatch.setattr(LocalMount, 'unmount',
                         lambda agent, storage, force: unmounted.append(
                             (agent, storage, force)) or True)
-    client.results.update(storage_name='storage', storage_release=False)
-    argv = ['storage', 'umount', '-n', 'storage']
+    client.results.update(storage_name='storage', storage_unmount=False)
+    argv = ['storage', verb, '-n', 'storage']
     result = invoke(argv + (['--force'] if force else []), client)
     assert result.exit_code == 0
     assert unmounted == [('agent', 'storage', force)]
     assert ('storage_name', ('storage',), {}) in client.calls
-    # unmounted locally: the agent is not asked to release the storage
-    # (--force only kills the local mount process)
-    assert [c for c in client.calls if c[0] == 'storage_release'] == []
+    # unmounted locally: the agent mount is left alone (--force only kills
+    # the local mount process)
+    assert [c for c in client.calls if c[0] == 'storage_unmount'] == []
 
 
 @pytest.mark.parametrize('result,status', [

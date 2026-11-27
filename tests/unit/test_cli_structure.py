@@ -49,6 +49,12 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(shutil, 'which', lambda cmd: cmd)
     monkeypatch.setattr(mtda.tunnel.LocalMount, 'check_requirements',
                         lambda: None)
+    # the storage is mounted / connected locally (storage disconnect only
+    # acts on local connections)
+    monkeypatch.setattr(mtda.tunnel.LocalMount, 'load',
+                        lambda agent, storage: {})
+    monkeypatch.setattr(mtda.tunnel.LocalMount, 'unmount',
+                        lambda agent, storage, force=False: True)
     monkeypatch.setattr(mtda.tunnel.LocalVideoProxy, 'stop_proxy',
                         lambda agent: True)
     monkeypatch.setattr(background, 'run_detached',
@@ -61,7 +67,7 @@ def client(monkeypatch, tmp_path):
         console_list=[('serial', 'serial', True)], console_lines=0,
         console_wait=True, power_list=[], power_on=True, power_off=True,
         power_status='ON', storage_copy=(':b/a', 1), storage_layout=LAYOUT,
-        storage_list=[], storage_name='storage', storage_release=True,
+        storage_list=[], storage_name='storage', storage_unmount=True,
         storage_status=('HOST', False, 0), target_firmware='efi',
         target_lock=True, target_off=True, target_on=True,
         target_status='ON', target_unlock=True, target_uptime=0,
