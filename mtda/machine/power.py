@@ -563,9 +563,10 @@ class MachinePower:
     def refresh(self):
         """Record the current status of the backend (virtual machines) and
         of the listeners (see TargetHooks.refresh_target()), skipping what
-        another thread is switching (see mtda.state.AgentState.record()). The power status of the target is
-        derived from it by the agent state if the power is not in
-        transition."""
+        another thread is switching (see mtda.state.AgentState.record()).
+        If the power is not in transition, the agent state derives the
+        power status of the target from it and calls the power observer
+        when it changed (see _observe())."""
         if self.virtual:
             self.server.state.record(self.key, 'backend',
                                      self._backend_status)
