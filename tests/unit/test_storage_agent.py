@@ -51,8 +51,8 @@ def mountpoints(fake_nbd):
     return [m[1].split('/')[-1] for m in fake_nbd]
 
 
-def storage_state(s, name='primary'):
-    return s.state.snapshot().storages[name]
+def storage_location(s, name='primary'):
+    return s.storage_services[name].location
 
 
 def storage_events(s):
@@ -444,7 +444,7 @@ def test_power_on_unmounts_and_attaches_to_target(server, fake_nbd):
     assert s.storage_service._mount is None
     assert fake_nbd == []
     assert FakeAttachment.detached == FakeAttachment.attached
-    assert storage_state(s).location == CONSTS.STORAGE.ON_TARGET
+    assert storage_location(s) == CONSTS.STORAGE.ON_TARGET
     assert events == ['primary TARGET']
     with pytest.raises(RuntimeError, match=POWERED):
         s.storage_mount(session=OWNER)
@@ -461,7 +461,7 @@ def test_before_target_start_closes_driver(server, fake_nbd, monkeypatch):
     service.before_target_start()
     assert service._opened is False
     assert service._mount is None
-    assert storage_state(s).location == CONSTS.STORAGE.ON_TARGET
+    assert storage_location(s) == CONSTS.STORAGE.ON_TARGET
 
 
 def test_power_on_refused_if_not_attached(server, fake_nbd, monkeypatch,
@@ -479,7 +479,7 @@ def test_hotplug_storage_kept_on_power_on(hotplug, fake_nbd):
     s.storage_mount(session=OWNER)
     assert s.target_on() is True
     assert s.storage_service._mount is not None
-    assert storage_state(s).location == CONSTS.STORAGE.ON_HOST
+    assert storage_location(s) == CONSTS.STORAGE.ON_HOST
     assert run_with_timeout(s.target_off) is True
 
 
@@ -607,13 +607,13 @@ def test_raising_swap_records_unknown_location(server, fake_nbd,
             with pytest.raises(OSError, match=f'{what} failed'):
                 getattr(s, f'storage_{what}')()
         location = 'target' if what == 'to_target' else 'host'
-        assert storage_state(s).location == CONSTS.STORAGE.UNKNOWN
+        assert storage_location(s) == CONSTS.STORAGE.UNKNOWN
         assert f'cannot switch storage to {location}: {what} failed' in \
             capsys.readouterr().err
         # attached again: the location is recorded
         assert getattr(s, f'storage_{what}')() is True
     assert log == ['to_target', 'to_host']
-    assert storage_state(s).location == CONSTS.STORAGE.ON_HOST
+    assert storage_location(s) == CONSTS.STORAGE.ON_HOST
 
 
 def test_refused_swap_keeps_location(server, fake_nbd, monkeypatch):
@@ -621,7 +621,7 @@ def test_refused_swap_keeps_location(server, fake_nbd, monkeypatch):
     assert s.storage_to_host() is True
     monkeypatch.setattr(s.storage_service.driver, 'to_target', lambda: False)
     assert s.storage_to_target() is False
-    assert storage_state(s).location == CONSTS.STORAGE.ON_HOST
+    assert storage_location(s) == CONSTS.STORAGE.ON_HOST
 
 
 def test_mount_after_raising_to_host(server, fake_nbd, monkeypatch):
@@ -632,11 +632,11 @@ def test_mount_after_raising_to_host(server, fake_nbd, monkeypatch):
         with pytest.raises(OSError, match='to_host failed'):
             s.storage_mount(session=OWNER)
     assert s.storage_service._mount is None
-    assert storage_state(s).location == CONSTS.STORAGE.UNKNOWN
+    assert storage_location(s) == CONSTS.STORAGE.UNKNOWN
     assert fake_nbd == []
     # the next mount attaches it to the host
     s.storage_mount(session=OWNER)
-    assert storage_state(s).location == CONSTS.STORAGE.ON_HOST
+    assert storage_location(s) == CONSTS.STORAGE.ON_HOST
 
 
 def test_unknown_storage_attached_on_power_on(server, fake_nbd, monkeypatch):
@@ -649,7 +649,7 @@ def test_unknown_storage_attached_on_power_on(server, fake_nbd, monkeypatch):
     s.storage_service.driver.calls.clear()
     assert run_with_timeout(s.target_on) is True
     assert s.storage_service.driver.calls == ['to_target']
-    assert storage_state(s).location == CONSTS.STORAGE.ON_TARGET
+    assert storage_location(s) == CONSTS.STORAGE.ON_TARGET
 
 
 def test_power_on_raising_to_target(server, fake_nbd, monkeypatch, capsys):
@@ -660,7 +660,7 @@ def test_power_on_raising_to_target(server, fake_nbd, monkeypatch, capsys):
     # the start fails: the target is stopped again
     assert s.target_on() is False
     assert s.target_status() == CONSTS.POWER.OFF
-    assert storage_state(s).location == CONSTS.STORAGE.UNKNOWN
+    assert storage_location(s) == CONSTS.STORAGE.UNKNOWN
     assert 'cannot switch storage to target: to_target failed' in \
         capsys.readouterr().err
 
@@ -717,7 +717,7 @@ def test_open_attaches_to_host(server, fake_nbd, monkeypatch):
     writable(s, monkeypatch)
     s.storage_to_target()
     s.storage_open(4, session=OWNER)
-    assert storage_state(s).location == CONSTS.STORAGE.ON_HOST
+    assert storage_location(s) == CONSTS.STORAGE.ON_HOST
     assert s.storage_close(session=OWNER) is True
 
 

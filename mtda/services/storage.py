@@ -18,7 +18,6 @@ import mtda.constants as CONSTS
 from mtda.exceptions import MissingCowDeviceError, PowerError
 from mtda.blockdev import part_number
 from mtda.services import InstanceService
-from mtda.state import storage_status_text
 from mtda.storage import files
 from mtda.storage.mounts import copy_mounts, storage_mounts
 from mtda.storage.nbd import NbdAttachment, NbdExport
@@ -113,14 +112,17 @@ class StorageService(InstanceService):
 
     The partitions mounted on the agent (mount()) are shared by all the
     sessions, unmount() unmounts them. An export lives as long as its
-    tunnel (see ExportTunnel). The location of the storage is recorded in
-    the agent state (see mtda.state.StorageState)."""
+    tunnel (see ExportTunnel). The service records where the storage is
+    attached (location: ON_HOST, ON_TARGET or UNKNOWN)."""
 
     kind = 'storage'
     event_kind = CONSTS.EVENTS.STORAGE
 
     def __init__(self, server, name, driver=None):
         super().__init__(server, name, driver)
+        # where the storage is attached (see the location property)
+        self._mutex = threading.Lock()
+        self._location = CONSTS.STORAGE.UNKNOWN
         self.writer = None
         self._hotplug = None
         # the partitions mounted on the agent (an AgentMount), None if not
@@ -133,23 +135,20 @@ class StorageService(InstanceService):
         if self.driver is not None:
             # progress of the writes of the driver
             self.driver.on_write = self.notify_write
-        self._register()
+
+    @property
+    def location(self):
+        """Where the storage is attached: ON_HOST, ON_TARGET or UNKNOWN."""
+        with self._mutex:
+            return self._location
+
+    @location.setter
+    def location(self, location):
+        with self._mutex:
+            self._location = location
 
     def inventory_state(self):
-        return storage_status_text(self.server.state.snapshot(), self.name)
-
-    def _state(self):
-        """State of the storage (see mtda.state.StorageState)."""
-        return self.server.state.snapshot().storages.get(self.name)
-
-    def _location(self):
-        state = self._state()
-        return CONSTS.STORAGE.UNKNOWN if state is None else state.location
-
-    def _register(self, location=None):
-        """Register the storage in the agent state."""
-        if self.driver is not None:
-            self.server.state.register_storage(self.name, location)
+        return self.location
 
     def load_config(self, parser):
         self._hotplug = None
@@ -165,7 +164,6 @@ class StorageService(InstanceService):
                               ', ignored')
             hotplug = None
         self._hotplug = hotplug
-        self._register()
 
         from mtda.storage.writer import AsyncImageWriter
         self.writer = AsyncImageWriter(self.server, self.driver, service=self)
@@ -173,10 +171,8 @@ class StorageService(InstanceService):
     def start(self):
         if self.driver is not None:
             status = self.driver.status()
-            if status not in (CONSTS.STORAGE.ON_HOST,
-                              CONSTS.STORAGE.ON_TARGET):
-                status = None
-            self._register(status)
+            if status in (CONSTS.STORAGE.ON_HOST, CONSTS.STORAGE.ON_TARGET):
+                self.location = status
 
     def stop(self):
         if self.driver is not None:
@@ -231,7 +227,7 @@ class StorageService(InstanceService):
             return
         self.unmount()
         self._close_driver()
-        if self._location() == CONSTS.STORAGE.ON_TARGET:
+        if self.location == CONSTS.STORAGE.ON_TARGET:
             return
         if self._attach_to(CONSTS.STORAGE.ON_TARGET) is not True:
             raise PowerError(f'cannot power on: shared {self.what()} could '
@@ -249,22 +245,22 @@ class StorageService(InstanceService):
         attached again once it could be."""
         attached = self.driver.medium_attached() \
             if self.driver is not None else None
-        state = self._state()
-        if attached is None or state is None:
+        if attached is None:
             return
-        if attached is not True and \
-                state.location == CONSTS.STORAGE.ON_TARGET:
+        location = self.location
+        if attached is not True and location == CONSTS.STORAGE.ON_TARGET:
             self._set_location(CONSTS.STORAGE.UNKNOWN)
-        elif attached is True and \
-                state.location == CONSTS.STORAGE.UNKNOWN:
+        elif attached is True and location == CONSTS.STORAGE.UNKNOWN:
             self._set_location(CONSTS.STORAGE.ON_TARGET)
 
     def _set_location(self, location):
         """Record the location of the storage, publish it if it changed to
         ON_HOST or ON_TARGET."""
-        if self.server.state.set_storage(self.name, location=location) and \
-                location in (CONSTS.STORAGE.ON_HOST,
-                             CONSTS.STORAGE.ON_TARGET):
+        with self._mutex:
+            changed = self._location != location
+            self._location = location
+        if changed and location in (CONSTS.STORAGE.ON_HOST,
+                                    CONSTS.STORAGE.ON_TARGET):
             self.event(location)
 
     def _attach_to(self, location):
@@ -292,7 +288,7 @@ class StorageService(InstanceService):
 
     def _ensure_on_host(self):
         """Attach the storage to the host if it is not."""
-        if self._location() != CONSTS.STORAGE.ON_HOST:
+        if self.location != CONSTS.STORAGE.ON_HOST:
             if self._attach_to(CONSTS.STORAGE.ON_HOST) is not True:
                 raise RuntimeError('shared storage could not be attached to '
                                    'the host')
@@ -490,7 +486,7 @@ class StorageService(InstanceService):
         if own is not None:
             medium, layout = own.attachment.medium, own.layout
         else:
-            if self._location() != CONSTS.STORAGE.ON_HOST:
+            if self.location != CONSTS.STORAGE.ON_HOST:
                 raise RuntimeError('shared storage not attached to host')
             medium = self.driver.medium()
             if medium is None:
@@ -722,13 +718,12 @@ class StorageService(InstanceService):
         self.debug(3, "storage.status()")
 
         self.ping(session)
-        state = self._state()
-        if self.driver is None or state is None:
+        if self.driver is None:
             self.debug(4, "storage.status(): no shared storage device")
             result = CONSTS.STORAGE.UNKNOWN, False, 0
         else:
             writing = self.writer is not None and self.writer.writing
-            result = (state.location, writing, self.writer.written)
+            result = (self.location, writing, self.writer.written)
 
         self.debug(3, f"storage.status(): {str(result)}")
         return result
