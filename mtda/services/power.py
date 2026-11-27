@@ -51,6 +51,7 @@ class PowerService(InstanceService):
     Sessions locked out of the target may not switch it."""
 
     kind = 'power'
+    event_kind = CONSTS.EVENTS.POWER
 
     # operations switching it (see mtda.state.Op)
     OP_ON = Op.OUTLET_ON
@@ -103,8 +104,15 @@ class PowerService(InstanceService):
 
     def _record_status(self):
         """Record the status reported by the driver, unless another thread
-        is switching the outlet (see mtda.state.AgentState.record())."""
-        self.server.state.record(self.key, 'status', self._driver_status)
+        is switching the outlet (see mtda.state.AgentState.record()), and
+        publish it if it changed."""
+        read = []
+
+        def status():
+            read.append(self._driver_status())
+            return read[-1]
+        if self.server.state.record(self.key, 'status', status):
+            self.event(read[-1])
 
     def refresh_target(self):
         """Record the status reported by the driver (see
@@ -124,7 +132,7 @@ class PowerService(InstanceService):
     def _switch_driver(self, status):
         """Switch the driver to status, attempted up to retries times: an
         attempt succeeds if the driver then reports status. The status it
-        last reported is recorded. Returns it and the exception raised by
+        last reported is recorded (and published if it changed). Returns it and the exception raised by
         the last attempt (None if none)."""
         driver = self.driver
         action = driver.on if status == CONSTS.POWER.ON else driver.off
@@ -142,7 +150,8 @@ class PowerService(InstanceService):
                           f"failed (attempt {attempt}/{self.retries})"
                           + (f": {_reason(exception)}"
                              if exception is not None else ''))
-        self.server.state.set_outlet(self.name, status=observed)
+        if self.server.state.set_outlet(self.name, status=observed):
+            self.event(observed)
         return observed, exception
 
     def _switch(self, status):

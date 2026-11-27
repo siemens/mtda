@@ -137,6 +137,12 @@ class Service(TargetHooks):
     def debug(self, level, msg):
         self.server.debug(level, msg)
 
+    def publish(self, kind, info):
+        """Publish the event "<kind> <info>" to the clients. The owner of
+        a change publishes its event, only if the value changed (the
+        setters of the agent state return whether they changed it)."""
+        self.server.notify(kind, info)
+
     def ping(self, session):
         """Record activity of the calling session."""
         self.server.session_ping(session)
@@ -152,6 +158,8 @@ class InstanceService(Service):
     of the driver."""
 
     kind = None
+    # kind of the events describing the instance (see event())
+    event_kind = None
 
     def __init__(self, server, name, driver=None):
         super().__init__(server)
@@ -172,6 +180,13 @@ class InstanceService(Service):
         state = self.inventory_state(snapshot)
         return [dict(row, name=self.name, state=state)
                 for row in super().inventory(snapshot)]
+
+    def event(self, status, *args):
+        """Publish the event "<event_kind> <name> <status> [args...]"
+        describing the instance (empty args are skipped)."""
+        info = ' '.join([self.name, str(status)] +
+                        [str(arg) for arg in args if arg not in (None, '')])
+        self.publish(self.event_kind, info)
 
     def what(self):
         """How the instance is called in messages."""

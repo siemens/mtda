@@ -16,7 +16,7 @@ import mtda.constants as CONSTS
 from mtda.session_id import Session
 from mtda.state import (AGENT, TARGET as TARGET_HOLDER, Busy, IdleState,
                         Op, OutletState, PowerState, State, StorageState,
-                        describe_state, diff_events, holder_name, holder_of,
+                        describe_state, holder_name, holder_of,
                         idle_deadline, involved, outlet_status,
                         has_board_power, same_owner, storage_status_text,
                         target_status, with_storage)
@@ -85,56 +85,6 @@ def test_with_storage():
     # unchanged or unknown: the same state
     assert with_storage(state, 'storage', location=HOST) is state
     assert with_storage(state, 'missing', location=TARGET) is state
-
-
-def test_diff_events_power():
-    old = State(outlets={'hub': OutletState(OFF)})
-    new = State(power=PowerState(ON), outlets={'hub': OutletState(ON)})
-    assert diff_events(old, new) == [('TARGET', 'ON'),
-                                     ('POWER', 'hub ON')]
-    assert diff_events(new, new) == []
-
-
-def test_diff_events_firmware():
-    def power(firmware, status=OFF):
-        return State(power=PowerState(status, firmware=firmware))
-
-    assert diff_events(power('efi'), power('legacy')) == [
-        ('FIRMWARE', 'legacy')]
-    assert diff_events(power('efi', ON), power('legacy', OFF)) == [
-        ('TARGET', OFF), ('FIRMWARE', 'legacy')]
-    # the initial value is not reported, neither is its removal
-    assert diff_events(power(None), power('efi')) == []
-    assert diff_events(power('efi'), power(None)) == []
-    assert diff_events(power('efi'), power('efi')) == []
-
-
-def test_diff_events_ignore_storages():
-    """The storage services publish the events of the storages."""
-    old = make(location=TARGET)
-    new = make(locked_by=ALICE)
-    assert diff_events(old, new) == []
-    assert diff_events(new, make()) == []
-
-
-def test_diff_events_session_lock():
-    alice, bob = Session(ALICE.name, 'k1'), Session(BOB.name, 'k2')
-    assert diff_events(State(), State(owner=alice)) == [
-        ('SESSION', f'LOCKED {ALICE.name}')]
-    assert diff_events(State(owner=alice), State(owner=bob)) == [
-        ('SESSION', f'UNLOCKED {ALICE.name}'), ('SESSION', f'LOCKED {BOB.name}')]
-    # the owner renewing the lock under another name
-    assert diff_events(State(owner=alice), State(owner=Session(BOB.name, 'k1'))) \
-        == [('SESSION', f'UNLOCKED {ALICE.name}'), ('SESSION', f'LOCKED {BOB.name}')]
-    assert diff_events(State(owner=alice), State(owner=alice)) == []
-
-
-def test_diff_events_ignore_transitions_and_new_resources():
-    old = State(power=PowerState(OFF))
-    new = State(power=PowerState(OFF, 'powering on'),
-                outlets={'hub': OutletState(ON)},
-                storages={'storage': StorageState(HOST)})
-    assert diff_events(old, new) == []
 
 
 def test_describe_state():
@@ -209,29 +159,16 @@ def test_outlet_status():
 
 # -- AgentState ---------------------------------------------------------------
 
-class Server:
-    """Records the events published by the state and whether its lock was
-    held meanwhile."""
-
-    def __init__(self):
-        self.agent = None
-        self.events = []
-
-    def notify(self, what, info):
-        self.events.append((what, info, self.agent.held()))
-
-
 @pytest.fixture
 def agent():
+    """AgentState (it needs no server: it publishes no event, the owners
+    of the changes do)."""
     from mtda.state import AgentState
-    server = Server()
-    agent = AgentState(server)
-    server.agent = agent
+    agent = AgentState()
     agent.set_power(status=OFF)
     agent.set_outlets({'hub': True, 'lamp': True})
     agent.register_storage('storage', location=HOST)
     agent.register_storage('data', location=HOST)
-    server.events.clear()
     return agent
 
 
@@ -264,10 +201,11 @@ def test_reserve_sets_transitions(agent):
     assert state.outlets['hub'].transition is None
 
 
-def test_commit_publishes_events_outside_lock(agent):
+def test_state_has_no_server(agent):
+    assert not hasattr(agent, 'server')
     with agent.reserve(Op.POWER_ON, ALICE) as r:
         r.commit(status=ON)
-    assert agent.server.events == [('TARGET', 'ON', False)]
+    assert agent.snapshot().power.status == ON
 
 
 def test_abort_clears_transitions(agent):
@@ -277,7 +215,6 @@ def test_abort_clears_transitions(agent):
     assert agent.snapshot().outlets['hub'].transition is None
     with agent.reserve(Op.OUTLET_ON, ALICE, 'hub', timeout=0) as r:
         r.abort()
-    assert agent.server.events == []
 
 
 def test_set_storage(agent):
@@ -292,8 +229,6 @@ def test_set_storage(agent):
         assert result == [True]
     assert agent.snapshot().storages['storage'] == StorageState(TARGET,
                                                                 ALICE)
-    # no event: the storage services publish them
-    assert agent.server.events == []
 
 
 def test_waiting_operation_proceeds_after_commit(agent):
@@ -360,9 +295,26 @@ def test_set_by_holder_only(agent):
     assert agent.snapshot().power.status == OFF
     r.commit(status=ON)
     assert agent.set_power(status=UNSURE) is True
-    assert [e[:2] for e in agent.server.events] == [
-        ('TARGET', 'ON'),
-        ('TARGET', UNSURE)]
+    # applied but unchanged
+    assert agent.set_power(status=UNSURE) is False
+
+
+def test_setters_return_whether_changed(agent):
+    """The setters return whether they changed the state (the owner of the
+    change then publishes its event)."""
+    from mtda.state import POWER_KEY, outlet_key
+    assert agent.set_power(status=OFF) is False
+    assert agent.set_power(status=ON) is True
+    assert agent.set_power(status=ON) is False
+    assert agent.set_power(firmware='efi') is True
+    assert agent.set_power(firmware='efi') is False
+    assert agent.set_outlet('hub', status=ON) is True
+    assert agent.set_outlet('hub', status=ON) is False
+    assert agent.set_outlet('missing', status=ON) is False
+    assert agent.record(outlet_key('hub'), 'status', lambda: ON) is False
+    assert agent.record(outlet_key('hub'), 'status', lambda: OFF) is True
+    assert agent.record(POWER_KEY, 'backend', lambda: None) is False
+    assert agent.record(POWER_KEY, 'backend', lambda: OFF) is True
 
 
 def test_reservation_ends_once(agent):
@@ -399,10 +351,6 @@ def test_target_lock(agent):
     assert agent.lock(BOB, duration=1) is True
     assert agent.unlock(ALICE) is False
     assert agent.unlock(BOB) is True
-    assert [e[:2] for e in agent.server.events] == [
-        ('SESSION', f'LOCKED {ALICE.name}'),
-        ('SESSION', f'UNLOCKED {ALICE.name}'),
-        ('SESSION', f'LOCKED {BOB.name}'), ('SESSION', f'UNLOCKED {BOB.name}')]
 
 
 def test_target_lock_duration_bounds(agent):
@@ -466,12 +414,6 @@ def test_target_lock_with_secret_key(agent):
     assert agent.unlock(alice_full) is True
     assert agent.owner_of() is None
 
-    # events never leak secret key
-    assert [e[:2] for e in agent.server.events] == [
-        ('SESSION', 'LOCKED alice@laptop'),
-        ('SESSION', 'UNLOCKED alice@laptop'),
-    ]
-
 
 # -- idle power off ------------------------------------------------------------
 
@@ -484,7 +426,6 @@ def test_set_idle_during_power_transition(agent):
     snapshot = agent.snapshot()
     agent.set_idle(deadline=100)
     assert agent.snapshot() is snapshot
-    assert agent.server.events == []
 
 
 def test_idle_deadline():
@@ -620,13 +561,14 @@ def board(agent):
     agent.observed = []
     agent.set_power_observer(lambda status: agent.observed.append(
         (status, agent.held())))
-    agent.server.events.clear()
     return agent
 
 
 def test_status_derived_from_board_outlets(board):
     agent = board
     assert agent.set_outlet('psu1', status=ON) is True
+    # unchanged: no change to publish
+    assert agent.set_outlet('psu1', status=ON) is False
     state = agent.snapshot()
     assert state.power.status == ON
     assert state.power.on_since is not None
@@ -644,9 +586,6 @@ def test_status_derived_from_board_outlets(board):
     assert state.power.status == OFF
     assert state.power.on_since is None
     assert agent.observed == [(ON, False), (OFF, False)]
-    assert [e[:2] for e in agent.server.events] == [
-        ('TARGET', 'ON'), ('POWER', 'psu1 ON'), ('POWER', 'psu2 ON'),
-        ('POWER', 'psu1 OFF'), ('TARGET', 'OFF'), ('POWER', 'psu2 OFF')]
 
 
 def test_extern_outlets_not_derived(board):
@@ -701,19 +640,6 @@ def test_on_since_follows_status(agent):
     assert agent.snapshot().power.on_since is None
     agent.set_power(status=ON, on_since=42)
     assert agent.snapshot().power.on_since == 42
-
-
-def test_observer_failure_reported(board):
-    errors = []
-    board.server.error = errors.append
-
-    def broken(status):
-        raise RuntimeError('broken')
-
-    board.set_power_observer(broken)
-    assert board.set_outlet('psu1', status=ON) is True
-    assert board.snapshot().power.status == ON
-    assert errors == ['power observer failed: broken']
 
 
 def test_record(agent):

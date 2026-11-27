@@ -356,6 +356,38 @@ def test_lock_released_by_sessions_check_when_owner_idle(running_server,
     assert s.state.lock(OTHER) is True
 
 
+def test_session_lock_events_published_by_server(running_server,
+                                                 monkeypatch):
+    """The server publishes the changes of the owner of the target lock:
+    once per lock, unlock and expiry, not when the owner renews it."""
+    s = running_server
+    q = s.subscribe()
+
+    def published():
+        events = []
+        while not q.empty():
+            events.append(q.get()[1])
+        return [e for e in events if e.startswith(b'SESSION ')
+                and b'LOCKED' in e]
+
+    assert s.target_lock(session=OWNER) is True
+    # renewed by the same owner: no change
+    assert s.target_lock(session=OWNER) is True
+    assert published() == [b'SESSION LOCKED alice']
+    # renewed by the same owner under another name
+    assert s.state.lock(Session('alice2', 'key-alice')) is True
+    assert published() == [b'SESSION UNLOCKED alice',
+                           b'SESSION LOCKED alice2']
+    assert s.target_unlock(session=OWNER) is True
+    assert s.target_unlock(session=OWNER) is False
+    assert published() == [b'SESSION UNLOCKED alice2']
+    assert s.state.lock(OTHER) is True
+    _advance_lock_clock(s, monkeypatch, s.state.lock_timeout + 1)
+    s.state.expire_owner()
+    s.state.expire_owner()
+    assert published() == [b'SESSION LOCKED bob', b'SESSION UNLOCKED bob']
+
+
 def test_lock_info_releases_expired_lock(running_server, monkeypatch):
     s = running_server
     q = s.subscribe()

@@ -380,6 +380,62 @@ def test_target_power_event(running_server):
     assert not any(data.startswith(b'POWER') for _, data in events)
 
 
+def _published(q, prefix):
+    """Events of q starting with prefix (bytes)."""
+    return [data for _, data in _events(q) if data.startswith(prefix)]
+
+
+def test_outlet_events_published_once(outlets):
+    """The power service publishes the status of its outlet when it
+    changed, switched or polled, once."""
+    s = outlets
+    q = s.subscribe()
+    assert s.power_on('lamp') is True
+    # already on: nothing switched, nothing published
+    assert s.power_on('lamp') is True
+    assert _published(q, b'POWER') == [b'POWER lamp ON']
+    # changed outside of the agent: published by the poll, once
+    power_drivers(s)['lamp'].state = CONSTS.POWER.OFF
+    s.machine.power.refresh()
+    s.machine.power.refresh()
+    assert _published(q, b'POWER') == [b'POWER lamp OFF']
+
+
+def test_target_events_published_once(outlets):
+    """The power of the machine publishes the status of the target when
+    it changed: once per start or stop, once when it changed outside of
+    the agent."""
+    s = outlets
+    q = s.subscribe()
+    assert s.target_on() is True
+    assert s.target_on() is True
+    assert _published(q, b'TARGET') == [b'TARGET ON']
+    assert s.target_off() is True
+    assert s.target_off() is True
+    assert _published(q, b'TARGET') == [b'TARGET OFF']
+    s.machine.backend.state = CONSTS.POWER.ON
+    s.machine.power.refresh()
+    s.machine.power.refresh()
+    # read again by an operation: known already
+    assert s.target_on() is True
+    assert _published(q, b'TARGET') == [b'TARGET ON']
+
+
+def test_power_observer_failure_reported(psus, capsys):
+    """The power observer of the machine reports its failures, the change
+    is recorded anyway."""
+    s = psus
+    power = s.machine.power
+
+    def broken(status):
+        raise RuntimeError('broken')
+
+    power._changed_outside = broken
+    assert s.power_on('psu1') is True
+    assert s.target_status() == CONSTS.POWER.ON
+    assert 'power observer failed: broken' in capsys.readouterr().err
+
+
 def test_servicer_power(outlets):
     from mtda.grpc import mtda_pb2
     from mtda.grpc.servicer import MtdaServicer
