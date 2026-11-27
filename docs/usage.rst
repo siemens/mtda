@@ -11,7 +11,7 @@ The remote may be alternatively specified in the ``[remote]`` section
 of the local configuration file.
 
 The agent tracks the activity of each client and the owner of the target
-lock (and of the shared storages in use) by session. Unless the
+lock by session. Unless the
 ``MTDA_SESSION`` environment variable names it (``<name>#<key>``), the session
 of the client is ``<user>@<host>#<key>``, where ``<key>`` is a session key used
 for target lock authorization. The key is resolved according to the following
@@ -259,23 +259,20 @@ refused, with or without ``--force``::
     set a session key with -k, $MTDA_SESSION_KEY or the session-key setting of [main]
 
 The lock is also refused while sessions of other keys (anonymous sessions
-included) are using the target. A session uses the target when it:
-
-* sent a request within the ``session`` timeout (see the ``[timeouts]``
-  section of the configuration), or
-* holds a shared storage: it writes an image to it, exports it
-  (``storage mount``), mounts it on the agent (``storage mount --on-agent``)
-  or copies files from or to it (``storage copy``).
-
-Merely receiving events (e.g. an idle ``mtda-cli`` console or web UI) or a
-video stream does not count. The refusal lists the sessions in use and why::
+included) are using the target, i.e. sent a request within the ``session``
+timeout (see the ``[timeouts]`` section of the configuration). A client mount
+of a shared storage (``storage mount``, ``storage connect``) keeps its session
+active while it is mounted. Merely receiving events (e.g. an idle
+``mtda-cli`` console or web UI) or a video stream does not count. The refusal
+lists the sessions in use and why::
 
     $ mtda-cli -k my-secret-key target lock
-    target in use by bob@pc2 (active 40s ago), web@10.0.0.5 (storage sd in use); force the lock to take it over
-    lock with 'mtda-cli target lock --force' to end their calls and release their storages
+    target in use by bob@pc2 (active 40s ago), web@10.0.0.5 (active 2s ago); force the lock to take it over
+    lock with 'mtda-cli target lock --force' to end their calls and streams
 
 ``target lock -f`` / ``--force`` locks the target anyway: the calls and streams
-of the other keys are then ended and the storages they hold are released.
+of the other keys are then ended, their client mounts of shared storages
+included (see `Storage commands`_).
 ``--force`` never takes over a
 lock held by another key, and renewing one's own lock never requires it. The
 lock button of the web UI asks for a confirmation before locking with force.
@@ -557,9 +554,10 @@ mounted below ``/media/mtda/storage`` (``p<N>`` for partition ``N``)::
     $ mtda-cli storage mount --on-agent p1
     /media/mtda/storage/p1
 
-The ``storage umount`` command unmounts the shared storage (``--force`` kills
-the local mount process if it does not stop, e.g. because the storage is
-busy)::
+The ``storage umount`` command unmounts the local mount of the shared storage
+(``--force`` kills the local mount process if it does not stop, e.g. because
+the storage is busy). Without local mount, it unmounts the partitions mounted
+on the MTDA host (``--on-agent``), for all the sessions::
 
     $ sudo mtda-cli storage umount
 
@@ -577,33 +575,27 @@ the partition table is modified while connected)::
     $ dd if=/dev/nbd0p1 of=boot.img bs=1M
     $ sudo mtda-cli storage disconnect
 
-The shared storage is held by the session that mounted it (see
-:doc:`config` for the storage lock): other sessions may not use it (e.g.
-write, mount or swap it) while it is mounted, the session holding it may
-(e.g. swap it, at its own risk). Unless it may be hotplugged, the target may
-not be powered on while a session holds it. Unmount it first::
+MTDA does not arbitrate the use of a shared storage between sessions (see
+:doc:`config`): other sessions may write, mount, swap or unmount it while it is
+mounted, at their own risk. Use the target lock (see `Target lock`_) for
+exclusive access: locking the target ends the calls of the other session
+keys, their client mounts included (the mount process reports ``connection
+to the agent lost`` and unmounts the storage: what it did not write back yet
+is lost). Unless it may be hotplugged, the shared storage may only be used
+while the target is off::
 
     $ mtda-cli target on
-    cannot power on: shared storage in use by alice@host
-    $ sudo mtda-cli storage umount
-    $ mtda-cli target on
+    $ sudo mtda-cli storage mount
+    shared storage cannot be used while the target is on
 
-Powering the target off does not affect mounts (a hotplugged storage mounted
-by a client is attached to the host, the target does not see it). Only the
-session holding the storage may unmount it: ``storage umount`` unmounts the
-local mount and, if there is none (e.g. the storage is mounted on the agent
-with ``--on-agent`` or by another client of the same key), asks the agent to
-release the storage. Other sessions are refused (``shared storage in use by
-<name>``), even with ``--force``; they may lock the target with ``target
-lock --force`` instead (see `Target lock`_), which releases the storages
-held by other keys (their clients are told so). The agent itself
-also releases the storage when the session holding it went inactive and
-before it stops: local mounts are told why, write their data back and
-unmount it, the agent waits for them up to the ``storage-release`` timeout
-of the ``[timeouts]`` section when the storage is released by its holder or
-the agent stops. File systems that are busy (e.g. a shell in a mount
-point) are retried for a few seconds before being unmounted lazily: what is
-written to them afterwards is lost (a warning names them).
+Powering such a target on unmounts the partitions mounted on the MTDA host
+and breaks the client mounts: unmount the storage first. Powering the target
+off does not affect mounts (a hotplugged storage mounted by a client is
+attached to the host, the target does not see it). The agent also unmounts
+the storage before it stops, client mounts then lose their connection to the
+agent. File systems that are busy (e.g. a shell in a mount point) are retried
+for a few seconds before being unmounted lazily: what is written to them
+afterwards is lost (a warning names them).
 
 Single files may be copied to, from and between shared storages with the
 ``storage copy`` command (``sudo`` is not needed): files of a storage are given
@@ -637,15 +629,15 @@ partition if it has them, or ids) and ``--perms`` (octal mode) set them::
 
 The shared storage is attached to the host if needed and its partitions are
 mounted on the MTDA host while the file is copied (unless they are mounted with
-``storage mount --on-agent`` by the session). Files are read from a read-only
+``storage mount --on-agent``: the file is then copied in that mount). Files are read from a read-only
 device, unless its file system needs recovery (e.g. a journal to replay after
 the target was powered off without shutting down): the recovery then changes
 the storage although the file system is mounted read-only.
 
 The shared device may be swapped to the ``TARGET`` device with the
 ``storage target`` command (this is done automatically when powering the
-target on unless the shared device may be hotplugged; both are refused while
-the storage is mounted, written or files are copied)::
+target on unless the shared device may be hotplugged). Swapping the storage
+while it is mounted, written or files are copied breaks these operations::
 
     $ mtda-cli storage target
 
@@ -952,16 +944,9 @@ change, once it was made and only if the value changed:
 * ``POWER <name> <status>``: the power of the ``<name>`` outlet changed.
 * ``STORAGE <name> HOST|TARGET``: the storage was attached to the host or to
   the target.
-* ``STORAGE <name> LOCKED <reason>``: the storage was locked by a session or
-  by the target (see the storage lock in :doc:`config`), ``<reason>`` being
-  ``in use by <session name>``, ``in use by the target`` or ``in use by the
-  agent`` (operations made without a session, e.g. by power scripts); other
-  sessions may not use it.
-* ``STORAGE <name> UNLOCKED <location>``: the storage is free again.
-* ``STORAGE <name> OPENED <session>``: an image is about to be written
-  (sent after ``LOCKED``), ``INITIALIZED`` or ``CORRUPTED [reason]`` the
-  end of the write (``CORRUPTED`` is also sent when the write was ended by
-  the agent, e.g. because the session writing it went inactive).
+* ``STORAGE <name> OPENED <session>``: an image is about to be written,
+  ``INITIALIZED`` or ``CORRUPTED [reason]`` (the write failed) the end of
+  the write.
 * ``SESSION LOCKED|UNLOCKED <name>``: the target lock was taken or
   released (also when its deadline expired), ``<name>`` being the public
   identity of the owner (without its key).
@@ -971,12 +956,6 @@ The other events describe actions:
 * ``STORAGE <name> WRITING <read> <total> <speed> <written>``: progress of
   the write of an image (the last one is sent before ``INITIALIZED`` or
   ``CORRUPTED``).
-* ``STORAGE <name> RELEASED <reason>``: the agent ended uses of the storage
-  (writes, mounts, exports or copies) that were not ended by their clients,
-  e.g. ``released by alice@host#1a2b3c4d5e6f7a8b``, ``session
-  alice@host#1a2b3c4d5e6f7a8b inactive``, ``target locked by bob@pc2`` or
-  ``agent stopped`` (sent before ``UNLOCKED``). It is not sent when the
-  clients ended their uses in time.
 * ``SESSION ACTIVE|INACTIVE <session>``: a session appeared or was idle for
   the ``session`` timeout, ``SESSION RUNNING`` is sent periodically while
   sessions are active and ``SESSION NONE`` once the last one is gone.
