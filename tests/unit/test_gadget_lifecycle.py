@@ -158,7 +158,7 @@ def test_unsure_status_keeps_gadget(running_server, monkeypatch):
     # the status cannot be told (e.g. power controller unreachable)
     s.machine.backend.state = CONSTS.POWER.UNSURE
     s.machine.power.refresh()
-    assert s.state.snapshot().power.status == CONSTS.POWER.UNSURE
+    assert s.state.power_status == CONSTS.POWER.UNSURE
     assert log == ['install', 'installed']
 
 
@@ -175,7 +175,7 @@ def test_failed_power_off_keeps_gadget(running_server, monkeypatch):
 
     monkeypatch.setattr(s.machine.backend, 'off', off)
     assert s.target_off() is False
-    assert s.state.snapshot().power.status == CONSTS.POWER.UNSURE
+    assert s.state.power_status == CONSTS.POWER.UNSURE
     assert log == ['install', 'installed']
 
 

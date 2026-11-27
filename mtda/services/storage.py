@@ -205,13 +205,13 @@ class StorageService(InstanceService):
             raise RuntimeError('no shared storage device')
         if self.hotplug():
             return
-        power = self.server.state.snapshot().power
-        if power.status != CONSTS.POWER.OFF:
+        state = self.server.state
+        if state.power_status != CONSTS.POWER.OFF:
             raise RuntimeError('shared storage cannot be used while the '
                                'target is on')
-        if power.transition is not None:
+        if state.power_busy:
             raise RuntimeError('shared storage cannot be used while the '
-                               f'target is busy ({power.transition})')
+                               'target is being powered on or off')
 
     # -- target hooks --------------------------------------------------------
 

@@ -11,15 +11,10 @@
 #
 # The state of the resources the agent arbitrates between sessions: the
 # power of the target (and its boot firmware), the target lock, the idle
-# power off and whether the agent is stopping. It is described by
-# immutable snapshots (State); describe_state() describes a snapshot for
-# consumers. The state only arbitrates and stores: it publishes no event.
-#
-# AgentState holds the current snapshot behind the only lock of the state
-# (a condition variable), never held during I/O: operations reserve the
-# resources they involve (reserve(): their transition is set, others wait
-# for it to end), act without the lock (drivers, hooks, scripts...) and
-# commit their changes (Reservation.commit()).
+# power off and whether the agent is stopping. The power of the target is
+# held as plain values (AgentState properties); the target lock and the
+# idle power off are described by immutable snapshots (State). The state
+# only stores: it publishes no event.
 #
 # Why coordination is needed (invariants):
 # - power vs non-hotplug storage: such a storage may only be used while
@@ -27,10 +22,11 @@
 #   mtda.services.storage): it refuses its operations unless the target is
 #   off and attaches the storage to the target before it is powered on;
 # - one operation per resource: two power ons or two switches of an outlet
-#   must not interleave (the power outlets serialize theirs with an
-#   OperationLock, see mtda.services.power);
+#   must not interleave (the service owning the resource serializes its
+#   operations with an OperationLock, see mtda.machine.power and
+#   mtda.services.power);
 # - the status poller must not overwrite a status while an operation is
-#   switching it (record()).
+#   switching it (it skips the resource: OperationLock.try_acquire()).
 #
 # Principles:
 # - state that consumers list lives in State, without shadow copies in
@@ -48,7 +44,6 @@
 # System imports
 import contextlib
 import dataclasses
-import enum
 import math
 import threading
 import time
@@ -60,21 +55,6 @@ import mtda.constants as CONSTS
 from mtda.session_id import Session
 
 TARGET_LOCKED = 'target is locked'
-
-
-@dataclass(frozen=True)
-class PowerState:
-    """Power of the target: its status, the operation in progress
-    (transition), since when it is on (time.monotonic()) and the status
-    reported by the backend of virtual machines (None for physical
-    machines). firmware is the boot firmware of the machine (e.g. 'efi' or
-    'legacy' for QEMU), None when the backend does not support firmware;
-    it is read-only for consumers (switched by MachinePower.firmware())."""
-    status: str = CONSTS.POWER.UNSURE
-    transition: Optional[str] = None
-    on_since: Optional[float] = None
-    backend: Optional[str] = None
-    firmware: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -93,26 +73,12 @@ class State:
     """Snapshot of the state of the agent. Snapshots are never changed:
     changes create new ones (dataclasses.replace(), the dictionaries are
     replaced as well)."""
-    power: PowerState = field(default_factory=PowerState)
     # target lock: session owning it, when it expires and why it was taken
     owner: Optional[Session] = None
     owner_deadline: Optional[float] = None
     owner_reason: Optional[str] = None
     stopping: bool = False
     idle: IdleState = field(default_factory=IdleState)
-
-
-class Op(enum.Enum):
-    """Operations reserving resources of the state (see involved())."""
-    # power of the target
-    POWER_ON = 'power on'
-    POWER_OFF = 'power off'
-    POWER_TOGGLE = 'power toggle'
-    FIRMWARE = 'firmware'
-
-
-POWER_OPS = frozenset({Op.POWER_ON, Op.POWER_OFF, Op.POWER_TOGGLE,
-                       Op.FIRMWARE})
 
 
 def what(name):
@@ -150,34 +116,6 @@ def target_status(statuses):
     return CONSTS.POWER.OFF
 
 
-def _on_since(power, status):
-    """When the target is on since once its status became status."""
-    if status == CONSTS.POWER.ON:
-        return power.on_since if power.on_since is not None \
-            else time.monotonic()
-    if status == CONSTS.POWER.OFF:
-        return None
-    return power.on_since
-
-
-def _derive(state):
-    """state with the power status of the target derived from the
-    backend (see target_status(); the board outlets are considered by
-    MachinePower.outlet_changed()), unless the power is in transition (the
-    operation in progress sets it) or there is no backend. Returns (state,
-    whether the status changed)."""
-    power = state.power
-    if power.transition is not None:
-        return state, False
-    status = target_status([] if power.backend is None
-                           else [power.backend])
-    if status is None or status == power.status:
-        return state, False
-    power = dataclasses.replace(power, status=status,
-                                on_since=_on_since(power, status))
-    return dataclasses.replace(state, power=power), True
-
-
 def _name(session):
     return session.name if session is not None else None
 
@@ -189,22 +127,11 @@ def _remaining(deadline, now):
 
 
 def describe_state(state, now=None):
-    """JSON-serializable description of state for consumers: the power of
-    the target (uptime in seconds, None when off), the idle power off and
-    the target lock
-    (remaining seconds at now, time.time() if None). Sessions are given
+    """JSON-serializable description of state for consumers: the idle
+    power off and the target lock (remaining seconds at now, time.time() if None). Sessions are given
     by their name only."""
     now = time.time() if now is None else now
-    power = state.power
-    uptime = None
-    if power.on_since is not None:
-        uptime = max(0.0, time.monotonic() - power.on_since)
     return {
-        'power': {'status': power.status,
-                  'transition': power.transition,
-                  'uptime': uptime,
-                  'backend': power.backend,
-                  'firmware': power.firmware},
         'idle': {'timeout': state.idle.timeout,
                  'remaining': _remaining(idle_deadline(state), now)},
         'lock': {'owner': _name(state.owner),
@@ -309,85 +236,6 @@ class OperationLock:
         return False
 
 
-# timeout of the reservations that may not fail
-FOREVER = math.inf
-
-
-# keys of the resources of the state
-POWER_KEY = ('power',)
-
-
-def describe(key):
-    """How the key resource is called in messages."""
-    return 'power'
-
-
-def resource(state, key):
-    """The key resource of state, None if there is none."""
-    if key == POWER_KEY:
-        return state.power
-    return None
-
-
-def with_resource(state, key, **changes):
-    """state with changes made to the key resource (if there is one)."""
-    current = resource(state, key)
-    if current is None:
-        return state
-    new = dataclasses.replace(current, **changes)
-    return dataclasses.replace(state, power=new)
-
-
-def involved(state, op, name=None):
-    """Keys of the resources involved in op: the power of the target for
-    power operations (the power outlets serialize their operations
-    themselves, see mtda.services.power)."""
-    if op in POWER_OPS:
-        return (POWER_KEY,)
-    return ()
-
-
-class Reservation:
-    """Resources reserved for an operation (see AgentState.reserve()): the
-    operation acts (without the lock of the state) and then commits its
-    changes to its main resource (the power of the target) or aborts. Used
-    as a context manager, the reservation is aborted unless it was
-    committed.
-
-    Changes of the reserved resource may be made meanwhile by the thread
-    holding the reservation (AgentState.set_*()). The holder reads the
-    state with AgentState.snapshot() and publishes the events describing
-    its changes itself."""
-
-    def __init__(self, agent_state, op, keys):
-        self.op = op
-        self.keys = keys
-        self._agent_state = agent_state
-        self._ended = False
-
-    def commit(self, **changes):
-        """Apply changes to the main resource and end the reservation."""
-        self._end(changes)
-
-    def abort(self):
-        """End the reservation without (further) change."""
-        self._end({})
-
-    def _end(self, changes):
-        if self._ended:
-            raise RuntimeError(f'{self.op.value}: the reservation already '
-                               'ended')
-        self._ended = True
-        self._agent_state._release(self, changes)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        if not self._ended:
-            self.abort()
-
-
 class _LockListener:
     """Handle of a lock listener (see AgentState.add_lock_listener())."""
 
@@ -403,42 +251,17 @@ class _LockListener:
 
 
 class AgentState:
-    """Current state of the agent (see State), shared by the power of the
-    machine, the storage services and the session manager.
+    """Current state of the agent, shared by the power of the machine, the
+    storage services and the session manager.
 
-    A single lock (a condition variable) protects it. It is only held to
-    check, reserve and commit, never while drivers, hooks, scripts or
-    external commands are run. Operations follow the reserve -> act ->
-    commit pattern:
+    The power of the target is described by plain values (properties
+    protected by a lock): set by the power of the machine (see
+    mtda.machine.power.MachinePower, which serializes its operations with
+    an OperationLock) and read by any thread. The target lock and the idle
+    power off are still described by snapshots (State) behind a condition
+    variable.
 
-    - reserve() waits until none of the resources involved in the
-      operation (see involved()) is in transition and sets their
-      transition (other operations involving them wait),
-    - the operation acts without the lock held,
-    - Reservation.commit() applies its changes and clears the
-      transitions.
-
-    The thread holding a reservation is recorded per resource (_holders):
-    only the holder may change a resource in transition, the status
-    poller may not (see record()). A holder reserving one of its own
-    resources again (e.g. a power script powering the target on) gets an
-    error instead of deadlocking on itself.
-
-    The state publishes no event: the owner of a change publishes it
-    (the setters return whether they changed the state, see
-    mtda.services.Service.publish()).
-
-    The power status of the target is derived from the status of the
-    backend when it is recorded while the power is not in transition
-    (changes made outside of the agent, see target_status(); the board
-    outlets are considered by MachinePower.outlet_changed()): the power
-    observer (see set_power_observer()) is
-    then called (it publishes the new status). A power operation in
-    progress sets the status itself.
-
-    Besides the resources, the state records facts for consumers: the
-    boot firmware (PowerState.firmware) and the idle power off (State.idle, see set_idle(); the countdown is
-    postponed when the target lock is released, see idle_deadline())."""
+    The state publishes no event: the owner of a change publishes it."""
 
     def __init__(self):
         # inactivity of the owner of the target lock after which the lock
@@ -446,15 +269,73 @@ class AgentState:
         self.lock_timeout = CONSTS.DEFAULTS.LOCK_TIMEOUT * 60
         self._cond = threading.Condition()
         self._state = State()
-        # thread holding the reservation of each resource in transition (the
-        # Thread object: identifiers of threads that ended are reused): only
-        # it may change the resource, reserving it again is an error
-        self._holders = {}
-        # serializes the calls of the power observer (in the order of the
-        # changes)
-        self._observing = threading.RLock()
-        self._power_observer = None
         self._lock_listeners = []
+        # protects the plain values below
+        self._mutex = threading.Lock()
+        self._power_status = CONSTS.POWER.UNSURE
+        self._power_busy = False
+        self._on_since = None
+        self._backend_status = None
+        self._firmware = None
+
+    # -- power of the target -------------------------------------------------
+
+    def _get(self, attr):
+        with self._mutex:
+            return getattr(self, attr)
+
+    def _put(self, attr, value):
+        with self._mutex:
+            setattr(self, attr, value)
+
+    @property
+    def power_status(self):
+        """Power status of the target (CONSTS.POWER.*)."""
+        return self._get('_power_status')
+
+    @power_status.setter
+    def power_status(self, value):
+        self._put('_power_status', value)
+
+    @property
+    def power_busy(self):
+        """Whether a power operation of the target is running."""
+        return self._get('_power_busy')
+
+    @power_busy.setter
+    def power_busy(self, value):
+        self._put('_power_busy', value)
+
+    @property
+    def on_since(self):
+        """time.monotonic() since the target is on, None when off."""
+        return self._get('_on_since')
+
+    @on_since.setter
+    def on_since(self, value):
+        self._put('_on_since', value)
+
+    @property
+    def backend_status(self):
+        """Power status reported by the backend of virtual machines, None
+        for physical machines."""
+        return self._get('_backend_status')
+
+    @backend_status.setter
+    def backend_status(self, value):
+        self._put('_backend_status', value)
+
+    @property
+    def firmware(self):
+        """Boot firmware of the machine (e.g. 'efi' or 'legacy' for QEMU),
+        None when the backend does not support firmware."""
+        return self._get('_firmware')
+
+    @firmware.setter
+    def firmware(self, value):
+        self._put('_firmware', value)
+
+    # -- target lock and idle power off --------------------------------------
 
     def add_lock_listener(self, listener):
         """Register a callback listener(old_owner, new_owner) invoked on
@@ -474,10 +355,6 @@ class AgentState:
         """Current State (snapshots are never changed)."""
         with self._cond:
             return self._state
-
-    def held(self):
-        """Whether the calling thread holds the lock of the state."""
-        return self._cond._is_owned()
 
     # -- changes -------------------------------------------------------------
 
@@ -504,69 +381,6 @@ class AgentState:
                     pass
         return state
 
-    def _set(self, key, changes, expected=None):
-        me = threading.current_thread()
-        with self._cond:
-            current = resource(self._state, key)
-            if current is None or (current.transition is not None and
-                                   self._holders.get(key) != me):
-                return False
-            if expected is not None and current is not expected:
-                return False
-            if key == POWER_KEY and 'status' in changes and \
-                    'on_since' not in changes:
-                changes = dict(changes, on_since=_on_since(
-                    current, changes['status']))
-            state = with_resource(self._state, key, **changes)
-            changed = resource(state, key) != current
-            derived = False
-            if 'status' not in changes:
-                state, derived = _derive(state)
-            self._apply(state)
-        if derived:
-            self._observe()
-        return changed
-
-    def _observe(self):
-        """Call the power observer with the current power status (the
-        calls are serialized: they are made in the order of the changes).
-        The observer handles (reports) its own errors."""
-        observer = self._power_observer
-        if observer is None:
-            return
-        with self._observing:
-            observer(self.snapshot().power.status)
-
-    def set_power_observer(self, callback):
-        """Call callback(status) when the power status of the target was
-        derived from a change of the backend made outside of a power
-        operation (see target_status()), without any
-        lock held. callback publishes the new status and must handle its
-        errors."""
-        self._power_observer = callback
-
-    def record(self, key, attr, read):
-        """Record the value returned by read() (e.g. the status reported by
-        a driver, read without the lock held) as attr of the key resource,
-        unless it is in transition for another thread or it changed while
-        it was read (the value may then be stale). Returns whether it was
-        recorded and changed the resource."""
-        me = threading.current_thread()
-        with self._cond:
-            current = resource(self._state, key)
-            if current is None or (current.transition is not None and
-                                   self._holders.get(key) != me):
-                return False
-        return self._set(key, {attr: read()}, expected=current)
-
-    def set_power(self, **changes):
-        """Change the power of the target, unless it is in transition for
-        another thread (e.g. a change detected by the status thread while
-        the agent powers the target on or off). Returns whether it was
-        changed (applied and different). on_since follows the status unless
-        given."""
-        return self._set(POWER_KEY, changes)
-
     def set_stopping(self, stopping=True):
         """Record that the agent is stopping."""
         self.update(lambda state: dataclasses.replace(state,
@@ -585,64 +399,6 @@ class AgentState:
             return dataclasses.replace(state, idle=idle)
         self.update(change)
         return previous[0]
-
-    # -- operations ----------------------------------------------------------
-
-    def reserve(self, op, session=None, name=None, transition=None,
-                timeout=None):
-        """Reserve the resources involved in op (run by session): wait until they are not in transition (up to timeout
-        seconds, STATE.WAIT_TIMEOUT if None, then raise Busy; FOREVER never
-        gives up) and set their transition (op if None). Raises RuntimeError at once if the calling
-        thread already reserved one of them (e.g. a power script powering the
-        target on). Returns the Reservation."""
-        if timeout is None:
-            timeout = CONSTS.STATE.WAIT_TIMEOUT
-        if transition is None:
-            transition = op.value
-        me = threading.current_thread()
-        deadline = time.monotonic() + timeout
-        with self._cond:
-            while True:
-                keys = involved(self._state, op, name)
-                busy = None
-                for key in keys:
-                    current = resource(self._state, key)
-                    if current is None or current.transition is None:
-                        continue
-                    if self._holders.get(key) == me:
-                        raise RuntimeError(
-                            f'cannot {op.value} while {describe(key)} is '
-                            f'busy ({current.transition}) for the same '
-                            'operation (e.g. from a power script or hook)')
-                    if busy is None:
-                        busy = key, current.transition
-                if busy is None:
-                    break
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise Busy(f'{describe(busy[0])} busy ({busy[1]}), gave '
-                               f'up after {timeout:g} s')
-                self._cond.wait(None if remaining == FOREVER else remaining)
-
-            state = self._state
-            for key in keys:
-                if resource(state, key) is not None:
-                    state = with_resource(state, key, transition=transition)
-                    self._holders[key] = me
-            # transitions are not reported
-            self._state = state
-        return Reservation(self, op, keys)
-
-    def _release(self, reservation, changes):
-        """End reservation, applying changes to its main resource."""
-        with self._cond:
-            state = self._state
-            for key in reservation.keys:
-                state = with_resource(state, key, transition=None)
-                self._holders.pop(key, None)
-            if changes and reservation.keys:
-                state = with_resource(state, reservation.keys[0], **changes)
-            self._apply(state)
 
     # -- target lock ---------------------------------------------------------
 

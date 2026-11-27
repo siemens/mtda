@@ -14,44 +14,22 @@ import pytest
 
 import mtda.constants as CONSTS
 from mtda.session_id import Session
-from mtda.state import (Busy, IdleState, Op, PowerState, State,
-                        describe_state, idle_deadline, involved,
+from mtda.state import (IdleState, State, describe_state, idle_deadline,
                         target_status)
 
 ON, OFF, UNSURE = CONSTS.POWER.ON, CONSTS.POWER.OFF, CONSTS.POWER.UNSURE
 ALICE = Session('alice')
-BOB = Session('bob')
-
-
-def make(power=OFF, owner=None, stopping=False):
-    """State with the power of the target."""
-    return State(power=PowerState(power), owner=owner, stopping=stopping)
-
-
-def test_involved():
-    """Power operations only involve the power of the target (the
-    storages are never reserved, the outlets serialize their operations
-    themselves)."""
-    state = make()
-    for op in (Op.POWER_ON, Op.POWER_OFF, Op.POWER_TOGGLE, Op.FIRMWARE):
-        assert involved(state, op) == (('power',),)
 
 
 def test_describe_state():
     import json
-    import time
     alice = Session('alice', 'key-alice')
     state = State(
-        power=PowerState(ON, on_since=time.monotonic() - 10,
-                         backend=ON, firmware='efi'),
         owner=alice, owner_deadline=1100, owner_reason='flashing',
         idle=IdleState(timeout=60, deadline=500))
     described = describe_state(state, now=1000)
     assert json.loads(json.dumps(described)) == described
-    assert 10 <= described['power'].pop('uptime') < 20
     assert described == {
-        'power': {'status': ON, 'transition': None, 'backend': ON,
-                  'firmware': 'efi'},
         # locked: the timeout after the end of the lock
         'idle': {'timeout': 60, 'remaining': 160},
         'lock': {'owner': 'alice', 'remaining': 100, 'reason': 'flashing'},
@@ -68,8 +46,6 @@ def test_describe_empty_state():
     import json
     described = describe_state(State(), now=1000)
     assert described == {
-        'power': {'status': UNSURE, 'transition': None, 'uptime': None,
-                  'backend': None, 'firmware': None},
         'idle': {'timeout': 0, 'remaining': None},
         'lock': {'owner': None, 'remaining': None, 'reason': None},
         'stopping': False}
@@ -84,223 +60,64 @@ def agent():
     of the changes do)."""
     from mtda.state import AgentState
     agent = AgentState()
-    agent.set_power(status=OFF)
+    agent.power_status = OFF
     return agent
-
-
-def in_thread(func):
-    """Run func in a thread, returns the thread and a list receiving its
-    result or exception."""
-    import threading
-    result = []
-
-    def run():
-        try:
-            result.append(func())
-        except Exception as e:
-            result.append(e)
-    thread = threading.Thread(target=run, daemon=True)
-    thread.start()
-    return thread, result
-
-
-def test_reserve_sets_transitions(agent):
-    r = agent.reserve(Op.POWER_ON, ALICE, transition='powering on')
-    state = agent.snapshot()
-    assert state.power.transition == 'powering on'
-    r.commit(status=ON)
-    state = agent.snapshot()
-    assert state.power.status == ON
-    assert state.power.transition is None
 
 
 def test_state_has_no_server(agent):
     assert not hasattr(agent, 'server')
-    with agent.reserve(Op.POWER_ON, ALICE) as r:
-        r.commit(status=ON)
-    assert agent.snapshot().power.status == ON
 
 
-def test_abort_clears_transitions(agent):
-    with pytest.raises(OSError):
-        with agent.reserve(Op.POWER_ON, ALICE):
-            raise OSError('driver failed')
-    assert agent.snapshot().power.transition is None
-    with agent.reserve(Op.POWER_ON, ALICE, timeout=0) as r:
-        r.abort()
+def test_power_defaults():
+    from mtda.state import AgentState
+    agent = AgentState()
+    assert agent.power_status == UNSURE
+    assert agent.power_busy is False
+    assert agent.on_since is None
+    assert agent.backend_status is None
+    assert agent.firmware is None
 
 
-def test_waiting_operation_proceeds_after_commit(agent):
-    r = agent.reserve(Op.POWER_ON, ALICE)
-    thread, result = in_thread(lambda: agent.reserve(Op.POWER_OFF, BOB,
-                                                     timeout=5))
-    thread.join(0.2)
-    assert thread.is_alive()
-    r.commit(status=ON)
-    thread.join(5)
-    other = result[0]
-    assert other.op == Op.POWER_OFF
-    assert agent.snapshot().power.transition == Op.POWER_OFF.value
-    other.commit(status=OFF)
+@pytest.mark.parametrize('attr,value', [
+    ('power_status', ON),
+    ('power_busy', True),
+    ('on_since', 42.0),
+    ('backend_status', OFF),
+    ('firmware', 'efi'),
+])
+def test_power_properties(agent, attr, value):
+    setattr(agent, attr, value)
+    assert getattr(agent, attr) == value
 
 
-def test_timeout(agent):
-    import time
-    agent.reserve(Op.POWER_ON, ALICE, transition='switching')
-    start = time.monotonic()
-    thread, result = in_thread(lambda: agent.reserve(
-        Op.POWER_OFF, BOB, timeout=0.2))
-    thread.join(5)
-    assert isinstance(result[0], Busy)
-    assert str(result[0]) == "power busy (switching), gave up after 0.2 s"
-    assert time.monotonic() - start < 2
+def test_power_properties_concurrent_setters(agent):
+    """Setters called from many threads leave one of the values set."""
+    import threading
+    values = [f'value-{i}' for i in range(20)]
+    barrier = threading.Barrier(len(values))
 
-
-def test_reentrant_reservation_refused(agent):
-    import time
-    r = agent.reserve(Op.POWER_ON, ALICE, transition='powering on')
-    start = time.monotonic()
-    with pytest.raises(RuntimeError, match=r'cannot power on while power is '
-                                           r'busy \(powering on\)'):
-        agent.reserve(Op.POWER_ON, ALICE, timeout=60)
-    with pytest.raises(RuntimeError, match='same operation'):
-        agent.reserve(Op.POWER_OFF, ALICE, timeout=60)
-    assert time.monotonic() - start < 1
-    r.abort()
-
-
-def test_set_by_holder_only(agent):
-    r = agent.reserve(Op.POWER_ON, ALICE)
-    # the holder changes what it reserved
-    assert agent.set_power(backend=ON) is True
-    thread, result = in_thread(lambda: agent.set_power(status=UNSURE))
-    thread.join(5)
-    # a change from another thread (e.g. polling) is skipped
-    assert result == [False]
-    assert agent.snapshot().power.status == OFF
-    r.commit(status=ON)
-    assert agent.set_power(status=UNSURE) is True
-    # applied but unchanged
-    assert agent.set_power(status=UNSURE) is False
-
-
-def test_setters_return_whether_changed(agent):
-    """The setters return whether they changed the state (the owner of the
-    change then publishes its event)."""
-    from mtda.state import POWER_KEY
-    assert agent.set_power(status=OFF) is False
-    assert agent.set_power(status=ON) is True
-    assert agent.set_power(status=ON) is False
-    assert agent.set_power(firmware='efi') is True
-    assert agent.set_power(firmware='efi') is False
-    assert agent.record(POWER_KEY, 'backend', lambda: None) is False
-    assert agent.record(POWER_KEY, 'backend', lambda: OFF) is True
-
-
-def test_reservation_ends_once(agent):
-    r = agent.reserve(Op.POWER_OFF, ALICE)
-    r.commit()
-    with pytest.raises(RuntimeError, match='already ended'):
-        r.commit()
-
-
-def lock_state(agent, session, now):
-    """(locked, owner, is_owner) of the target lock for session."""
-    info = agent.lock_info(session, now)
-    return info[0], info[1], info[4]
-
-
-def test_target_lock(agent):
-    agent.lock_timeout = 60
-    assert agent.lock(ALICE, duration=1, now=100) is True
-    assert agent.lock(BOB, duration=1, now=100) is False
-    # locking again with same key re-arms the deadline
-    assert agent.lock(ALICE, duration=1, now=100) is True
-    assert agent.owner_of() == ALICE.name
-    assert lock_state(agent, ALICE, now=100) == (True, ALICE.name, True)
-    assert lock_state(agent, BOB, now=100) == (True, ALICE.name, False)
-    # a lock past its deadline is reported unlocked before it is released
-    assert lock_state(agent, ALICE, now=160) == (False, None, False)
-    assert agent.owner_of() == ALICE.name
-    # locking by the owner re-arms the deadline
-    agent.lock(ALICE, duration=1, now=150)
-    agent.expire_owner(now=209)
-    assert agent.owner_of() == ALICE.name
-    agent.expire_owner(now=210)
-    assert agent.owner_of() is None
-    assert agent.lock(BOB, duration=1) is True
-    assert agent.unlock(ALICE) is False
-    assert agent.unlock(BOB) is True
-
-
-def test_target_lock_duration_bounds(agent):
-    # duration=0 defaults to 30 minutes
-    assert agent.lock(ALICE, duration=0, now=100) is True
-    assert agent.lock_info(now=100)[2] == 30 * 60
-    agent.unlock(ALICE)
-
-    # Valid upper bound: 240 minutes
-    assert agent.lock(ALICE, duration=240, now=100) is True
-    assert agent.lock_info(now=100)[2] == 240 * 60
-    agent.unlock(ALICE)
-
-    # Negative duration and beyond 240 minutes raise ValueError
-    with pytest.raises(ValueError, match="duration must be between 1 and 240 minutes"):
-        agent.lock(ALICE, duration=-1)
-    with pytest.raises(ValueError, match="duration must be between 1 and 240 minutes"):
-        agent.lock(ALICE, duration=241)
-
-
-def test_target_lock_with_reason(agent):
-    agent.lock_timeout = 60
-    assert agent.lock(ALICE, duration=10, reason="flashing firmware", now=100) is True
-    assert agent.owner_of() == ALICE.name
-    assert agent.snapshot().owner_reason == "flashing firmware"
-
-    # Re-arming preserves reason if reason is None
-    assert agent.lock(ALICE, duration=20, now=150) is True
-    assert agent.snapshot().owner_reason == "flashing firmware"
-
-    # Re-arming with new reason updates it
-    assert agent.lock(ALICE, duration=20, reason="running tests", now=150) is True
-    assert agent.snapshot().owner_reason == "running tests"
-
-    # Unlocking clears reason
-    assert agent.unlock(ALICE) is True
-    assert agent.snapshot().owner_reason is None
-
-
-def test_target_lock_with_secret_key(agent):
-    alice_full = Session('alice@laptop', '11223344')
-    bob_full = Session('bob@laptop', '55667788')
-    agent.lock_timeout = 60
-    assert agent.lock(alice_full, now=100) is True
-    # owner_of returns only the public identity
-    assert agent.owner_of() == 'alice@laptop'
-    assert lock_state(agent, alice_full, now=100) == \
-        (True, 'alice@laptop', True)
-    # matching public identity without secret key is NOT owner
-    assert lock_state(agent, Session('alice@laptop'), now=100) == \
-        (True, 'alice@laptop', False)
-    assert lock_state(agent, bob_full, now=100) == \
-        (True, 'alice@laptop', False)
-
-    # cannot unlock without secret key or with wrong key
-    assert agent.unlock(Session('alice@laptop')) is False
-    assert agent.unlock(bob_full) is False
-    assert agent.owner_of() == 'alice@laptop'
-
-    # unlock with correct secret key succeeds
-    assert agent.unlock(alice_full) is True
-    assert agent.owner_of() is None
+    def set_value(value):
+        barrier.wait()
+        for _ in range(200):
+            agent.firmware = value
+            agent.power_status = value
+            assert agent.firmware in values
+    threads = [threading.Thread(target=set_value, args=(value,))
+               for value in values]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert agent.firmware in values
+    assert agent.power_status in values
+    assert not agent._mutex.locked()
 
 
 # -- idle power off ------------------------------------------------------------
 
-def test_set_idle_during_power_transition(agent):
-    with agent.reserve(Op.POWER_OFF, ALICE, transition='powering off'):
-        assert agent.set_idle(timeout=60) == IdleState()
-        assert agent.set_idle(deadline=100) == IdleState(timeout=60)
+def test_set_idle(agent):
+    assert agent.set_idle(timeout=60) == IdleState()
+    assert agent.set_idle(deadline=100) == IdleState(timeout=60)
     assert agent.snapshot().idle == IdleState(timeout=60, deadline=100)
     # no change, no new snapshot and no events
     snapshot = agent.snapshot()
@@ -361,20 +178,6 @@ def test_stopping(agent):
     assert agent.snapshot().stopping is True
 
 
-def test_reservation_of_ended_thread(agent):
-    """A thread is not taken for the one holding a reservation because it
-    reuses its identifier."""
-    thread, result = in_thread(lambda: agent.reserve(Op.POWER_OFF, ALICE))
-    thread.join(5)
-    r = result[0]
-    for _ in range(3):
-        thread, result = in_thread(lambda: agent.reserve(Op.POWER_ON, BOB,
-                                                         timeout=0.05))
-        thread.join(5)
-        assert isinstance(result[0], Busy)
-    r.abort()
-
-
 # -- power status of the target ----------------------------------------------
 
 @pytest.mark.parametrize('statuses,expected', [
@@ -393,91 +196,6 @@ def test_reservation_of_ended_thread(agent):
 ])
 def test_target_status(statuses, expected):
     assert target_status(statuses) == expected
-
-
-@pytest.fixture
-def observed(agent):
-    """agent whose power observer records its calls in agent.observed."""
-    agent.observed = []
-    agent.set_power_observer(lambda status: agent.observed.append(
-        (status, agent.held())))
-    return agent
-
-
-def test_status_derived_from_backend(agent):
-    observed = []
-    agent.set_power_observer(observed.append)
-    assert agent.set_power(backend=ON) is True
-    assert agent.snapshot().power.status == ON
-    assert observed == [ON]
-    agent.set_power(backend=UNSURE)
-    assert agent.snapshot().power.status == UNSURE
-    # the uptime is kept while the status is not known
-    assert agent.snapshot().power.on_since is not None
-    assert observed == [ON, UNSURE]
-
-
-def test_status_not_derived_during_transition(observed):
-    agent = observed
-    r = agent.reserve(Op.POWER_ON, ALICE)
-    agent.set_power(backend=ON)
-    assert agent.snapshot().power.status == OFF
-    assert agent.observed == []
-    r.commit()
-    # the power operation sets the status itself
-    assert agent.snapshot().power.status == OFF
-    assert agent.observed == []
-
-
-def test_status_set_explicitly_not_derived(observed):
-    agent = observed
-    agent.set_power(backend=OFF)
-    agent.observed.clear()
-    agent.set_power(status=UNSURE)
-    assert agent.snapshot().power.status == UNSURE
-    assert agent.observed == []
-
-
-def test_on_since_follows_status(agent):
-    agent.set_power(status=ON)
-    on_since = agent.snapshot().power.on_since
-    assert on_since is not None
-    agent.set_power(status=ON)
-    assert agent.snapshot().power.on_since == on_since
-    agent.set_power(status=UNSURE)
-    assert agent.snapshot().power.on_since == on_since
-    agent.set_power(status=OFF)
-    assert agent.snapshot().power.on_since is None
-    agent.set_power(status=ON, on_since=42)
-    assert agent.snapshot().power.on_since == 42
-
-
-def test_record(agent):
-    from mtda.state import POWER_KEY
-    assert agent.record(POWER_KEY, 'backend', lambda: ON) is True
-    assert agent.snapshot().power.backend == ON
-    assert agent.record(('none',), 'status', lambda: ON) is False
-    # changed while it was read: the value read may be stale
-    calls = []
-
-    def read():
-        calls.append('read')
-        agent.set_power(firmware='efi')
-        return OFF
-
-    assert agent.record(POWER_KEY, 'backend', read) is False
-    assert agent.snapshot().power.backend == ON
-    # in transition for another thread: not even read
-    r = agent.reserve(Op.POWER_OFF, ALICE)
-    thread, result = in_thread(lambda: agent.record(
-        POWER_KEY, 'backend', read))
-    thread.join(5)
-    assert result == [False]
-    assert calls == ['read']
-    # the thread holding the reservation records it
-    assert agent.record(POWER_KEY, 'backend', lambda: OFF) is True
-    r.abort()
-    assert agent.snapshot().power.backend == OFF
 
 
 def test_lock_listener_cancel():

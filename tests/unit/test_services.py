@@ -162,7 +162,7 @@ def test_backend_exception_stops_target(sequence, monkeypatch, capsys):
         [f'video.target_changed({CONSTS.POWER.OFF})']
     assert 'the target could not be switched on: TimeoutError' in \
         capsys.readouterr().err
-    assert s.state.snapshot().power.transition is None
+    assert s.state.power_busy is False
 
 
 def test_failed_power_off_reports_status(sequence, monkeypatch):

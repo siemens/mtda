@@ -19,7 +19,7 @@ from conftest import (FakeContext, FakeStorage, attach_input, attach_storage,
 import mtda.constants as CONSTS
 from mtda.exceptions import PowerError
 from mtda.session_id import Session
-from mtda.state import IdleState, Op, idle_deadline
+from mtda.state import IdleState, idle_deadline
 from mtda.subsystem import Subsystem
 
 OWNER = Session('alice')
@@ -48,6 +48,19 @@ def expire_idle(s):
 
 def idle(s):
     return s.state.snapshot().idle
+
+
+def hold_in_thread(op):
+    """Acquire the OperationLock op from another thread (as an operation
+    in progress would), release it with op.release()."""
+    import threading
+    acquired = []
+    thread = threading.Thread(target=lambda: acquired.append(
+        op.try_acquire()), daemon=True)
+    thread.start()
+    thread.join(5)
+    assert acquired == [True]
+    return op
 
 
 class Hooks(Subsystem):
@@ -410,9 +423,9 @@ def test_target_events_published_once(outlets):
     assert _published(q, b'TARGET') == [b'TARGET ON']
 
 
-def test_power_observer_failure_reported(psus, capsys):
-    """The power observer of the machine reports its failures, the change
-    is recorded anyway."""
+def test_changed_outside_failure_reported(psus, capsys):
+    """Failures telling the listeners about a change made outside of the
+    agent are reported, the change is recorded anyway."""
     s = psus
     power = s.machine.power
 
@@ -422,7 +435,7 @@ def test_power_observer_failure_reported(psus, capsys):
     power._changed_outside = broken
     assert s.power_on('psu1') is True
     assert s.target_status() == CONSTS.POWER.ON
-    assert 'power observer failed: broken' in capsys.readouterr().err
+    assert 'power status change failed: broken' in capsys.readouterr().err
 
 
 def test_servicer_power(outlets):
@@ -593,7 +606,7 @@ def test_stale_status_refreshed_before_switching(psus):
     # switched off outside of the agent, not detected yet
     for driver in power_drivers(s).values():
         driver.state = CONSTS.POWER.OFF
-    assert s.state.snapshot().power.status == CONSTS.POWER.ON
+    assert s.state.power_status == CONSTS.POWER.ON
     assert s.target_on() is True
     assert s.log == [f'video.target_changed({CONSTS.POWER.OFF})',
                      'video.before_target_start', 'psu1.on', 'psu2.on',
@@ -683,7 +696,7 @@ def test_failed_start_stops_target(outlets, monkeypatch, capsys, step,
     assert s.target_status() == CONSTS.POWER.OFF
     assert [e for e in s.log if 'target_changed' in e] == \
         [f'video.target_changed({CONSTS.POWER.OFF})']
-    assert s.state.snapshot().power.transition is None
+    assert s.state.power_busy is False
 
 
 def test_failed_start_failing_stop_unsure(outlets, monkeypatch):
@@ -711,11 +724,11 @@ def test_no_lock_held_during_driver_calls(outlets, monkeypatch):
             original = getattr(switch, call)
 
             def checked(original=original):
-                held.append(s.state.held())
+                held.append(s.state._mutex.locked())
                 return original()
             monkeypatch.setattr(switch, call, checked)
     attach_video(s, Hooks(s.log))
-    s.video_service.driver.before_target_start = lambda: held.append(s.state.held())
+    s.video_service.driver.before_target_start = lambda: held.append(s.state._mutex.locked())
     assert s.target_on() is True
     assert s.power_toggle('lamp') == CONSTS.POWER.ON
     assert s.target_off() is True
@@ -796,7 +809,7 @@ def test_busy_power(outlets, monkeypatch):
     thread.start()
     try:
         assert powering.wait(5)
-        with pytest.raises(Busy, match=r'power busy \(powering on\)'):
+        with pytest.raises(Busy, match=r'power busy, gave up'):
             s.target_off()
         # outlets are only reserved while they are switched
         assert s.power_on('lamp') is True
@@ -824,16 +837,9 @@ def test_power_script_may_switch_outlets(outlets):
 def test_outlet_busy_fails_start(outlets, monkeypatch):
     """An outlet switched by another session is waited for, failing to
     acquire its operation lock fails the start."""
-    import threading
     s = outlets
     monkeypatch.setattr(CONSTS.STATE, 'WAIT_TIMEOUT', 0.2)
-    op = s.power_services['hub']._op
-    reserved = []
-    thread = threading.Thread(target=lambda: reserved.append(
-        op.try_acquire()), daemon=True)
-    thread.start()
-    thread.join(5)
-    assert reserved == [True]
+    op = hold_in_thread(s.power_services['hub']._op)
     try:
         errors = []
         s.error = lambda msg: errors.append(msg)
@@ -844,8 +850,7 @@ def test_outlet_busy_fails_start(outlets, monkeypatch):
         # the hub may be on
         assert s.target_status() == CONSTS.POWER.UNSURE
     finally:
-        op._holder = None
-        op._lock.release()
+        op.release()
 
 
 def test_power_script_may_not_power_target(outlets):
@@ -874,7 +879,8 @@ def test_power_script_may_not_power_target(outlets):
 ])
 def test_refresh_skipped_while_powering(request, fixture_name, virtual):
     s = request.getfixturevalue(fixture_name)
-    r = s.state.reserve(Op.POWER_ON, 'x')
+    op = s.machine.power._op
+    op.acquire()
     try:
         if virtual:
             s.machine.backend.state = CONSTS.POWER.ON
@@ -882,12 +888,12 @@ def test_refresh_skipped_while_powering(request, fixture_name, virtual):
             assert s.power_on('psu1') is True
             assert s.power_on('psu2') is True
         s.machine.power.refresh()
-        assert s.state.snapshot().power.status == CONSTS.POWER.OFF
+        assert s.state.power_status == CONSTS.POWER.OFF
     finally:
-        r.abort()
+        op.release()
     # learnt with the next refresh
     s.machine.power.refresh()
-    assert s.state.snapshot().power.status == CONSTS.POWER.ON
+    assert s.state.power_status == CONSTS.POWER.ON
 
 
 def test_refresh_does_not_record_stale_status(outlets, monkeypatch):
@@ -922,23 +928,15 @@ def test_refresh_does_not_record_stale_status(outlets, monkeypatch):
 def test_refresh_skips_outlet_being_switched(psus):
     """The status poller skips an outlet whose operation lock is held
     (it is being switched): its status is learnt with the next refresh."""
-    import threading
     s = psus
-    op = s.power_services['probe']._op
-    acquired = []
-    thread = threading.Thread(target=lambda: acquired.append(
-        op.try_acquire()), daemon=True)
-    thread.start()
-    thread.join(5)
-    assert acquired == [True]
+    op = hold_in_thread(s.power_services['probe']._op)
     probe = power_drivers(s)['probe']
     probe.state = CONSTS.POWER.ON
     try:
         s.machine.power._status_check()
         assert s.power_status('probe') == CONSTS.POWER.OFF
     finally:
-        op._holder = None
-        op._lock.release()
+        op.release()
     s.machine.power._status_check()
     assert s.power_status('probe') == CONSTS.POWER.ON
 
@@ -964,14 +962,9 @@ def test_board_outlet_changed_outside_publishes_target(psus):
     assert s.log == [f'video.target_changed({CONSTS.POWER.ON})']
 
 
-def test_refresh_skips_power_reserved_by_another_thread(outlets):
-    import threading
+def test_refresh_skips_power_busy_in_another_thread(outlets):
     s = outlets
-    reserved = []
-    thread = threading.Thread(target=lambda: reserved.append(
-        s.state.reserve(Op.POWER_ON, 'x')), daemon=True)
-    thread.start()
-    thread.join(5)
+    op = hold_in_thread(s.machine.power._op)
     calls = []
     try:
         status = s.machine.backend.status
@@ -979,28 +972,21 @@ def test_refresh_skips_power_reserved_by_another_thread(outlets):
         s.machine.power.refresh()
         assert calls == []
     finally:
-        if reserved:
-            reserved[0].abort()
+        op.release()
     s.machine.power.refresh()
     assert calls == ['status']
 
 
 def test_idle_power_off_retried_when_busy(outlets):
-    import threading
     s = outlets
     s.target_on()
-    reserved = []
-    thread = threading.Thread(target=lambda: reserved.append(
-        s.state.reserve(Op.POWER_ON, 'x')), daemon=True)
-    thread.start()
-    thread.join(5)
+    op = hold_in_thread(s.machine.power._op)
     try:
         expire_idle(s)
         s.machine.power.check_idle()
         assert s.machine.backend.state == CONSTS.POWER.ON
     finally:
-        if reserved:
-            reserved[0].abort()
+        op.release()
     s.machine.power.check_idle()
     assert s.machine.backend.state == CONSTS.POWER.OFF
     assert idle(s).deadline is None
@@ -1129,15 +1115,14 @@ def test_idle_power_off_disabled_while_locked(outlets):
 def test_power_state_recorded(outlets):
     s = outlets
     s.target_on()
-    state = s.state.snapshot()
-    assert state.power.status == CONSTS.POWER.ON
-    assert state.power.backend == CONSTS.POWER.ON
-    assert state.power.on_since is not None
+    state = s.state
+    assert state.power_status == CONSTS.POWER.ON
+    assert state.backend_status == CONSTS.POWER.ON
+    assert state.on_since is not None
     assert s.power_services['hub'].status == CONSTS.POWER.ON
     s.target_off()
-    state = s.state.snapshot()
-    assert state.power.on_since is None
-    assert state.power.backend == CONSTS.POWER.OFF
+    assert state.on_since is None
+    assert state.backend_status == CONSTS.POWER.OFF
     assert s.power_services['probe'].status == CONSTS.POWER.OFF
 
 
@@ -1154,7 +1139,7 @@ def test_servicer_status_codes(outlets, monkeypatch, error, code):
     from mtda.grpc.servicer import MtdaServicer
     from mtda.state import Busy, Denied
     errors = {'denied': Denied('target is locked'),
-              'busy': Busy('power busy (powering on)'),
+              'busy': Busy('power busy, gave up after 30 s'),
               'other': OSError('relay gone')}
 
     class Context:
@@ -1242,7 +1227,7 @@ def test_power_status_change_outside_agent_notifies_once(outlets):
     s.machine.backend.state = CONSTS.POWER.ON
     s.machine.power.refresh()
     assert s.target_status() == CONSTS.POWER.ON
-    assert s.machine.power._state().status == CONSTS.POWER.ON
+    assert s.state.power_status == CONSTS.POWER.ON
     assert s.log == ['video.target_changed(ON)']
     # already recorded: neither refreshing again nor reading notifies again
     s.machine.power.refresh()
@@ -1259,7 +1244,7 @@ def test_power_status_exception_is_unsure(outlets, monkeypatch):
     monkeypatch.setattr(s.machine.backend, 'status', broken)
     # refreshing does not raise and records UNSURE
     s.machine.power.refresh()
-    assert s.machine.power._state().status == CONSTS.POWER.UNSURE
+    assert s.state.power_status == CONSTS.POWER.UNSURE
     assert s.target_status() == CONSTS.POWER.UNSURE
 
     monkeypatch.undo()
@@ -1312,7 +1297,7 @@ def test_idle_power_off_exception_retried(outlets, monkeypatch):
     s.machine.power.check_idle()
     # kept for the next check
     assert idle(s).deadline == 0
-    assert s.state.snapshot().power.status == CONSTS.POWER.ON
+    assert s.state.power_status == CONSTS.POWER.ON
     monkeypatch.undo()
     s.machine.power.check_idle()
     assert s.machine.backend.state == CONSTS.POWER.OFF

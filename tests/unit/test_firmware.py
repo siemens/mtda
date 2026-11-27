@@ -138,14 +138,14 @@ def test_firmware_without_lock_held(firmware_server):
     firmware = backend.firmware
 
     def checked(mode=None):
-        held.append(s.state.held())
+        held.append(s.state._mutex.locked())
         return firmware(mode)
 
     backend.firmware = checked
     assert s.target_on() is True
     assert s.target_firmware('legacy') == 'legacy'
     assert held and not any(held)
-    assert s.state.snapshot().power.transition is None
+    assert s.state.power_busy is False
 
 
 # -- firmware in the agent state ---------------------------------------------
@@ -176,7 +176,7 @@ def _firmware_events(notified):
 
 def test_firmware_in_state_after_start(started_firmware_server):
     s, notified = started_firmware_server
-    assert s.state.snapshot().power.firmware == 'efi'
+    assert s.state.firmware == 'efi'
     # the initial value is not an event
     assert _firmware_events(notified) == []
 
@@ -185,7 +185,7 @@ def test_firmware_switch_recorded_and_notified(started_firmware_server):
     s, notified = started_firmware_server
     assert s.target_on() is True
     assert s.target_firmware('legacy') == 'legacy'
-    assert s.state.snapshot().power.firmware == 'legacy'
+    assert s.state.firmware == 'legacy'
     assert _firmware_events(notified) == [(CONSTS.EVENTS.FIRMWARE, 'legacy')]
     # same mode: nothing changes
     assert s.target_firmware('legacy') == 'legacy'
@@ -197,7 +197,7 @@ def test_firmware_switch_failure_keeps_state(started_firmware_server):
     s.machine.backend.fail_firmware = True
     with pytest.raises(RuntimeError, match='could not be restarted'):
         s.target_firmware('legacy')
-    assert s.state.snapshot().power.firmware == 'efi'
+    assert s.state.firmware == 'efi'
     assert _firmware_events(notified) == []
 
 
@@ -215,15 +215,15 @@ def test_firmware_recorded_when_power_on_fails(started_firmware_server):
         s.target_firmware('legacy')
     power.start_target = start_target
     # the firmware was switched before the failure
-    assert s.state.snapshot().power.firmware == 'legacy'
+    assert s.state.firmware == 'legacy'
     assert _firmware_events(notified) == [(CONSTS.EVENTS.FIRMWARE, 'legacy')]
-    assert s.state.snapshot().power.transition is None
+    assert s.state.power_busy is False
 
 
 def test_firmware_none_for_physical_machines(make_server):
     s = make_server()
     assert s.start() is True
     try:
-        assert s.state.snapshot().power.firmware is None
+        assert s.state.firmware is None
     finally:
         s.stop()

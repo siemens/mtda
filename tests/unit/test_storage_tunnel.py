@@ -210,7 +210,7 @@ def wait_for(predicate, timeout=10):
 def test_tunnel_refused_while_target_on(agent, write_config, tmp_path):
     from mtda.client import Client
     agent.storage_service.driver.hotplug = False
-    agent.state.set_power(status=CONSTS.POWER.ON)
+    agent.state.power_status = CONSTS.POWER.ON
     client = Client(f'127.0.0.1:{agent.port}', session=OWNER.name,
                     config_files=write_config(''))
     try:
