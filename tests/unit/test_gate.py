@@ -355,7 +355,7 @@ def test_gate_lock_refused_while_in_use(grpc_gate):
 
     assert stub.TargetLock(mtda_pb2.TargetLockRequest(force=True),
                            metadata=bob_meta, timeout=5).value is True
-    assert s.state.owner_of() == 'bob'
+    assert s.state.lock.owner.name == 'bob'
 
     # Alice cannot take the lock over, even with force (the gate refuses
     # her calls while Bob holds the lock)
@@ -364,7 +364,7 @@ def test_gate_lock_refused_while_in_use(grpc_gate):
             stub.TargetLock(mtda_pb2.TargetLockRequest(force=force),
                             metadata=alice_meta, timeout=5)
         assert exc.value.code() == grpc.StatusCode.PERMISSION_DENIED
-        assert s.state.owner_of() == 'bob'
+        assert s.state.lock.owner.name == 'bob'
 
 
 def test_gate_lock_with_reason(grpc_gate):

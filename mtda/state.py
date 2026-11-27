@@ -9,76 +9,43 @@
 # SPDX-License-Identifier: MIT
 # ---------------------------------------------------------------------------
 #
-# The state of the resources the agent arbitrates between sessions: the
-# power of the target (and its boot firmware), the target lock, the idle
-# power off and whether the agent is stopping. The power of the target is
-# held as plain values (AgentState properties); the target lock and the
-# idle power off are described by immutable snapshots (State). The state
-# only stores: it publishes no event.
-#
-# Why coordination is needed (invariants):
-# - power vs non-hotplug storage: such a storage may only be used while
-#   the target is off. The storage service holds the invariant itself (see
-#   mtda.services.storage): it refuses its operations unless the target is
-#   off and attaches the storage to the target before it is powered on;
-# - one operation per resource: two power ons or two switches of an outlet
-#   must not interleave (the service owning the resource serializes its
-#   operations with an OperationLock, see mtda.machine.power and
-#   mtda.services.power);
-# - the status poller must not overwrite a status while an operation is
-#   switching it (it skips the resource: OperationLock.try_acquire()).
+# The state of the agent: AgentState is a thread-safe receiver of simple
+# values (the power of the target, its boot firmware, the target lock and
+# the idle power off). Services set and read them; the state holds no logic
+# and publishes no event.
 #
 # Principles:
-# - state that consumers list lives in State, without shadow copies in
-#   the services or mechanisms (e.g. the writer, the power controller);
+# - operations on a resource are serialized by the OperationLock of the
+#   service owning it (see mtda.machine.power and mtda.services.power); the
+#   status poller skips a resource while an operation switches it
+#   (OperationLock.try_acquire());
+# - per-name values (the status of an outlet, the location of a storage)
+#   are held by their services;
 # - events are published by the owner of a change, only if the value
-#   changed (see mtda.services.Service.publish()): the setters return
-#   whether they changed the state. The power of the machine publishes the
-#   status and firmware of the target, the power services their outlet,
-#   the storage services their storage and the server the target lock;
-# - only services change the agent state, mechanisms (e.g. the image
-#   writer) report to their service which records it;
-# - only values changing at the pace of the lifecycle enter State (no
-#   counters, no per-tick writes).
+#   changed (see mtda.services.Service.publish()): the power of the machine
+#   publishes the status and firmware of the target, the power services
+#   their outlet, the storage services their storage and the server the
+#   target lock.
 
 # System imports
 import contextlib
-import dataclasses
 import math
 import threading
-import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
 # Local imports
 import mtda.constants as CONSTS
 from mtda.session_id import Session
 
-TARGET_LOCKED = 'target is locked'
-
 
 @dataclass(frozen=True)
-class IdleState:
-    """Idle power off of the target: its timeout (seconds, 0 when
-    disabled) and when the target is powered off (time.time(), None when
-    the countdown is not armed). While the target is locked, the target
-    is powered off once the timeout elapsed after the lock ended (see
-    idle_deadline())."""
-    timeout: int = 0
-    deadline: Optional[float] = None
-
-
-@dataclass(frozen=True)
-class State:
-    """Snapshot of the state of the agent. Snapshots are never changed:
-    changes create new ones (dataclasses.replace(), the dictionaries are
-    replaced as well)."""
-    # target lock: session owning it, when it expires and why it was taken
-    owner: Optional[Session] = None
-    owner_deadline: Optional[float] = None
-    owner_reason: Optional[str] = None
-    stopping: bool = False
-    idle: IdleState = field(default_factory=IdleState)
+class TargetLock:
+    """Lock of the target: the session owning it, when it expires
+    (time.time()) and why it was taken."""
+    owner: Session
+    deadline: float
+    reason: Optional[str] = None
 
 
 def what(name):
@@ -86,19 +53,6 @@ def what(name):
     if name in (None, CONSTS.STORAGE.DEFAULT, 'primary', 'storage'):
         return 'storage'
     return f"storage '{name}'"
-
-
-def idle_deadline(state):
-    """When the idle target is powered off (time.time()), None if the
-    countdown is not armed: the timeout after the end of the target lock
-    while it is locked (extending the lock postpones it), the recorded
-    deadline otherwise."""
-    idle = state.idle
-    if idle.deadline is None:
-        return None
-    if state.owner is not None and state.owner_deadline is not None:
-        return state.owner_deadline + idle.timeout
-    return idle.deadline
 
 
 def target_status(statuses):
@@ -115,34 +69,6 @@ def target_status(statuses):
         return CONSTS.POWER.ON
     return CONSTS.POWER.OFF
 
-
-def _name(session):
-    return session.name if session is not None else None
-
-
-def _remaining(deadline, now):
-    if deadline is None:
-        return None
-    return max(0, int(round(deadline - now)))
-
-
-def describe_state(state, now=None):
-    """JSON-serializable description of state for consumers: the idle
-    power off and the target lock (remaining seconds at now, time.time() if None). Sessions are given
-    by their name only."""
-    now = time.time() if now is None else now
-    return {
-        'idle': {'timeout': state.idle.timeout,
-                 'remaining': _remaining(idle_deadline(state), now)},
-        'lock': {'owner': _name(state.owner),
-                 'remaining': (_remaining(state.owner_deadline, now)
-                               if state.owner is not None else None),
-                 'reason': state.owner_reason},
-        'stopping': state.stopping,
-    }
-
-
-# -- AgentState ---------------------------------------------------------------
 
 class Denied(RuntimeError):
     """An operation was refused (e.g. the target is locked by another
@@ -236,49 +162,26 @@ class OperationLock:
         return False
 
 
-class _LockListener:
-    """Handle of a lock listener (see AgentState.add_lock_listener())."""
-
-    def __init__(self, state, listener):
-        self._state = state
-        self._listener = listener
-
-    def cancel(self):
-        """Remove the listener (idempotent)."""
-        state, self._state = self._state, None
-        if state is not None:
-            state._remove_lock_listener(self._listener)
-
+# -- AgentState ---------------------------------------------------------------
 
 class AgentState:
-    """Current state of the agent, shared by the power of the machine, the
-    storage services and the session manager.
-
-    The power of the target is described by plain values (properties
-    protected by a lock): set by the power of the machine (see
-    mtda.machine.power.MachinePower, which serializes its operations with
-    an OperationLock) and read by any thread. The target lock and the idle
-    power off are still described by snapshots (State) behind a condition
-    variable.
-
-    The state publishes no event: the owner of a change publishes it."""
+    """Current state of the agent: plain values (properties protected by
+    a single lock) set and read by the services. See the header of this
+    module."""
 
     def __init__(self):
-        # inactivity of the owner of the target lock after which the lock
-        # is released (seconds)
-        self.lock_timeout = CONSTS.DEFAULTS.LOCK_TIMEOUT * 60
-        self._cond = threading.Condition()
-        self._state = State()
-        self._lock_listeners = []
-        # protects the plain values below
         self._mutex = threading.Lock()
         self._power_status = CONSTS.POWER.UNSURE
         self._power_busy = False
         self._on_since = None
         self._backend_status = None
         self._firmware = None
-
-    # -- power of the target -------------------------------------------------
+        self._lock = None
+        # inactivity of the owner of the target lock after which the lock
+        # is released (seconds)
+        self._lock_timeout = CONSTS.DEFAULTS.LOCK_TIMEOUT * 60
+        self._idle_timeout = 0
+        self._idle_deadline = None
 
     def _get(self, attr):
         with self._mutex:
@@ -287,6 +190,8 @@ class AgentState:
     def _put(self, attr, value):
         with self._mutex:
             setattr(self, attr, value)
+
+    # -- power of the target -------------------------------------------------
 
     @property
     def power_status(self):
@@ -335,169 +240,45 @@ class AgentState:
     def firmware(self, value):
         self._put('_firmware', value)
 
-    # -- target lock and idle power off --------------------------------------
-
-    def add_lock_listener(self, listener):
-        """Register a callback listener(old_owner, new_owner) invoked on
-        lock changes (Session objects, None when unlocked). Listeners are
-        called by the thread changing the lock, they must not block.
-        Returns a handle whose cancel() removes the listener."""
-        self._lock_listeners.append(listener)
-        return _LockListener(self, listener)
-
-    def _remove_lock_listener(self, listener):
-        try:
-            self._lock_listeners.remove(listener)
-        except ValueError:
-            pass
-
-    def snapshot(self):
-        """Current State (snapshots are never changed)."""
-        with self._cond:
-            return self._state
-
-    # -- changes -------------------------------------------------------------
-
-    def _apply(self, state):
-        """Make state the current one (with the lock held)."""
-        old = self._state
-        if state is old:
-            return
-        self._state = state
-        self._cond.notify_all()
-
-    def update(self, fn):
-        """Apply fn(state) -> state, a change that is not reserved (target
-        lock, registration of resources...). Returns the new state."""
-        with self._cond:
-            old = self._state
-            self._apply(fn(self._state))
-            state = self._state
-        if old.owner != state.owner:
-            for listener in list(self._lock_listeners):
-                try:
-                    listener(old.owner, state.owner)
-                except Exception:
-                    pass
-        return state
-
-    def set_stopping(self, stopping=True):
-        """Record that the agent is stopping."""
-        self.update(lambda state: dataclasses.replace(state,
-                                                      stopping=stopping))
-
-    def set_idle(self, **changes):
-        """Change the idle power off (see IdleState), also while the power
-        is in transition. Returns the previous IdleState."""
-        previous = []
-
-        def change(state):
-            previous.append(state.idle)
-            idle = dataclasses.replace(state.idle, **changes)
-            if idle == state.idle:
-                return state
-            return dataclasses.replace(state, idle=idle)
-        self.update(change)
-        return previous[0]
-
     # -- target lock ---------------------------------------------------------
 
-    @staticmethod
-    def _now(now):
-        return time.time() if now is None else now
+    @property
+    def lock(self):
+        """Lock of the target (TargetLock), None if it is not locked."""
+        return self._get('_lock')
 
-    @staticmethod
-    def _unlocked(state, now):
-        """state without target lock: an armed idle countdown is postponed
-        to the full timeout from now (the target is powered off once the
-        timeout elapsed after the lock ended)."""
-        idle = state.idle
-        if idle.deadline is not None:
-            idle = dataclasses.replace(
-                idle, deadline=max(idle.deadline, now + idle.timeout))
-        return dataclasses.replace(state, owner=None, owner_deadline=None,
-                                   owner_reason=None, idle=idle)
+    @lock.setter
+    def lock(self, value):
+        self._put('_lock', value)
 
-    def lock(self, session, duration=None, now=None, reason=None):
-        """Lock the target for session, returns whether it was (False if it
-        is already locked by another owner, see Session.same_owner()).
-        Re-arms the deadline if called again by the owner, the session
-        then replaces the owner one (its name may differ)."""
-        if session is None:
-            return False
+    @property
+    def lock_timeout(self):
+        """Inactivity of the owner of the target lock after which the lock
+        is released (seconds)."""
+        return self._get('_lock_timeout')
 
-        if duration is None or duration == 0:
-            duration = max(1, self.lock_timeout // 60)
-        max_duration = getattr(CONSTS.DEFAULTS, 'MAX_LOCK_TIMEOUT', 240)
-        if not isinstance(duration, int) or duration < 1 or duration > max_duration:
-            raise ValueError(f"duration must be between 1 and {max_duration} minutes")
+    @lock_timeout.setter
+    def lock_timeout(self, value):
+        self._put('_lock_timeout', value)
 
-        reason = str(reason).strip() if reason else None
+    # -- idle power off ------------------------------------------------------
 
-        deadline = self._now(now) + duration * 60
-        locked = []
+    @property
+    def idle_timeout(self):
+        """Idle time after which the target is powered off (seconds, 0 when
+        disabled)."""
+        return self._get('_idle_timeout')
 
-        def change(state):
-            if state.owner is not None:
-                if state.owner.same_owner(session):
-                    locked.append(True)
-                    effective_reason = reason if reason is not None else state.owner_reason
-                    return dataclasses.replace(state, owner=session,
-                                               owner_deadline=deadline,
-                                               owner_reason=effective_reason)
-                return state
-            locked.append(True)
-            return dataclasses.replace(state, owner=session,
-                                       owner_deadline=deadline,
-                                       owner_reason=reason)
-        self.update(change)
-        return bool(locked)
+    @idle_timeout.setter
+    def idle_timeout(self, value):
+        self._put('_idle_timeout', value)
 
-    def unlock(self, session, now=None):
-        """Unlock the target if locked by the owner of session, returns
-        whether it was."""
-        if session is None:
-            return False
-        now = self._now(now)
-        unlocked = []
+    @property
+    def idle_deadline(self):
+        """When the idle target is powered off (time.time()), None when the
+        countdown is not armed (see MachinePower._idle_deadline())."""
+        return self._get('_idle_deadline')
 
-        def change(state):
-            if state.owner is None or not state.owner.same_owner(session):
-                return state
-            unlocked.append(True)
-            return self._unlocked(state, now)
-        self.update(change)
-        return bool(unlocked)
-
-    def owner_of(self):
-        """Public identity (name) of the session owning the target lock,
-        None if the target is not locked."""
-        owner = self.snapshot().owner
-        return owner.name if owner is not None else None
-
-    def lock_info(self, session=None, now=None):
-        """(locked, owner, remaining seconds, reason, is_owner) of the target
-        lock for session, read from a single snapshot. A lock whose deadline
-        has passed is reported as unlocked, even if it was not released yet
-        (see expire_owner())."""
-        s = self.snapshot()
-        now = self._now(now)
-        owner = s.owner
-        if owner is not None and now >= (s.owner_deadline or 0):
-            return False, None, 0, None, False
-        is_owner = owner is not None and owner.same_owner(session)
-        remaining = 0
-        if s.owner_deadline is not None:
-            remaining = max(0, int(round(s.owner_deadline - now)))
-        return owner is not None, owner.name if owner is not None else None, \
-            remaining, s.owner_reason, is_owner
-
-    def expire_owner(self, now=None):
-        """Release the target lock if its deadline has expired."""
-        now = self._now(now)
-
-        def change(state):
-            if state.owner is None or now < (state.owner_deadline or 0):
-                return state
-            return self._unlocked(state, now)
-        self.update(change)
+    @idle_deadline.setter
+    def idle_deadline(self, value):
+        self._put('_idle_deadline', value)

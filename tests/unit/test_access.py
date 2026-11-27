@@ -14,10 +14,19 @@ import time
 from mtda.access import LockDenied, check
 from mtda.utils import lock_from_metadata
 from mtda.session_id import Session
-from mtda.state import State
+from mtda.state import AgentState, TargetLock
 
 OWNER = Session('alice', 'owner-key')
 FUTURE = time.time() + 3600
+
+
+def _state(owner=None, deadline=None, reason=None):
+    """AgentState locked by owner until deadline (unlocked without
+    owner)."""
+    state = AgentState()
+    if owner is not None:
+        state.lock = TargetLock(owner, deadline, reason)
+    return state
 
 
 def test_lock_denied_message():
@@ -53,7 +62,7 @@ def test_lock_denied_metadata():
 
 
 def test_check_unlocked():
-    state = State(owner=None, owner_deadline=None)
+    state = _state()
     # Any valid session can perform any RPC when unlocked
     check(state, Session('bob@host', 'token1'), 'TargetOn')
     check(state, Session('alice@host', 'token2'), 'TargetLock')
@@ -61,7 +70,7 @@ def test_check_unlocked():
 
 
 def test_check_matching_key():
-    state = State(owner=OWNER, owner_deadline=FUTURE)
+    state = _state(OWNER, FUTURE)
     # Calls with matching key are permitted
     check(state, Session('alice@laptop', 'owner-key'), 'TargetOn')
     check(state, Session('another-name', 'owner-key'), 'TargetStatus')
@@ -69,13 +78,12 @@ def test_check_matching_key():
 
 
 def test_check_mismatched_key_denied():
-    state = State(owner=OWNER, owner_deadline=FUTURE)
+    state = _state(OWNER, FUTURE)
     with pytest.raises(LockDenied) as exc:
         check(state, Session('bob@host', 'other-key'), 'TargetOn')
     assert "target is locked by alice (" in str(exc.value)
 
-    state_with_reason = State(owner=OWNER,
-                              owner_deadline=FUTURE, owner_reason='debugging')
+    state_with_reason = _state(OWNER, FUTURE, 'debugging')
     with pytest.raises(LockDenied) as exc:
         check(state_with_reason, Session('bob@host', 'other-key'), 'TargetOn')
     assert "target is locked by alice (" in str(exc.value)
@@ -84,14 +92,14 @@ def test_check_mismatched_key_denied():
 
 
 def test_check_unlock_exemption():
-    state = State(owner=OWNER, owner_deadline=FUTURE)
+    state = _state(OWNER, FUTURE)
     # TargetUnlock does not raise LockDenied even if key differs
     # (The unlock handler itself verifies ownership)
     check(state, Session('bob@host', 'other-key'), 'TargetUnlock')
 
 
 def test_check_owner_exemption():
-    state = State(owner=OWNER, owner_deadline=FUTURE)
+    state = _state(OWNER, FUTURE)
     # Querying the lock owner is read-only and permitted to every key
     check(state, Session('bob@host', 'other-key'), 'TargetOwner')
     check(state, Session('carol@host', 'default'), 'TargetOwner')
@@ -104,7 +112,7 @@ def test_check_owner_exemption():
                                  'StorageList', 'StorageStatus',
                                  'VideoFormat'])
 def test_check_read_only_exemption(rpc):
-    state = State(owner=OWNER, owner_deadline=FUTURE)
+    state = _state(OWNER, FUTURE)
     check(state, Session('bob@host', 'other-key'), rpc)
 
 
@@ -112,29 +120,29 @@ def test_check_read_only_exemption(rpc):
                                  'StorageLayout', 'VideoSnapshot',
                                  'VideoUrl', 'Subscribe'])
 def test_check_content_access_denied(rpc):
-    state = State(owner=OWNER, owner_deadline=FUTURE)
+    state = _state(OWNER, FUTURE)
     with pytest.raises(LockDenied):
         check(state, Session('bob@host', 'other-key'), rpc)
 
 
 def test_check_expired_lock_not_enforced():
-    state = State(owner=OWNER, owner_deadline=1000)
+    state = _state(OWNER, 1000)
     check(state, Session('bob@host', 'other-key'), 'TargetOn', now=1000)
     with pytest.raises(LockDenied):
         check(state, Session('bob@host', 'other-key'), 'TargetOn', now=999)
     # without a given time, the current one is used
-    check(State(owner=OWNER, owner_deadline=time.time() - 1),
+    check(_state(OWNER, time.time() - 1),
           Session('bob@host', 'other-key'), 'TargetOn')
 
 
 def test_check_missing_token_raises_value_error():
-    state = State(owner=OWNER, owner_deadline=FUTURE)
+    state = _state(OWNER, FUTURE)
     with pytest.raises(ValueError, match="missing session token"):
         check(state, None, 'TargetOn')
 
 
 def test_check_session_without_key_is_anonymous():
-    state = State(owner=OWNER, owner_deadline=FUTURE)
+    state = _state(OWNER, FUTURE)
     with pytest.raises(LockDenied):
         check(state, Session('alice'), 'TargetOn')
     check(state, Session('bob', 'owner-key'), 'TargetOn')

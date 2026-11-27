@@ -14,7 +14,7 @@ import pytest
 from mtda.services.input import InputSink
 from mtda.session_id import Session
 
-from conftest import FakeKeyboard, attach_input
+from conftest import FakeKeyboard, attach_input, lock_target
 
 OWNER = Session('alice', 'key-alice')
 OTHER = Session('bob', 'key-bob')
@@ -51,7 +51,7 @@ def test_unlocked(sink):
 
 def test_owner(sink):
     sink, service, s, logged = sink
-    assert s.state.lock(OWNER) is True
+    assert lock_target(s, OWNER) is True
     sink.press('b', ctrl=True, session=OWNER)
     sink.move(1.0, 0.0, 0, session=OWNER)
     assert service.keyboard.written == ['b']
@@ -61,7 +61,7 @@ def test_owner(sink):
 
 def test_locked_out(sink):
     sink, service, s, logged = sink
-    assert s.state.lock(OWNER) is True
+    assert lock_target(s, OWNER) is True
     assert sink.press('a', session=OTHER) is None
     assert sink.move(0.5, 0.5, 1, session=OTHER) is None
     assert service.keyboard.written == []
@@ -77,7 +77,7 @@ def test_no_session(sink, locked):
     """Input without session is refused, locked or not."""
     sink, service, s, logged = sink
     if locked:
-        assert s.state.lock(OWNER) is True
+        assert lock_target(s, OWNER) is True
     sink.press('a', session=None)
     sink.move(0.5, 0.5, 1, session=None)
     assert service.keyboard.written == []

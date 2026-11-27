@@ -97,21 +97,19 @@ def check(state, session, rpc, now=None):
     Raises LockDenied if the target is locked, the caller is not the
     owner of the lock (see Session.same_owner()) and the rpc is not one
     of _ALWAYS_ALLOWED. A lock whose deadline has passed is not enforced,
-    even if it was not released yet (see AgentState.expire_owner()).
+    even if it was not released yet (see Server._expire_lock()).
     """
     if session is None:
         raise ValueError("missing session token")
-    if hasattr(state, 'snapshot'):
-        state = state.snapshot()
-    owner = state.owner
-    if owner is None:
+    lock = state.lock
+    if lock is None:
         return
     now = time.time() if now is None else now
-    if state.owner_deadline is not None and now >= state.owner_deadline:
+    if now >= lock.deadline:
         return
-    if owner.same_owner(session):
+    if lock.owner.same_owner(session):
         return
     if rpc in _ALWAYS_ALLOWED:
         return
-    raise LockDenied(owner.name, state.owner_deadline,
-                     reason=getattr(state, 'owner_reason', None), now=now)
+    raise LockDenied(lock.owner.name, lock.deadline, reason=lock.reason,
+                     now=now)
