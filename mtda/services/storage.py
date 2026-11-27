@@ -152,6 +152,7 @@ class StorageService(InstanceService):
     mtda.state.StorageState)."""
 
     kind = 'storage'
+    event_kind = CONSTS.EVENTS.STORAGE
 
     def __init__(self, server, name, driver=None):
         super().__init__(server, name, driver)
@@ -432,12 +433,6 @@ class StorageService(InstanceService):
     def session_inactive(self, session):
         """End the uses of session (it went inactive)."""
         self.session_ended(session, f'session {session} inactive')
-
-    def event(self, status, reason=""):
-        """Publish an event describing the storage."""
-        if reason:
-            status = f'{status} {reason}'
-        self.server.notify(CONSTS.EVENTS.STORAGE, f'{self.name} {status}')
 
     def notify_write(self, size=0, seek=0, mapped=0):
         if self.writer:

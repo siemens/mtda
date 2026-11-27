@@ -108,7 +108,7 @@ class Server:
 
         # state of the power, outlets, storages and target lock (see
         # mtda.state), shared by the machine and the services
-        self.state = AgentState(self)
+        self.state = AgentState()
         self.call_registry = CallRegistry()
 
         # sessions of the clients (see mtda.session): the machine and the
@@ -711,9 +711,20 @@ class Server:
         return result
 
     def _on_lock_change(self, old_owner, new_owner):
-        """End the calls of the other owners than the one that locked the
-        target (once their lock is taken; the storage services end their
-        uses of the storages themselves)."""
+        """Publish the change of the owner of the target lock (SESSION
+        UNLOCKED / LOCKED, if its name changed) and end the calls of the
+        other owners than the one that locked the target (once their lock
+        is taken; the storage services end their uses of the storages
+        themselves)."""
+        old_name = old_owner.name if old_owner is not None else None
+        new_name = new_owner.name if new_owner is not None else None
+        if old_name != new_name:
+            if old_name is not None:
+                self.notify(CONSTS.EVENTS.SESSION,
+                            f'{CONSTS.SESSION.UNLOCKED} {old_name}')
+            if new_name is not None:
+                self.notify(CONSTS.EVENTS.SESSION,
+                            f'{CONSTS.SESSION.LOCKED} {new_name}')
         if new_owner is None or new_owner.same_owner(old_owner):
             return
 

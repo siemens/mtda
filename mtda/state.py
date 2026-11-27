@@ -13,10 +13,8 @@
 # power of the target (and its boot firmware), the power outlets, the
 # shared storages (their location and holder), the target lock, the idle
 # power off and whether the agent is stopping. It is described by
-# immutable snapshots (State); diff_events() derives the events describing
-# a change of state (power, outlets, firmware and target lock: the storage
-# services publish their events themselves). describe_state() describes a
-# snapshot for consumers.
+# immutable snapshots (State); describe_state() describes a snapshot for
+# consumers. The state only arbitrates and stores: it publishes no event.
 #
 # AgentState holds the current snapshot behind the only lock of the state
 # (a condition variable), never held during I/O: operations reserve the
@@ -40,10 +38,11 @@
 # Principles:
 # - state that consumers list lives in State, without shadow copies in
 #   the services or mechanisms (e.g. the writer, the power controller);
-# - events describing the power, the outlets, the firmware and the target
-#   lock are derived by diff_events(), the storage services publish theirs
-#   (location, LOCKED/UNLOCKED, writes) when they change them, services
-#   notify() telemetry (e.g. WRITING) and actions (e.g. RELEASED);
+# - events are published by the owner of a change, only if the value
+#   changed (see mtda.services.Service.publish()): the setters return
+#   whether they changed the state. The power of the machine publishes the
+#   status and firmware of the target, the power services their outlet,
+#   the storage services their storage and the server the target lock;
 # - only services change the agent state, mechanisms (e.g. the image
 #   writer) report to their service which records it;
 # - only values changing at the pace of the lifecycle enter State (no
@@ -56,7 +55,7 @@ import math
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Optional
 
 # Local imports
 import mtda.constants as CONSTS
@@ -291,36 +290,6 @@ def _derive(state):
     return dataclasses.replace(state, power=power), True
 
 
-def diff_events(old, new):
-    """Events (kind, info) describing the changes from the old to the new
-    state: TARGET <status> (power of the target), FIRMWARE <mode> (boot
-    firmware of the target), POWER <name> <status> (power outlets),
-    SESSION LOCKED|UNLOCKED <session>. Resources added or removed (e.g.
-    when the configuration is loaded), the initial firmware and
-    transitions are not reported. The storage services publish the events
-    of the storages themselves."""
-    events: List[Tuple[str, str]] = []
-    if old.power.status != new.power.status:
-        events.append((CONSTS.EVENTS.TARGET, new.power.status))
-    if (old.power.firmware is not None and new.power.firmware is not None
-            and old.power.firmware != new.power.firmware):
-        events.append((CONSTS.EVENTS.FIRMWARE, new.power.firmware))
-    for name, outlet in new.outlets.items():
-        previous = old.outlets.get(name)
-        if previous is not None and previous.status != outlet.status:
-            events.append((CONSTS.EVENTS.POWER, f'{name} {outlet.status}'))
-    old_owner = old.owner.name if old.owner is not None else None
-    new_owner = new.owner.name if new.owner is not None else None
-    if old_owner != new_owner:
-        if old_owner is not None:
-            events.append((CONSTS.EVENTS.SESSION,
-                           f'{CONSTS.SESSION.UNLOCKED} {old_owner}'))
-        if new_owner is not None:
-            events.append((CONSTS.EVENTS.SESSION,
-                           f'{CONSTS.SESSION.LOCKED} {new_owner}'))
-    return events
-
-
 def _name(session):
     return session.name if session is not None else None
 
@@ -456,9 +425,8 @@ class Reservation:
 
     Changes of the reserved resource may be made meanwhile by the thread
     holding the reservation (AgentState.set_*()). The holder reads the
-    state with AgentState.snapshot() and publishes events describing its
-    actions itself (before commit() so that they precede the events
-    derived from the committed changes)."""
+    state with AgentState.snapshot() and publishes the events describing
+    its changes itself."""
 
     def __init__(self, agent_state, op, keys):
         self.op = op
@@ -530,22 +498,22 @@ class AgentState:
     the state only records where they are and who holds them
     (set_storage()).
 
-    The events describing the changes of the state (see diff_events())
-    are published through server.notify() once the lock was released, in
-    the order of the changes.
+    The state publishes no event: the owner of a change publishes it
+    (the setters return whether they changed the state, see
+    mtda.services.Service.publish()).
 
     The power status of the target is derived from the status of the
     backend and of the board outlets when they are recorded while the
     power is not in transition (changes made outside of the agent, see
     target_status()): the power observer (see set_power_observer()) is
-    then called. A power operation in progress sets the status itself.
+    then called (it publishes the new status). A power operation in
+    progress sets the status itself.
 
     Besides the resources, the state records facts for consumers: the
     boot firmware (PowerState.firmware) and the idle power off (State.idle, see set_idle(); the countdown is
     postponed when the target lock is released, see idle_deadline())."""
 
-    def __init__(self, server=None):
-        self.server = server
+    def __init__(self):
         # inactivity of the owner of the target lock after which the lock
         # is released (seconds)
         self.lock_timeout = CONSTS.DEFAULTS.LOCK_TIMEOUT * 60
@@ -555,9 +523,9 @@ class AgentState:
         # Thread object: identifiers of threads that ended are reused): only
         # it may change the resource, reserving it again is an error
         self._holders = {}
-        # events waiting to be published
-        self._events = []
-        self._publishing = threading.RLock()
+        # serializes the calls of the power observer (in the order of the
+        # changes)
+        self._observing = threading.RLock()
         self._power_observer = None
         self._lock_listeners = []
 
@@ -599,20 +567,7 @@ class AgentState:
         if state is old:
             return
         self._state = state
-        self._events.extend(diff_events(old, state))
         self._cond.notify_all()
-
-    def _publish(self):
-        """Publish the pending events, without the lock held."""
-        with self._publishing:
-            while True:
-                with self._cond:
-                    events, self._events = self._events, []
-                if not events:
-                    return
-                if self.server is not None:
-                    for kind, info in events:
-                        self.server.notify(kind, info)
 
     def update(self, fn):
         """Apply fn(state) -> state, a change that is not reserved (target
@@ -621,7 +576,6 @@ class AgentState:
             old = self._state
             self._apply(fn(self._state))
             state = self._state
-        self._publish()
         if old.owner != state.owner:
             for listener in list(self._lock_listeners):
                 try:
@@ -644,37 +598,32 @@ class AgentState:
                 changes = dict(changes, on_since=_on_since(
                     current, changes['status']))
             state = with_resource(self._state, key, **changes)
+            changed = resource(state, key) != current
             derived = False
             if key[0] == 'outlet' or (key == POWER_KEY and
                                       'status' not in changes):
                 state, derived = _derive(state)
             self._apply(state)
-        self._publish()
         if derived:
             self._observe()
-        return True
+        return changed
 
     def _observe(self):
         """Call the power observer with the current power status (the
-        calls are serialized: they are made in the order of the
-        changes)."""
+        calls are serialized: they are made in the order of the changes).
+        The observer handles (reports) its own errors."""
         observer = self._power_observer
         if observer is None:
             return
-        with self._publishing:
-            status = self.snapshot().power.status
-            try:
-                observer(status)
-            except Exception as e:
-                if self.server is not None:
-                    self.server.error(f'power observer failed: '
-                                      f'{str(e) or type(e).__name__}')
+        with self._observing:
+            observer(self.snapshot().power.status)
 
     def set_power_observer(self, callback):
         """Call callback(status) when the power status of the target was
         derived from a change of the backend or of the board outlets made
         outside of a power operation (see target_status()), without any
-        lock held."""
+        lock held. callback publishes the new status and must handle its
+        errors."""
         self._power_observer = callback
 
     def record(self, key, attr, read):
@@ -682,7 +631,7 @@ class AgentState:
         a driver, read without the lock held) as attr of the key resource,
         unless it is in transition for another thread or it changed while
         it was read (the value may then be stale). Returns whether it was
-        recorded."""
+        recorded and changed the resource."""
         me = threading.current_thread()
         with self._cond:
             current = resource(self._state, key)
@@ -695,7 +644,8 @@ class AgentState:
         """Change the power of the target, unless it is in transition for
         another thread (e.g. a change detected by the status thread while
         the agent powers the target on or off). Returns whether it was
-        changed. on_since follows the status unless given."""
+        changed (applied and different). on_since follows the status unless
+        given."""
         return self._set(POWER_KEY, changes)
 
     def set_outlet(self, name, **changes):
@@ -824,7 +774,6 @@ class AgentState:
             if changes and reservation.keys:
                 state = with_resource(state, reservation.keys[0], **changes)
             self._apply(state)
-        self._publish()
 
     # -- target lock ---------------------------------------------------------
 

@@ -10,6 +10,7 @@
 # ---------------------------------------------------------------------------
 
 # System imports
+import threading
 import time
 
 # Local imports
@@ -158,7 +159,11 @@ class MachinePower:
         # session subscription and status timer, set up by start()
         self._subscription = None
         self._status_timer = None
-        server.state.set_power_observer(self._changed_outside)
+        # last TARGET status published (see _report()) and the lock
+        # serializing the publications
+        self._reported = None
+        self._reporting = threading.Lock()
+        server.state.set_power_observer(self._observe)
 
     def debug(self, level, msg):
         self.server.debug(level, msg)
@@ -300,9 +305,22 @@ class MachinePower:
         return self.server.state.snapshot().power
 
     def _set_status(self, status):
-        """Record status in the agent state, returns whether it was (not
-        if the power is reserved by another thread)."""
-        return self.server.state.set_power(status=status)
+        """Record status in the agent state and publish it if it changed,
+        returns whether it did (not if the power is reserved by another
+        thread)."""
+        changed = self.server.state.set_power(status=status)
+        if changed:
+            self._report(status, force=True)
+        return changed
+
+    def _report(self, status, force=False):
+        """Publish TARGET <status> unless it was the last status published
+        (force: the agent state changed to it)."""
+        with self._reporting:
+            if not force and status == self._reported:
+                return
+            self._reported = status
+            self.server.notify(CONSTS.EVENTS.TARGET, status)
 
     def _reserve(self, op, session, transition):
         """Reserve the power for op."""
@@ -649,10 +667,21 @@ class MachinePower:
 
     # -- changes made outside of the agent -----------------------------------
 
+    def _observe(self, status):
+        """Power observer of the agent state (see
+        mtda.state.AgentState.set_power_observer()): the status of the
+        target was derived from a change of the backend or of the board
+        outlets. It is published and the listeners learn it, failures are
+        reported."""
+        try:
+            self._report(status)
+            self._changed_outside(status)
+        except Exception as e:
+            self.server.error(f'power observer failed: {_reason(e)}')
+
     def _changed_outside(self, status):
         """The power status of the target changed outside of the agent
-        (see mtda.state.AgentState.set_power_observer()): the listeners
-        learn it."""
+        (see _observe(), already published): the listeners learn it."""
         self.debug(2, f"power status changed to {status} outside of the "
                       "agent")
         self._notify(status)
@@ -675,15 +704,21 @@ class MachinePower:
             backend.check_firmware(mode)
             r = self.server.state.reserve(Op.FIRMWARE, session,
                                           transition='switching firmware')
-            with r:
-                try:
-                    result = self._switch_firmware(backend, mode)
-                except BaseException:
-                    # a later step (e.g. powering the target on again)
-                    # may have failed after the firmware was switched
-                    r.commit(**self._probe_firmware(backend))
-                    raise
-                r.commit(firmware=result)
+            before = self._state().firmware
+            try:
+                with r:
+                    try:
+                        result = self._switch_firmware(backend, mode)
+                    except BaseException:
+                        # a later step (e.g. powering the target on again)
+                        # may have failed after the firmware was switched
+                        r.commit(**self._probe_firmware(backend))
+                        raise
+                    r.commit(firmware=result)
+            finally:
+                after = self._state().firmware
+                if after is not None and after != before:
+                    self.server.notify(CONSTS.EVENTS.FIRMWARE, after)
 
         self.debug(3, f"power.firmware(): {result}")
         return result
