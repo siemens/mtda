@@ -12,6 +12,7 @@
 # System imports
 import sys
 import threading
+import time
 
 # Local imports
 import mtda.constants as CONSTS
@@ -27,7 +28,7 @@ from mtda.services.power import PowerService
 from mtda.services.storage import StorageService
 from mtda.services.video import VideoService
 from mtda.session import SessionManager
-from mtda.state import AgentState
+from mtda.state import AgentState, TargetLock
 from mtda.subsystem import (SUBSYSTEMS, DriverContext, default_instance,
                             is_subsystem_section)
 from mtda.support.sysinfo import SystemInfo
@@ -586,8 +587,8 @@ class Server:
     def is_lock_owner(self, session=None):
         """Whether session may use the target: it is not locked or locked
         by the owner of session (see Session.same_owner())."""
-        owner = self.state.snapshot().owner
-        return owner is None or owner.same_owner(session)
+        lock = self._current_lock()
+        return lock is None or lock.owner.same_owner(session)
 
     def power_is_owner(self, session=None):
         return self.machine.power.is_owner(session)
@@ -641,16 +642,23 @@ class Server:
         if self.session_ping(session):
             if session is None or session.anonymous:
                 raise KeyRequired()
-            owner = self.state.snapshot().owner
-            if owner is not None and not owner.same_owner(session):
+            reason = str(reason).strip() if reason else None
+            lock = self._current_lock()
+            if lock is not None and not lock.owner.same_owner(session):
                 result = False
             else:
-                if owner is None and not force:
+                if lock is None and not force:
                     users = self._users(session)
                     if users:
                         raise TargetInUse(users)
-                result = self.state.lock(session, duration=duration,
-                                         reason=reason)
+                duration = self._lock_duration(duration)
+                if lock is not None and reason is None:
+                    # renewed: the reason is kept unless a new one is given
+                    reason = lock.reason
+                self._set_lock(TargetLock(session,
+                                          time.time() + duration * 60,
+                                          reason))
+                result = True
 
         self.debug(3, f"server.target_lock: {result}")
         return result
@@ -658,7 +666,7 @@ class Server:
     def target_locked(self, session=None, **kwargs):
         self.debug(3, "server.target_locked()")
         self.session_ping(session)
-        result = self.state.snapshot().owner is not None
+        result = self._current_lock() is not None
         self.debug(3, f"server.target_locked: {result}")
         return result
 
@@ -667,7 +675,8 @@ class Server:
         locked)."""
         self.debug(3, "server.target_owner()")
         self.session_ping(session)
-        owner = self.state.owner_of()
+        lock = self._current_lock()
+        owner = lock.owner.name if lock is not None else None
         self.debug(3, f"server.target_owner: {owner}")
         return owner
 
@@ -679,11 +688,16 @@ class Server:
         """(owner_name, remaining_seconds, reason, mine) of the target lock,
         mine telling whether it is held by the key of session (the name of
         the owner may not be the one the client knows, e.g. the identity of
-        its certificate with trust_proxy_identity). Read from a single
-        snapshot of the agent state, once an expired lock was released."""
-        self.state.expire_owner()
-        _, owner, remaining, reason, mine = self.state.lock_info(session)
-        return owner, remaining, reason, mine
+        its certificate with trust_proxy_identity). Read once, after an
+        expired lock was released."""
+        self._expire_lock()
+        now = time.time()
+        lock = self._current_lock(now)
+        if lock is None:
+            return None, 0, None, False
+        remaining = max(0, int(round(lock.deadline - now)))
+        return (lock.owner.name, remaining, lock.reason,
+                lock.owner.same_owner(session))
 
     def target_owned(self, session=None, **kwargs):
         """Whether the target is locked by the key of session (see
@@ -694,11 +708,62 @@ class Server:
         self.debug(3, "server.target_unlock()")
 
         result = False
-        if self.session_ping(session):
-            result = self.state.unlock(session)
+        if self.session_ping(session) and session is not None:
+            lock = self.state.lock
+            if lock is not None and lock.owner.same_owner(session):
+                self._set_lock(None)
+                result = True
 
         self.debug(3, f"server.target_unlock: {result}")
         return result
+
+    def _lock_duration(self, duration):
+        """Validated duration of a target lock (minutes): the lock timeout
+        if None or 0, between 1 and MAX_LOCK_TIMEOUT (ValueError)."""
+        if duration is None or duration == 0:
+            duration = max(1, self.state.lock_timeout // 60)
+        max_duration = CONSTS.DEFAULTS.MAX_LOCK_TIMEOUT
+        if not isinstance(duration, int) or duration < 1 \
+                or duration > max_duration:
+            raise ValueError(
+                f"duration must be between 1 and {max_duration} minutes")
+        return duration
+
+    def _current_lock(self, now=None):
+        """Lock of the target (TargetLock), None if it is not locked: a
+        lock whose deadline has passed is reported as unlocked, even if it
+        was not released yet (see _expire_lock())."""
+        lock = self.state.lock
+        if lock is None:
+            return None
+        now = time.time() if now is None else now
+        if now >= lock.deadline:
+            return None
+        return lock
+
+    def _set_lock(self, new):
+        """Make new (TargetLock or None) the lock of the target. Unlocking
+        postpones an armed idle countdown to the full idle timeout from now
+        (the target is powered off once the timeout elapsed after the lock
+        ended). Calls _on_lock_change() if the owner changed."""
+        state = self.state
+        old = state.lock
+        state.lock = new
+        if new is None and old is not None:
+            deadline = state.idle_deadline
+            if deadline is not None:
+                state.idle_deadline = max(
+                    deadline, time.time() + state.idle_timeout)
+        old_owner = old.owner if old is not None else None
+        new_owner = new.owner if new is not None else None
+        if old_owner != new_owner:
+            self._on_lock_change(old_owner, new_owner)
+
+    def _expire_lock(self):
+        """Release the target lock if its deadline has passed."""
+        lock = self.state.lock
+        if lock is not None and time.time() >= lock.deadline:
+            self._set_lock(None)
 
     def _on_lock_change(self, old_owner, new_owner):
         """Publish the change of the owner of the target lock (SESSION
@@ -911,8 +976,7 @@ class Server:
 
     def _subscribe(self):
         """Publish the session events, expire the target lock and monitor
-        the system on each check of the sessions; end the calls of other
-        owners when the target is locked."""
+        the system on each check of the sessions."""
         def publish(info):
             self.notify(CONSTS.EVENTS.SESSION, info)
 
@@ -923,9 +987,8 @@ class Server:
                     f"{CONSTS.SESSION.INACTIVE} {s}"),
                 on_none=lambda: publish(CONSTS.SESSION.NONE),
                 on_running=lambda: publish(CONSTS.SESSION.RUNNING),
-                on_tick=self.state.expire_owner),
+                on_tick=self._expire_lock),
             self.sessions.subscribe(on_tick=self._system_monitor),
-            self.state.add_lock_listener(self._on_lock_change),
         ]
 
     def _unsubscribe(self):
@@ -937,7 +1000,6 @@ class Server:
         self.debug(3, "server.stop()")
 
         self.sessions.stop()
-        self.state.set_stopping()
         self.machine.stop()
         for service in reversed(self.services):
             service.stop()
@@ -958,7 +1020,7 @@ class Server:
         self.debug(4, f"server.session_ping({session})")
 
         self.sessions.ping(session)
-        self.state.expire_owner()
+        self._expire_lock()
         result = self.sessions.running
 
         self.debug(4, f"server.session_ping: {result}")

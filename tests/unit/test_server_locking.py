@@ -22,6 +22,13 @@ OWNER = Session('alice', 'key-alice')
 OTHER = Session('bob', 'key-bob')
 
 
+def _owner(s):
+    """Name of the owner of the target lock as recorded in the agent
+    state (expired locks included), None if not locked."""
+    lock = s.state.lock
+    return lock.owner.name if lock is not None else None
+
+
 def test_unlocked_target_accepts_everyone(running_server):
     s = running_server
     assert s.target_locked(session=OWNER) is False
@@ -41,13 +48,13 @@ def test_lock_and_unlock_delegate_to_state_and_publish(running_server):
     assert owner == 'alice'
     assert 590 <= remaining <= 600
     assert reason == 'testing'
-    assert s.state.owner_of() == 'alice'
+    assert _owner(s) == 'alice'
     assert s.target_lock(duration=10, session=OTHER) is False
     assert s.target_unlock(session=OTHER) is False
     assert s.target_unlock(session=OWNER) is True
     assert s.target_locked(session=OTHER) is False
     assert s.target_on(session=OTHER) is True
-    assert s.state.owner_of() is None
+    assert _owner(s) is None
     events = []
     while not q.empty():
         events.append(q.get())
@@ -136,12 +143,12 @@ def test_session_secret_key_isolation(running_server):
     # target_owner returns only public identity
     assert s.target_owner() == 'alice@host'
 
-    # state lock_info distinguishes key
-    _, name, _, _, is_owner = s.state.lock_info(owner)
+    # the lock info distinguishes key
+    name, _, _, is_owner = s.target_lock_info(session=owner)
     assert name == 'alice@host' and is_owner is True
-    _, name, _, _, is_owner = s.state.lock_info(other)
+    name, _, _, is_owner = s.target_lock_info(session=other)
     assert name == 'alice@host' and is_owner is False
-    _, name, _, _, is_owner = s.state.lock_info(Session('alice@host'))
+    name, _, _, is_owner = s.target_lock_info(session=Session('alice@host'))
     assert name == 'alice@host' and is_owner is False
 
     # whether the caller holds the lock is decided by its key, not its name
@@ -238,7 +245,7 @@ def test_lock_of_other_key_never_taken_over(running_server, force):
     s = running_server
     assert s.target_lock(session=OTHER) is True
     assert s.target_lock(session=OWNER, force=force) is False
-    assert s.state.owner_of() == 'bob'
+    assert _owner(s) == 'bob'
 
 
 def test_owner_renews_lock_while_others_active(running_server):
@@ -272,10 +279,10 @@ def test_lock_not_refused_by_storage_in_use(running_server, monkeypatch):
 
 
 def _advance_lock_clock(s, monkeypatch, seconds):
-    """Let seconds of the lock deadline elapse (see AgentState)."""
-    import mtda.state
+    """Let seconds of the lock deadline elapse (see Server._set_lock())."""
+    import mtda.server
     later = time.time() + seconds
-    monkeypatch.setattr(mtda.state.time, 'time', lambda: later)
+    monkeypatch.setattr(mtda.server.time, 'time', lambda: later)
 
 
 def test_lock_released_by_sessions_check_when_owner_idle(running_server,
@@ -285,12 +292,12 @@ def test_lock_released_by_sessions_check_when_owner_idle(running_server,
     assert s.target_lock(session=OWNER) is True
     _advance_lock_clock(s, monkeypatch, s.state.lock_timeout + 1)
     s.sessions.check()
-    assert s.state.owner_of() is None
+    assert _owner(s) is None
     events = []
     while not q.empty():
         events.append(q.get())
     assert ('EVT', b'SESSION UNLOCKED alice') in events
-    assert s.state.lock(OTHER) is True
+    assert s.target_lock(session=OTHER, force=True) is True
 
 
 def test_session_lock_events_published_by_server(running_server,
@@ -312,16 +319,16 @@ def test_session_lock_events_published_by_server(running_server,
     assert s.target_lock(session=OWNER) is True
     assert published() == [b'SESSION LOCKED alice']
     # renewed by the same owner under another name
-    assert s.state.lock(Session('alice2', 'key-alice')) is True
+    assert s.target_lock(session=Session('alice2', 'key-alice')) is True
     assert published() == [b'SESSION UNLOCKED alice',
                            b'SESSION LOCKED alice2']
     assert s.target_unlock(session=OWNER) is True
     assert s.target_unlock(session=OWNER) is False
     assert published() == [b'SESSION UNLOCKED alice2']
-    assert s.state.lock(OTHER) is True
+    assert s.target_lock(session=OTHER, force=True) is True
     _advance_lock_clock(s, monkeypatch, s.state.lock_timeout + 1)
-    s.state.expire_owner()
-    s.state.expire_owner()
+    s._expire_lock()
+    s._expire_lock()
     assert published() == [b'SESSION LOCKED bob', b'SESSION UNLOCKED bob']
 
 
@@ -331,7 +338,7 @@ def test_lock_info_releases_expired_lock(running_server, monkeypatch):
     assert s.target_lock(session=OWNER) is True
     _advance_lock_clock(s, monkeypatch, s.state.lock_timeout + 1)
     assert s.target_lock_info(session=OWNER) == (None, 0, None, False)
-    assert s.state.owner_of() is None
+    assert _owner(s) is None
     events = []
     while not q.empty():
         events.append(q.get())
@@ -346,30 +353,106 @@ def test_lock_not_extended_by_activity_or_ping(running_server, monkeypatch,
     _advance_lock_clock(s, monkeypatch, s.state.lock_timeout - 1)
     s.session_ping(OWNER)
     s.sessions.check()
-    assert s.state.owner_of() == 'alice'
+    assert _owner(s) == 'alice'
     _advance_lock_clock(s, monkeypatch, s.state.lock_timeout + 1)
     if call == 'session_ping':
         s.session_ping(OTHER)
     else:
         s.sessions.check()
-    assert s.state.owner_of() is None
+    assert _owner(s) is None
 
 
 def test_stop_cancels_subscriptions(make_server):
     """The server and the power of the machine subscribe to the sessions
-    and lock changes when started and cancel their subscriptions when
+    when started and cancel their subscriptions when
     stopped (the storage services do not)."""
     s = make_server()
     fake_backend(s)
     attach_storage(s, FakeStorage(s.driver_ctx))
     assert s.sessions._subscriptions == []
-    assert s.state._lock_listeners == []
     assert s.start() is True
     assert s.sessions.running is True
     assert len(s.sessions._subscriptions) == 3
-    assert len(s.state._lock_listeners) == 1
     s.stop()
     assert s.sessions.running is False
     assert s.sessions._subscriptions == []
-    assert s.state._lock_listeners == []
     assert s.machine.power._status_timer is None
+
+
+# -- target lock and idle power off -------------------------------------------
+
+def _freeze_clock(monkeypatch, now):
+    import mtda.server
+    monkeypatch.setattr(mtda.server.time, 'time', lambda: now)
+
+
+def test_lock_duration_validated(running_server):
+    s = running_server
+    for duration in (-1, CONSTS.DEFAULTS.MAX_LOCK_TIMEOUT + 1, 1.5):
+        with pytest.raises(ValueError):
+            s.target_lock(duration=duration, session=OWNER)
+    assert s.state.lock is None
+    assert s.target_lock(duration=0, session=OWNER) is True
+    assert s.state.lock.deadline == pytest.approx(
+        time.time() + s.state.lock_timeout, abs=5)
+
+
+def test_renewed_lock_keeps_reason(running_server):
+    s = running_server
+    assert s.target_lock(reason=' flashing ', session=OWNER) is True
+    assert s.state.lock.reason == 'flashing'
+    assert s.target_lock(session=OWNER) is True
+    assert s.state.lock.reason == 'flashing'
+    assert s.target_lock(reason='testing', session=OWNER) is True
+    assert s.state.lock.reason == 'testing'
+
+
+def test_unlock_postpones_idle_deadline(running_server, monkeypatch):
+    s = running_server
+    s.state.idle_timeout = 60
+    s.state.idle_deadline = 100
+    _freeze_clock(monkeypatch, 50)
+    assert s.target_lock(duration=10, session=OWNER) is True
+    _freeze_clock(monkeypatch, 200)
+    assert s.target_unlock(session=OWNER) is True
+    assert s.state.idle_deadline == 260
+
+
+def test_expired_lock_postpones_idle_deadline(running_server, monkeypatch):
+    s = running_server
+    s.state.idle_timeout = 60
+    s.state.idle_deadline = 100
+    _freeze_clock(monkeypatch, 50)
+    assert s.target_lock(duration=10, session=OWNER) is True
+    deadline = s.state.lock.deadline
+    expected = s.machine.power._idle_deadline()
+    _freeze_clock(monkeypatch, deadline)
+    s._expire_lock()
+    assert s.state.lock is None
+    assert s.state.idle_deadline == deadline + 60 == expected
+
+
+def test_lock_release_without_idle_countdown(running_server, monkeypatch):
+    s = running_server
+    s.state.idle_timeout = 60
+    s.state.idle_deadline = None
+    _freeze_clock(monkeypatch, 50)
+    assert s.target_lock(duration=10, session=OWNER) is True
+    assert s.target_unlock(session=OWNER) is True
+    assert s.state.idle_deadline is None
+    assert s.target_lock(duration=10, session=OWNER) is True
+    _freeze_clock(monkeypatch, 10000)
+    s._expire_lock()
+    assert s.state.lock is None
+    assert s.state.idle_deadline is None
+
+
+def test_lock_release_keeps_later_idle_deadline(running_server, monkeypatch):
+    s = running_server
+    s.state.idle_timeout = 60
+    s.state.idle_deadline = 1000
+    _freeze_clock(monkeypatch, 50)
+    assert s.target_lock(duration=10, session=OWNER) is True
+    _freeze_clock(monkeypatch, 200)
+    assert s.target_unlock(session=OWNER) is True
+    assert s.state.idle_deadline == 1000

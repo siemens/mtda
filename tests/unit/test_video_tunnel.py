@@ -30,7 +30,7 @@ from mtda.session_id import Session
 from mtda.video import vnc
 
 from conftest import (FakeKeyboard, RelayContext, Requests, attach_input,
-                      attach_video)
+                      attach_video, lock_target)
 
 OWNER = 'owner'
 OTHER = 'other'
@@ -407,7 +407,7 @@ def test_service_tunnel_input_policy(make_server):
         lambda level, msg: dropped.append(msg) if 'dropped' in msg else None))
     owner = Session('alice', 'key-alice')
     other = Session('bob', 'key-bob')
-    assert s.state.lock(owner) is True
+    assert lock_target(s, owner) is True
     tunnels = []
     try:
         tunnel = s.video_tunnel(session=other)

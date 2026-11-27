@@ -414,6 +414,16 @@ def _replace_listeners(server, old, new):
     power.set_listeners(listeners)
 
 
+def lock_target(server, owner, seconds=600, reason=None):
+    """Lock the target of server for owner in its agent state, bypassing
+    the checks of Server.target_lock() (e.g. for servers not started)."""
+    import time
+
+    from mtda.state import TargetLock
+    server.state.lock = TargetLock(owner, time.time() + seconds, reason)
+    return True
+
+
 def attach_console(server, name='primary'):
     """Add a fake console driver and its service, with a FakeLogger, to
     a started server (so no real logger is created) and return the
