@@ -812,9 +812,9 @@ Without board outlets on a ``physical`` machine, the recorded status is
 kept. A status derived this way means the device was powered on or off
 without the power sequence: only the services of MTDA learn the new status.
 MTDA cannot protect the shared storages attached to a device powered on
-this way: it reports when a shared storage that cannot be hotplugged is held
-by a session while the device was powered on (the device gets the storage
-once the session released it).
+this way: a shared storage that cannot be hotplugged is not attached to the
+device and its uses in progress (e.g. a mount) are not ended; it may not be
+used anymore once the device was detected to be on.
 
 Example of a PC with redundant power supplies and a debug probe::
 
@@ -967,7 +967,7 @@ USB drive holding data. Storage names may only use letters, digits, ``_`` and
 ``[storage]`` section, there is no default storage and clients have to name
 the storage to use.
 
-Each storage has its own driver, settings, state and lock: it is swapped,
+Each storage has its own driver, settings and state: it is swapped,
 written and mounted independently from the others, and
 different sessions may use different storages at the same time. Clients select
 a storage by its name (``mtda-cli storage <verb> -n <name>``, ``name`` argument of
@@ -985,36 +985,19 @@ mount``), it is served by ``qemu-nbd`` on the UNIX socket
 traffic is tunneled through the gRPC connection of the client: no other port
 is used.
 
-A storage is free or locked by a holder: a session or the device (see
-``hotplug`` below). Every operation on a storage (writing an image to it,
-mounting it on the host or a client, copying files (``storage copy``, its
-partitions being mounted below ``/run/mtda/copy`` meanwhile), reading its
-layout, swapping it, committing or rolling back its changes...) needs the
-lock: a free storage is locked for the session making it, a storage locked
-by the same session key (the same session name for anonymous sessions) may
-be used, one locked by another session or by the device is refused
-(``shared storage in use by <holder>``). The holder may do anything on its
-storage, e.g. mount it several times, copy files into its own mount or swap
-it while it is mounted: avoiding conflicting operations is up to it.
-
-The lock lasts as long as the storage is in use: it ends once the last
-operation using it ended. A swap, a copy or reading the layout of a free
-storage locks it only while it runs, a mount until it is unmounted, a
-client mount (export) until the client closed it, the write of an image
-until the storage is closed. Powering the device off does not affect the
-lock. All the uses of the storage end at once when its holder releases it
-(``storage umount``: only the holder may release it), when the target is
-locked by another session key (which requires ``--force`` while other keys
-hold storages, see the target lock in :doc:`usage`), when its session goes
-inactive (see the ``session`` timeout of the ``[timeouts]`` section) or when
-the agent stops. Clients that mounted the storage are told why before it is
-taken away from them. When the storage is released by its holder or the
-agent stops, they are given up to the ``storage-release`` timeout of the
-``[timeouts]`` section to write their data back and unmount it (copies in
-progress are completed meanwhile), the wait ending as soon as they did; the
-uses are ended at once otherwise. The uses that did not end by themselves
-are then ended by the agent (``STORAGE <name> RELEASED <reason>`` event, a
-write still in progress is reported ``CORRUPTED``).
+MTDA does not arbitrate the use of a storage between sessions: several
+sessions may use it (write an image to it, mount it on the host or a client,
+copy files (``storage copy``, its partitions being mounted below
+``/run/mtda/copy`` meanwhile), read its layout, swap it, commit or roll back
+its changes...) at the same time, avoiding conflicting operations is up to
+them. A session needing exclusive access to the storages locks the target
+(see the target lock in :doc:`usage`): the calls of the other session keys,
+their client mounts (exports) included, are then ended. The partitions
+mounted on the host (``storage mount --on-agent``) are shared by all the
+sessions and stay mounted until ``storage umount`` unmounts them (for
+everyone), the target is powered on (see ``hotplug`` below) or the agent
+stops. A client mount lasts until the client unmounts it or its connection
+to the agent is lost, the write of an image until the storage is closed.
 
 The agent accesses the medium of the storages (the block device or image
 file attached to the host) with ``qemu-nbd`` (from ``qemu-utils``) and the
@@ -1049,19 +1032,21 @@ following settings apply to all drivers:
 
     A shared storage that is not hotplugged is attached to the device each
     time the device is powered on (if it was attached to the host) and may
-    only be swapped while the device is known to be off: it is locked by
-    the device (``STORAGE <name> LOCKED in use by the target``) before the
-    device is powered on, while it is on and when its power status is
-    unknown (e.g. when the power controller failed or when the agent
-    starts), until it is known to be off. Powering the device on is refused
-    while a session holds the shared storage (an image is written to it, it
-    is mounted or files are copied, by any session: unmount it first with
-    ``storage umount``) and fails when it cannot be attached to the device.
-    Use this mode when the device boots from the shared storage.
+    only be used (swapped, written, mounted, copied to or from...) while the
+    device is known to be off: its operations are refused (``shared storage
+    cannot be used while the target is on``) while the device is on, while
+    its power status is unknown (e.g. when the power controller failed or
+    when the agent starts) and while it is being powered on or off
+    (``... while the target is busy (<transition>)``). Powering
+    the device on unmounts the partitions mounted on the host (``storage
+    mount --on-agent``) and stops the write of an image in progress; client
+    mounts and copies in progress break. It fails when the storage cannot be
+    attached to the device. Use this mode when the device boots from the
+    shared storage.
 
     A hotplugged shared storage is never attached to the device automatically
-    and may be swapped while the device is on, e.g. to replace data used by
-    a running device.
+    and may be used and swapped while the device is on, e.g. to replace data
+    used by a running device.
 
     .. warning::
        MTDA cannot know whether the running device uses the shared storage
@@ -1259,19 +1244,6 @@ otherwise.
   power-off countdown begins (not while the target is locked). A session
   active within this duration also prevents other keys from locking the
   target without ``--force``.
-
-* ``storage-release``: number [optional]
-  Timeout in **seconds** (defaults to ``60``).
-  Longest time given to the clients using a shared storage (e.g. mounted with
-  ``storage mount``) to release it when the agent stops or when the
-  storage is released by its holder (``storage umount``),
-  and to the copies in progress to complete: the wait ends as soon as they
-  did, a client that does not respond in time is stopped (the data it did not
-  write back yet is lost). The agent has 180 seconds to stop (see the
-  ``mtda-service`` systemd unit). Partitions mounted on the agent
-  (``storage mount --on-agent``, ``storage copy``) that are busy are retried
-  for 10 seconds before being unmounted lazily (what is written to them
-  afterwards is lost).
 
 Video capture settings
 ----------------------
