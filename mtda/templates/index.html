@@ -1063,6 +1063,14 @@ SPDX-License-Identifier: MIT
       const storage_status = document.getElementById("storage-status-icon");
       let storages = {};
       let storageDefault = null;
+      // power status of the target (TARGET event): storages that cannot be
+      // hotplugged may only be used while the target is OFF
+      let powerStatus = null;
+
+      function storageLocked(st) {
+        return !st.hotplug && powerStatus !== 'OFF';
+      }
+      const STORAGE_LOCKED_TITLE = 'Storage cannot be used while the target is on';
       window.storages = storages;
 
       // the upload window of each storage, by storage name (created on
@@ -1104,8 +1112,7 @@ SPDX-License-Identifier: MIT
               default: s.default,
               status: s.status,
               cow: !!s.cow,
-              locked: s.status === 'LOCKED',
-              reason: ''
+              hotplug: !!s.hotplug
             };
             if (s.default) {
               storageDefault = s.name;
@@ -1119,8 +1126,7 @@ SPDX-License-Identifier: MIT
       // Label of a storage written by one of our uploads, or null if the
       // storage is not ours: OPENING before the storage is open,
       // WRITING NN% while data is sent and written, CLOSING once the job
-      // ended but the storage is not released yet. Storages held by other
-      // sessions keep showing LOCKED (reason).
+      // ended but the storage is not released yet.
       function uploadStateLabel(name) {
         const job = uploadWindows[name] ? uploadWindows[name].job : null;
         if (!job) {
@@ -1202,9 +1208,9 @@ SPDX-License-Identifier: MIT
             storage_status.innerHTML = "upload_file";
             storage_status.title = `Storage: ${def.name} ${defUpload} (click for all storages)`;
             storage_status.style.color = "#00aaff";
-          } else if (def.locked) {
+          } else if (storageLocked(def)) {
             storage_status.innerHTML = "no_sim";
-            storage_status.title = `Storage: ${def.name} locked (${def.reason || 'in use'}) - click for all storages`;
+            storage_status.title = `Storage: ${def.name} locked (target is on) - click for all storages`;
             storage_status.style.color = "#FF5F57";
           } else if (def.status === 'HOST') {
             storage_status.innerHTML = "save";
@@ -1237,7 +1243,8 @@ SPDX-License-Identifier: MIT
           let iconColor = '#888';
           let stateLabel = st.status || 'UNKNOWN';
           let toggleTitle = 'Toggle storage';
-          let canToggle = !st.locked;
+          const locked = storageLocked(st);
+          let canToggle = !locked;
           const uploadLabel = uploadStateLabel(st.name);
 
           if (uploadLabel) {
@@ -1246,12 +1253,13 @@ SPDX-License-Identifier: MIT
             stateLabel = uploadLabel;
             toggleTitle = 'Storage is being written';
             canToggle = false;
-          } else if (st.locked) {
-            // locked whatever its location (see storage_event())
+          } else if (locked) {
+            // not hotpluggable and the target is not off: unusable
+            // whatever its location
             icon = 'no_sim';
             iconColor = '#FF5F57';
-            stateLabel = st.reason ? `LOCKED (${st.reason})` : 'LOCKED';
-            toggleTitle = 'Storage is locked';
+            stateLabel = `LOCKED (${st.status || 'UNKNOWN'})`;
+            toggleTitle = STORAGE_LOCKED_TITLE;
           } else if (st.status === 'HOST') {
             icon = 'save';
             iconColor = '#28C840';
@@ -1265,8 +1273,8 @@ SPDX-License-Identifier: MIT
           const defaultBadge = st.default ? '<span class="storage-flyout-tag">default</span>' : '';
           // commit/rollback are refused while the storage is written or
           // locked (the agent tells why otherwise)
-          const canChange = !uploadLabel && !st.locked;
-          const changeTitle = uploadLabel ? 'Storage is being written' : 'Storage is locked';
+          const canChange = !uploadLabel && !locked;
+          const changeTitle = uploadLabel ? 'Storage is being written' : STORAGE_LOCKED_TITLE;
 
           item.innerHTML = `
             <div class="storage-flyout-info">
@@ -2457,6 +2465,11 @@ SPDX-License-Identifier: MIT
         // TARGET <status>: power of the target (POWER <name> <status>
         // events of the power outlets are not shown)
         const status = data.event.split(" ")[0];
+        if (status !== powerStatus) {
+          powerStatus = status;
+          // storages that cannot be hotplugged are locked unless OFF
+          renderStorageList();
+        }
         switch(status) {
           case 'ON':
             power_status.innerHTML = "power";
@@ -2476,10 +2489,11 @@ SPDX-License-Identifier: MIT
       }
 
       function storage_event(data) {
-        // STORAGE <name> <status> [args...]: HOST and TARGET (location),
-        // LOCKED in use by <holder> and UNLOCKED <location> describe the
-        // state of the storage, the others actions on it (OPENED, WRITING,
-        // RELEASED <reason>...).
+        // STORAGE <name> <status> [args...]: HOST and TARGET (location)
+        // describe the state of the storage, the others actions on it
+        // (OPENED, WRITING, INITIALIZED, CORRUPTED). Whether a storage is
+        // locked is derived from its hotplug flag and the power status
+        // (see storageLocked()).
         // OPENED is informational only: the upload starts once our own
         // /storage-write socket reports the storage opened (see
         // UploadJob.start()), as the
@@ -2502,30 +2516,15 @@ SPDX-License-Identifier: MIT
             default: (name === storageDefault),
             status: event,
             cow: false,
-            locked: false,
-            reason: ''
+            hotplug: false
           };
         }
 
         switch(event) {
           case 'HOST':
           case 'TARGET':
-            // the location changed: a storage may change location while it
-            // stays locked by its holder (only LOCKED / UNLOCKED change it)
+            // the location changed
             storages[name].status = event;
-            renderStorageList();
-            break;
-          case 'LOCKED':
-            // LOCKED in use by <holder>
-            storages[name].locked = true;
-            storages[name].reason = rest;
-            renderStorageList();
-            break;
-          case 'UNLOCKED':
-            // UNLOCKED <location>
-            storages[name].status = rest;
-            storages[name].locked = false;
-            storages[name].reason = '';
             renderStorageList();
             break;
           case 'OPENED':
@@ -2537,8 +2536,6 @@ SPDX-License-Identifier: MIT
           case 'CORRUPTED':
           case 'INITIALIZED':
             runningJob(name)?.onEnd(event === 'INITIALIZED', rest);
-            break;
-          case 'RELEASED':
             break;
           default:
             storages[name].status = event;

@@ -642,8 +642,9 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
                                                 details=True)
             return mtda_pb2.StorageListResponse(storages=[
                 mtda_pb2.StorageInfo(name=name, driver=driver or '',
-                                     default=default, cow=cow)
-                for name, driver, default, cow in storages])
+                                     default=default, cow=cow,
+                                     hotplug=hotplug)
+                for name, driver, default, cow, hotplug in storages])
         except Exception as e:
             _abort(context, e)
 

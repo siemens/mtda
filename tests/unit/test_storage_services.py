@@ -240,8 +240,10 @@ def test_storage_list(two_storages):
 
 def test_storage_list_details(two_storages):
     two_storages.storage_services['data'].driver.cow = True
+    two_storages.storage_services['data']._hotplug = True
     assert two_storages.storage_list(details=True) == [
-        ('primary', 'fake', True, False), ('data', 'fake', False, True)]
+        ('primary', 'fake', True, False, False),
+        ('data', 'fake', False, True, True)]
 
 
 def test_storage_selected_by_name(two_storages):
@@ -347,10 +349,13 @@ def test_servicer_storage_list(two_storages):
     from mtda.grpc import mtda_pb2
     from mtda.grpc.servicer import MtdaServicer
     two_storages.storage_services['data'].driver.cow = True
+    two_storages.storage_services['data']._hotplug = True
     r = MtdaServicer(two_storages).StorageList(mtda_pb2.Empty(),
                                                FakeContext())
-    assert [(i.name, i.driver, i.default, i.cow) for i in r.storages] == [
-        ('primary', 'fake', True, False), ('data', 'fake', False, True)]
+    assert [(i.name, i.driver, i.default, i.cow, i.hotplug)
+            for i in r.storages] == [
+        ('primary', 'fake', True, False, False),
+        ('data', 'fake', False, True, True)]
 
 
 def test_servicer_routes_storage_by_name(two_storages):

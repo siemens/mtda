@@ -373,10 +373,10 @@ class _GrpcImpl:
 
     def storage_list(self, details=False, **kwargs):
         """(name, driver, default) of the shared storages of the agent,
-        (name, driver, default, cow) with details."""
+        (name, driver, default, cow, hotplug) with details."""
         r = self._call(self._stub.StorageList, mtda_pb2.Empty(), **kwargs)
         if details:
-            return [(s.name, s.driver, s.default, s.cow)
+            return [(s.name, s.driver, s.default, s.cow, s.hotplug)
                     for s in r.storages]
         return [(s.name, s.driver, s.default) for s in r.storages]
 
