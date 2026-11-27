@@ -160,12 +160,12 @@ def test_session_secret_key_isolation(running_server):
     # target_owner returns only public identity
     assert s.target_owner() == 'alice@host'
 
-    # state lock_state distinguishes key
-    _, name, is_owner = s.state.lock_state(owner)
+    # state lock_info distinguishes key
+    _, name, _, _, is_owner = s.state.lock_info(owner)
     assert name == 'alice@host' and is_owner is True
-    _, name, is_owner = s.state.lock_state(other)
+    _, name, _, _, is_owner = s.state.lock_info(other)
     assert name == 'alice@host' and is_owner is False
-    _, name, is_owner = s.state.lock_state(Session('alice@host'))
+    _, name, _, _, is_owner = s.state.lock_info(Session('alice@host'))
     assert name == 'alice@host' and is_owner is False
 
     # whether the caller holds the lock is decided by its key, not its name
