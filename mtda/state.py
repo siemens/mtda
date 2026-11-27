@@ -1021,28 +1021,6 @@ class AgentState:
             self._apply(state)
         self._publish()
 
-    def settled(self, key, timeout=None):
-        """The key resource once it is not in transition, waiting up to
-        timeout seconds (STATE.WAIT_TIMEOUT if None, then raise Busy) for
-        the operation in progress to end. Returned at once (in transition)
-        to the thread that reserved it. None if there is no such resource.
-        """
-        if timeout is None:
-            timeout = CONSTS.STATE.WAIT_TIMEOUT
-        me = threading.current_thread()
-        deadline = time.monotonic() + timeout
-        with self._cond:
-            while True:
-                current = resource(self._state, key)
-                if (current is None or current.transition is None or
-                        self._holders.get(key) == me):
-                    return current
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise Busy(f'{describe(key)} busy ({current.transition}),'
-                               f' gave up after {timeout:g} s')
-                self._cond.wait(remaining)
-
     # -- target lock ---------------------------------------------------------
 
     @staticmethod

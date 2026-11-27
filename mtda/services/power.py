@@ -207,9 +207,9 @@ class PowerService(InstanceService):
     def status(self, session=None):
         self.debug(3, "power.status()")
 
-        # an operation switching it is waited for, its own thread (e.g. a
-        # power script) gets the status recorded so far
-        state = self.server.state.settled(self.key)
+        # the status recorded so far, at once: an operation switching it is
+        # not waited for (its transition is shown in the agent state)
+        state = self._state()
         result = CONSTS.POWER.UNSURE if state is None else state.status
 
         self.debug(3, f"power.status(): {result}")
