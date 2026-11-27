@@ -11,12 +11,12 @@
 #
 # The state of the resources the agent arbitrates between sessions: the
 # power of the target (and its boot firmware), the power outlets, the
-# shared storages and their leases (with the stage of the write of an
-# image), the target lock, the idle power off and whether the agent is
-# stopping. It is described by immutable snapshots (State);
-# deny_reason() holds the rules deciding whether an operation (Op) is
-# allowed in a given state and diff_events() derives the events describing
-# a change of state. describe_state() describes a snapshot for consumers.
+# shared storages (their location and holder), the target lock, the idle
+# power off and whether the agent is stopping. It is described by
+# immutable snapshots (State); diff_events() derives the events describing
+# a change of state (power, outlets, firmware and target lock: the storage
+# services publish their events themselves). describe_state() describes a
+# snapshot for consumers.
 #
 # AgentState holds the current snapshot behind the only lock of the state
 # (a condition variable), never held during I/O: operations reserve the
@@ -26,25 +26,24 @@
 #
 # Why coordination is needed (invariants):
 # - power vs non-hotplug storage: such a storage may only be swapped while
-#   the target is off, and the target may only be powered on while no such
-#   storage is leased. Both actions are slow (scripts, USB, NBD), so
-#   checking a status is not enough: both checks could pass before either
-#   action changes the state. Each side publishes its intent atomically
-#   (its transition) before acting;
-# - one operation per resource: two switches to the host, two lease opens
-#   or two power ons must not interleave (e.g. a lease does I/O between
-#   "no lease" and "lease recorded");
+#   the target is off, and the target may only be powered on while no
+#   session holds such a storage. The storage service holds the invariant
+#   itself: the target locks the storage (holder TARGET, see
+#   mtda.services.storage) before it is powered on and as long as it is
+#   not known to be off, sessions may then not lock it and the target is
+#   not powered on while a session holds it;
+# - one operation per resource: two power ons or two switches of an outlet
+#   must not interleave;
 # - the status poller must not overwrite a status while an operation is
-#   switching it (record());
-# - leases give a session long-lived exclusivity: they are state, not
-#   locking, operations conflicting with them are refused, not waited for
-#   (unlike transitions, which are short and waited for).
+#   switching it (record()).
 #
 # Principles:
 # - state that consumers list lives in State, without shadow copies in
 #   the services or mechanisms (e.g. the writer, the power controller);
-# - events describing the state are derived by diff_events(), services
-#   only notify() telemetry (e.g. WRITING) and actions (e.g. RELEASED);
+# - events describing the power, the outlets, the firmware and the target
+#   lock are derived by diff_events(), the storage services publish theirs
+#   (location, LOCKED/UNLOCKED, writes) when they change them, services
+#   notify() telemetry (e.g. WRITING) and actions (e.g. RELEASED);
 # - only services change the agent state, mechanisms (e.g. the image
 #   writer) report to their service which records it;
 # - only values changing at the pace of the lifecycle enter State (no
@@ -61,47 +60,49 @@ from typing import Dict, List, Optional, Tuple
 
 # Local imports
 import mtda.constants as CONSTS
-from mtda.constants import LEASE
 from mtda.session_id import Session
 
 TARGET_LOCKED = 'target is locked'
 
 
-@dataclass(frozen=True)
-class LeaseInfo:
-    """Exclusive use of a shared storage by a session (see LEASE): only
-    its kind and session matter for the rules, its resources (NBD device,
-    mounts, export...) are held by the storage service.
+class Holder:
+    """A holder of a shared storage that is not a session (see TARGET and
+    AGENT): it is only the same owner as itself."""
 
-    The stage of a WRITE lease tells how the write of the image goes
-    (LEASE.WRITING, LEASE.DONE or LEASE.FAILED, with the reason of the
-    failure if known, see AgentState.set_write_stage()); None for the
-    other kinds. They are ignored by deny_reason(), they are only
-    published (see diff_events()) and listed."""
+    def __init__(self, name, description):
+        self.name = name
+        self._description = description
 
-    VERBS = {LEASE.WRITE: 'written by',
-             LEASE.EXPORT: 'exported to',
-             LEASE.MOUNT: 'mounted by',
-             LEASE.COPY: 'copied by'}
-    # what is done to the storage, e.g. "storage sd written"
-    ACTIONS = {LEASE.WRITE: 'written',
-               LEASE.EXPORT: 'exported',
-               LEASE.MOUNT: 'mounted',
-               LEASE.COPY: 'copied'}
+    def same_owner(self, other):
+        return other is self
 
-    kind: str
-    session: Optional[Session] = None
-    stage: Optional[str] = None
-    reason: Optional[str] = None
+    def __str__(self):
+        return self._description
 
-    def describe(self):
-        return f'{self.VERBS[self.kind]} {self.session}'
+    def __repr__(self):
+        return f'Holder({self.name!r})'
 
-    @property
-    def action(self):
-        """What is done to the storage under this lease ("written",
-        "exported"...; the kind if unknown)."""
-        return self.ACTIONS.get(self.kind, self.kind)
+
+# the target holds the shared storages that cannot be hotplugged while it
+# is not known to be off
+TARGET = Holder('target', 'the target')
+# the agent itself (operations without a session, e.g. from power scripts)
+AGENT = Holder('agent', 'the agent')
+
+
+def holder_of(session):
+    """Holder of a storage locked by session (AGENT if None)."""
+    return AGENT if session is None else session
+
+
+def holder_name(holder):
+    """How holder (a Session, TARGET or AGENT) is called in messages: the
+    name of a session, "the target" or "the agent"."""
+    if holder is None:
+        return None
+    if isinstance(holder, Session):
+        return holder.name
+    return str(holder)
 
 
 @dataclass(frozen=True)
@@ -131,13 +132,11 @@ class OutletState:
 
 @dataclass(frozen=True)
 class StorageState:
-    """A shared storage: where it is attached (location), whether it may
-    be swapped while the target is on (hotplug), its lease and the
-    operation in progress (transition)."""
+    """A shared storage: where it is attached (location) and who holds it
+    (locked_by: a Session, TARGET or AGENT, None when it is free, see
+    mtda.services.storage)."""
     location: str = CONSTS.STORAGE.UNKNOWN
-    hotplug: bool = False
-    lease: Optional[LeaseInfo] = None
-    transition: Optional[str] = None
+    locked_by: Optional[object] = None
 
 
 @dataclass(frozen=True)
@@ -168,7 +167,7 @@ class State:
 
 
 class Op(enum.Enum):
-    """Operations checked by deny_reason()."""
+    """Operations reserving resources of the state (see involved())."""
     # power of the target
     POWER_ON = 'power on'
     POWER_OFF = 'power off'
@@ -178,34 +177,11 @@ class Op(enum.Enum):
     OUTLET_ON = 'outlet on'
     OUTLET_OFF = 'outlet off'
     OUTLET_TOGGLE = 'outlet toggle'
-    # shared storages
-    TO_HOST = 'to host'
-    TO_TARGET = 'to target'
-    LEASE_WRITE = 'write'
-    LEASE_MOUNT = 'mount'
-    LEASE_EXPORT = 'export'
-    LEASE_COPY = 'copy'
-    # mount more partitions
-    MOUNT = 'mount more'
-    COMMIT = 'commit'
-    ROLLBACK = 'rollback'
-    RELEASE = 'release'
-    # read the layout of the medium
-    INSPECT = 'inspect'
-    # end a lease (by its holder or the agent), never denied
-    END = 'end'
 
 
 POWER_OPS = frozenset({Op.POWER_ON, Op.POWER_OFF, Op.POWER_TOGGLE,
                        Op.FIRMWARE})
 OUTLET_OPS = frozenset({Op.OUTLET_ON, Op.OUTLET_OFF, Op.OUTLET_TOGGLE})
-LEASE_OPS = {Op.LEASE_WRITE: LEASE.WRITE,
-             Op.LEASE_MOUNT: LEASE.MOUNT,
-             Op.LEASE_EXPORT: LEASE.EXPORT,
-             Op.LEASE_COPY: LEASE.COPY}
-STORAGE_OPS = frozenset({Op.TO_HOST, Op.TO_TARGET, Op.MOUNT, Op.COMMIT,
-                         Op.ROLLBACK, Op.RELEASE, Op.INSPECT, Op.END} |
-                        set(LEASE_OPS))
 
 
 def what(name):
@@ -215,135 +191,25 @@ def what(name):
     return f"storage '{name}'"
 
 
-def _in_use(lease, name=None):
-    return f'shared {what(name)} in use ({lease.describe()})'
-
-
-def _power_on_reason(state):
-    """Why the target may not be powered on: storages that are not
-    hotplugged are attached to it, they may not be leased."""
-    for name, storage in state.storages.items():
-        if not storage.hotplug and storage.lease is not None:
-            return _in_use(storage.lease, name)
-    return None
-
-
-def _power_reason(state, storage):
-    """Why storage may not be swapped because of the power of the target
-    (unless hotplugged, it shall be known to be off)."""
-    if not storage.hotplug:
-        if state.power.status == CONSTS.POWER.ON:
-            return 'target is on'
-        if state.power.status != CONSTS.POWER.OFF:
-            return 'target power is unknown'
-    return None
-
-
-def same_owner(s1, s2):
-    """Whether sessions s1 and s2 belong to the same owner (see
-    Session.same_owner()), None (the agent itself) only matching None."""
-    if s1 is None:
-        return s2 is None
-    return s1.same_owner(s2)
-
-
-def deny_reason(state, op, session=None, name=None, force=False):
-    """Why op may not be run by session (on the name storage or outlet) in
-    state, None if it may. Force only applies to RELEASE (the lease of
-    another session or a copy is released)."""
-    if op == Op.POWER_ON:
-        return _power_on_reason(state)
-    if op == Op.POWER_TOGGLE:
-        if state.power.status == CONSTS.POWER.OFF:
-            return _power_on_reason(state)
-        return None
-    if op == Op.FIRMWARE:
-        # the target is powered off and on again
-        if state.power.status == CONSTS.POWER.ON:
-            return _power_on_reason(state)
-        return None
-    if op not in STORAGE_OPS:
-        return None
-
-    storage = state.storages.get(name)
-    if storage is None:
-        return 'no shared storage device'
-    lease = storage.lease
-
-    if op == Op.END:
-        return None
-    if op == Op.TO_HOST:
-        reason = _power_reason(state, storage)
-        if reason is None and lease is not None:
-            reason = _in_use(lease)
-        return reason
-    if op == Op.TO_TARGET:
-        if lease is None:
-            return None
-        reason = _in_use(lease)
-        if (same_owner(lease.session, session) and
-                lease.kind in (LEASE.MOUNT, LEASE.EXPORT)):
-            reason += ", run 'storage umount' first"
-        return reason
-    if op == Op.MOUNT:
-        if (lease is not None and lease.kind == LEASE.MOUNT and
-                same_owner(lease.session, session)):
-            return None
-        op = Op.LEASE_MOUNT
-    if op in LEASE_OPS:
-        if state.stopping:
-            return 'the agent is stopping'
-        if lease is not None:
-            return _in_use(lease)
-        if storage.location != CONSTS.STORAGE.ON_HOST:
-            if op == Op.LEASE_WRITE:
-                return 'shared storage not attached to host'
-            reason = _power_reason(state, storage)
-            if reason is not None:
-                return ('shared storage cannot be attached to the host: '
-                        f'{reason}')
-        return None
-    if op in (Op.COMMIT, Op.ROLLBACK):
-        if lease is not None:
-            return _in_use(lease)
-        if _power_reason(state, storage) is not None:
-            return 'storage is locked'
-        return None
-    if op == Op.RELEASE:
-        if lease is None or force:
-            return None
-        if not same_owner(lease.session, session):
-            return _in_use(lease)
-        if lease.kind == LEASE.COPY:
-            return 'files are being copied'
-        return None
-    if op == Op.INSPECT:
-        if lease is None:
-            if storage.location != CONSTS.STORAGE.ON_HOST:
-                return 'shared storage not attached to host'
-            return None
-        # mounts and copies attached the medium, it may be inspected
-        if lease.kind in (LEASE.WRITE, LEASE.EXPORT):
-            return _in_use(lease)
-        return None
-    return None
-
-
-def storage_locked(state, name, session=None):
-    """Why the name storage may not be swapped now (by session), None if it may."""
-    return (deny_reason(state, Op.TO_HOST, session, name) or
-            deny_reason(state, Op.TO_TARGET, session, name))
+def same_owner(h1, h2):
+    """Whether holders h1 and h2 (sessions, TARGET or AGENT) belong to the
+    same owner (see Session.same_owner()), None only matching None. A
+    session and TARGET or AGENT never do."""
+    if h1 is None:
+        return h2 is None
+    return h1.same_owner(h2)
 
 
 def storage_status_text(state, name):
     """Status of the name storage as reported by the agent status: its
-    location followed by its lease if any, STORAGE.UNKNOWN if there is no
+    location followed by its holder if any, STORAGE.UNKNOWN if there is no
     such storage."""
     storage = state.storages.get(name)
     if storage is None:
         return CONSTS.STORAGE.UNKNOWN
-    if storage.lease is not None:
-        return f'{storage.location} ({storage.lease.describe()})'
+    if storage.locked_by is not None:
+        return f'{storage.location} (in use by ' \
+               f'{holder_name(storage.locked_by)})'
     return storage.location
 
 
@@ -425,44 +291,14 @@ def _derive(state):
     return dataclasses.replace(state, power=power), True
 
 
-def _write_events(name, old, new):
-    """Events (kind, info) describing the write of an image to the name
-    storage from its old to its new lease: STORAGE <name> OPENED <session>
-    once a WRITE lease appears, INITIALIZED once its stage becomes DONE,
-    CORRUPTED [reason] once it becomes FAILED."""
-    if new is None or new.kind != LEASE.WRITE:
-        return []
-    events = []
-    same = (old is not None and old.kind == LEASE.WRITE and
-            old.session == new.session)
-    if not same:
-        info = f'{name} {CONSTS.STORAGE.OPENED}'
-        if new.session is not None:
-            info += f' {new.session}'
-        events.append((CONSTS.EVENTS.STORAGE, info))
-    stage = old.stage if same else None
-    if new.stage != stage:
-        if new.stage == LEASE.DONE:
-            events.append((CONSTS.EVENTS.STORAGE,
-                           f'{name} {CONSTS.STORAGE.INITIALIZED}'))
-        elif new.stage == LEASE.FAILED:
-            info = f'{name} {CONSTS.STORAGE.CORRUPTED}'
-            if new.reason:
-                info += f' {new.reason}'
-            events.append((CONSTS.EVENTS.STORAGE, info))
-    return events
-
-
 def diff_events(old, new):
     """Events (kind, info) describing the changes from the old to the new
     state: TARGET <status> (power of the target), FIRMWARE <mode> (boot
     firmware of the target), POWER <name> <status> (power outlets),
-    STORAGE <name> HOST|TARGET, STORAGE <name> LOCKED <reason> / UNLOCKED
-    <location>, STORAGE <name> OPENED <session> / INITIALIZED / CORRUPTED
-    [reason] (write of an image, see LeaseInfo.stage), SESSION
-    LOCKED|UNLOCKED <session>. Resources added or removed (e.g. when the
-    configuration is loaded), the initial firmware and transitions are not
-    reported."""
+    SESSION LOCKED|UNLOCKED <session>. Resources added or removed (e.g.
+    when the configuration is loaded), the initial firmware and
+    transitions are not reported. The storage services publish the events
+    of the storages themselves."""
     events: List[Tuple[str, str]] = []
     if old.power.status != new.power.status:
         events.append((CONSTS.EVENTS.TARGET, new.power.status))
@@ -473,24 +309,6 @@ def diff_events(old, new):
         previous = old.outlets.get(name)
         if previous is not None and previous.status != outlet.status:
             events.append((CONSTS.EVENTS.POWER, f'{name} {outlet.status}'))
-    for name, storage in new.storages.items():
-        previous = old.storages.get(name)
-        if previous is None:
-            continue
-        if (previous.location != storage.location and storage.location in
-                (CONSTS.STORAGE.ON_HOST, CONSTS.STORAGE.ON_TARGET)):
-            events.append((CONSTS.EVENTS.STORAGE,
-                           f'{name} {storage.location}'))
-        was, locked = storage_locked(old, name), storage_locked(new, name)
-        if was != locked:
-            if locked is not None:
-                events.append((CONSTS.EVENTS.STORAGE,
-                               f'{name} {CONSTS.STORAGE.LOCKED} {locked}'))
-            else:
-                events.append((CONSTS.EVENTS.STORAGE,
-                               f'{name} {CONSTS.STORAGE.UNLOCKED} '
-                               f'{storage.location}'))
-        events.extend(_write_events(name, previous.lease, storage.lease))
     old_owner = old.owner.name if old.owner is not None else None
     new_owner = new.owner.name if new.owner is not None else None
     if old_owner != new_owner:
@@ -516,7 +334,7 @@ def _remaining(deadline, now):
 def describe_state(state, now=None):
     """JSON-serializable description of state for consumers: the power of
     the target (uptime in seconds, None when off), the outlets, the
-    storages and their leases, the idle power off and the target lock
+    storages and their holders, the idle power off and the target lock
     (remaining seconds at now, time.time() if None). Sessions are given
     by their name only."""
     now = time.time() if now is None else now
@@ -524,16 +342,9 @@ def describe_state(state, now=None):
     uptime = None
     if power.on_since is not None:
         uptime = max(0.0, time.monotonic() - power.on_since)
-    storages = {}
-    for name, storage in state.storages.items():
-        lease = storage.lease
-        if lease is not None:
-            lease = {'kind': lease.kind, 'session': _name(lease.session),
-                     'stage': lease.stage, 'reason': lease.reason}
-        storages[name] = {'location': storage.location,
-                          'hotplug': storage.hotplug,
-                          'lease': lease,
-                          'transition': storage.transition}
+    storages = {name: {'location': storage.location,
+                       'locked_by': holder_name(storage.locked_by)}
+                for name, storage in state.storages.items()}
     return {
         'power': {'status': power.status,
                   'transition': power.transition,
@@ -558,7 +369,8 @@ def describe_state(state, now=None):
 # -- AgentState ---------------------------------------------------------------
 
 class Denied(RuntimeError):
-    """An operation was refused (see deny_reason())."""
+    """An operation was refused (e.g. a storage in use by another
+    session)."""
 
     def __init__(self, reason):
         super().__init__(reason)
@@ -569,7 +381,7 @@ class Busy(TimeoutError):
     """A resource stayed in transition for too long."""
 
 
-# timeout of the reservations that may not fail (e.g. ending a lease)
+# timeout of the reservations that may not fail
 FOREVER = math.inf
 
 
@@ -581,26 +393,18 @@ def outlet_key(name):
     return ('outlet', name)
 
 
-def storage_key(name):
-    return ('storage', name)
-
-
 def describe(key):
     """How the key resource is called in messages."""
     if key == POWER_KEY:
         return 'power'
-    if key[0] == 'outlet':
-        return f"power outlet '{key[1]}'"
-    return what(key[1])
+    return f"power outlet '{key[1]}'"
 
 
 def resource(state, key):
     """The key resource of state, None if there is none."""
     if key == POWER_KEY:
         return state.power
-    if key[0] == 'outlet':
-        return state.outlets.get(key[1])
-    return state.storages.get(key[1])
+    return state.outlets.get(key[1])
 
 
 def with_resource(state, key, **changes):
@@ -611,44 +415,50 @@ def with_resource(state, key, **changes):
     new = dataclasses.replace(current, **changes)
     if key == POWER_KEY:
         return dataclasses.replace(state, power=new)
-    attr = 'outlets' if key[0] == 'outlet' else 'storages'
-    items = dict(getattr(state, attr))
+    items = dict(state.outlets)
     items[key[1]] = new
-    return dataclasses.replace(state, **{attr: items})
+    return dataclasses.replace(state, outlets=items)
+
+
+def with_storage(state, name, **changes):
+    """state with changes made to the name storage (if there is one and
+    they change it)."""
+    current = state.storages.get(name)
+    if current is None:
+        return state
+    new = dataclasses.replace(current, **changes)
+    if new == current:
+        return state
+    items = dict(state.storages)
+    items[name] = new
+    return dataclasses.replace(state, storages=items)
 
 
 def involved(state, op, name=None):
-    """Keys of the resources involved in op, its main resource first: the
-    power of the target and the storages attached to it when it is powered
-    on (not hotplugged) for power operations, the name outlet or storage
-    otherwise. The outlets following the power of the target are reserved
-    by the power operations while they are switched only (power scripts
-    may switch them)."""
+    """Keys of the resources involved in op: the power of the target for
+    power operations, the name outlet for outlet operations. The outlets
+    following the power of the target are reserved by the power
+    operations while they are switched only (power scripts may switch
+    them)."""
     if op in POWER_OPS:
-        return ((POWER_KEY,) +
-                tuple(storage_key(n) for n, storage in state.storages.items()
-                      if not storage.hotplug))
+        return (POWER_KEY,)
     if op in OUTLET_OPS:
         return (outlet_key(name),)
-    if op in STORAGE_OPS:
-        return (storage_key(name),)
     return ()
 
 
 class Reservation:
     """Resources reserved for an operation (see AgentState.reserve()): the
     operation acts (without the lock of the state) and then commits its
-    changes to its main resource (the power of the target, the outlet or
-    the storage) or aborts. Used as a context manager, the reservation is
-    aborted unless it was committed.
+    changes to its main resource (the power of the target or the outlet)
+    or aborts. Used as a context manager, the reservation is aborted
+    unless it was committed.
 
-    Changes of the other reserved resources may be made meanwhile by the
-    thread holding the reservation (AgentState.set_*()), e.g. the
-    location of the storages attached to the target when it is powered
-    on. The holder reads the state with AgentState.snapshot(), checks
-    further operations with AgentState.check() and publishes events
-    describing its actions itself (before commit() so that they precede
-    the events derived from the committed changes)."""
+    Changes of the reserved resource may be made meanwhile by the thread
+    holding the reservation (AgentState.set_*()). The holder reads the
+    state with AgentState.snapshot() and publishes events describing its
+    actions itself (before commit() so that they precede the events
+    derived from the committed changes)."""
 
     def __init__(self, agent_state, op, keys):
         self.op = op
@@ -703,26 +513,22 @@ class AgentState:
     commit pattern:
 
     - reserve() waits until none of the resources involved in the
-      operation (see involved()) is in transition, raises Denied if the
-      rules (deny_reason()) refuse the operation and sets the transition
-      of these resources (other operations involving them wait),
+      operation (see involved()) is in transition and sets their
+      transition (other operations involving them wait),
     - the operation acts without the lock held,
     - Reservation.commit() applies its changes and clears the
       transitions.
 
-    A status check alone would not do: the actions are slow, so two
-    conflicting operations (e.g. powering the target on and swapping a
-    non-hotplug storage) could both pass their checks before either
-    changes the state. reserve() checks the rules and publishes the
-    intent (the transition) atomically, before the operation acts.
-
     The thread holding a reservation is recorded per resource (_holders):
-    only the holder may change a resource in transition, e.g. the storage
-    hooks run by a power operation (before_target_start...) switch the
-    non-hotplug storages it reserved, while the status poller may not
-    (see record()). A holder reserving one of its own resources again
-    (e.g. a power script powering the target on) gets an error instead of
-    deadlocking on itself.
+    only the holder may change a resource in transition, the status
+    poller may not (see record()). A holder reserving one of its own
+    resources again (e.g. a power script powering the target on) gets an
+    error instead of deadlocking on itself.
+
+    The shared storages are never reserved: their services lock them for
+    the sessions using them and the target (see mtda.services.storage),
+    the state only records where they are and who holds them
+    (set_storage()).
 
     The events describing the changes of the state (see diff_events())
     are published through server.notify() once the lock was released, in
@@ -734,10 +540,8 @@ class AgentState:
     target_status()): the power observer (see set_power_observer()) is
     then called. A power operation in progress sets the status itself.
 
-    Besides the resources, the state records facts for consumers that
-    no rule uses: the boot firmware (PowerState.firmware), the stage of
-    the write of an image (LeaseInfo.stage, see set_write_stage()) and
-    the idle power off (State.idle, see set_idle(); the countdown is
+    Besides the resources, the state records facts for consumers: the
+    boot firmware (PowerState.firmware) and the idle power off (State.idle, see set_idle(); the countdown is
     postponed when the target lock is released, see idle_deadline())."""
 
     def __init__(self, server=None):
@@ -776,12 +580,12 @@ class AgentState:
         with self._cond:
             return self._state
 
-    def lease_holders(self):
-        """(storage name, LeaseInfo) of the leased storages of the current
-        snapshot, in storage order."""
-        return [(name, storage.lease)
+    def storage_holders(self):
+        """(storage name, holder) of the locked storages of the current
+        snapshot, in storage order (see StorageState.locked_by)."""
+        return [(name, storage.locked_by)
                 for name, storage in self.snapshot().storages.items()
-                if storage.lease is not None]
+                if storage.locked_by is not None]
 
     def held(self):
         """Whether the calling thread holds the lock of the state."""
@@ -899,31 +703,15 @@ class AgentState:
         return self._set(outlet_key(name), changes)
 
     def set_storage(self, name, **changes):
-        """Change the name storage (see set_power())."""
-        return self._set(storage_key(name), changes)
-
-    def set_write_stage(self, name, session, stage, reason=None):
-        """Record the stage of the write of an image to the name storage
-        (LEASE.WRITING, DONE or FAILED, see LeaseInfo) if it is leased to
-        session for a write (no-op once the lease ended or if another one
-        replaced it). Never waits: the storage may be in transition (e.g.
-        the writer thread finishing while the lease is being closed, the
-        closing thread waiting for it). A failed write stays failed (e.g.
-        the writer ending once the lease of a session that went inactive
-        is closed). Returns whether it was changed."""
+        """Change the name storage (location, locked_by), never waits.
+        Returns whether it was changed."""
         changed = []
 
         def change(state):
-            storage = state.storages.get(name)
-            lease = storage.lease if storage is not None else None
-            if (lease is None or lease.kind != LEASE.WRITE or
-                    lease.session != session or
-                    lease.stage == LEASE.FAILED or
-                    (lease.stage, lease.reason) == (stage, reason)):
-                return state
-            changed.append(True)
-            lease = dataclasses.replace(lease, stage=stage, reason=reason)
-            return with_resource(state, storage_key(name), lease=lease)
+            new = with_storage(state, name, **changes)
+            if new is not state:
+                changed.append(True)
+            return new
         self.update(change)
         return bool(changed)
 
@@ -938,16 +726,14 @@ class AgentState:
             return dataclasses.replace(state, outlets=items)
         self.update(change)
 
-    def register_storage(self, name, hotplug, location=None):
-        """Register the name storage (or update its hotplug setting and its
-        location if given)."""
+    def register_storage(self, name, location=None):
+        """Register the name storage (or update its location if given)."""
         def change(state):
             current = state.storages.get(name)
             if current is None:
                 current = StorageState()
             storage = dataclasses.replace(
-                current, hotplug=hotplug,
-                location=location or current.location)
+                current, location=location or current.location)
             items = dict(state.storages)
             items[name] = storage
             return dataclasses.replace(state, storages=items)
@@ -962,7 +748,7 @@ class AgentState:
                              if name in names}))
 
     def set_stopping(self, stopping=True):
-        """Refuse new leases (the agent is stopping)."""
+        """Refuse new locks of the storages (the agent is stopping)."""
         self.update(lambda state: dataclasses.replace(state,
                                                       stopping=stopping))
 
@@ -982,20 +768,12 @@ class AgentState:
 
     # -- operations ----------------------------------------------------------
 
-    def check(self, op, session=None, name=None, force=False):
-        """Raise Denied if op may not be run in the current state (see
-        deny_reason()), without reserving anything."""
-        reason = deny_reason(self.snapshot(), op, session, name, force)
-        if reason is not None:
-            raise Denied(reason)
-
-    def reserve(self, op, session=None, name=None, force=False,
-                transition=None, timeout=None):
+    def reserve(self, op, session=None, name=None, transition=None,
+                timeout=None):
         """Reserve the resources involved in op (run by session on the name
-        outlet or storage): wait until they are not in transition (up to
-        timeout seconds, STATE.WAIT_TIMEOUT if None, then raise Busy; FOREVER
-        never gives up), raise Denied if op may not be run and set their
-        transition (op if None). Raises RuntimeError at once if the calling
+        outlet): wait until they are not in transition (up to timeout
+        seconds, STATE.WAIT_TIMEOUT if None, then raise Busy; FOREVER never
+        gives up) and set their transition (op if None). Raises RuntimeError at once if the calling
         thread already reserved one of them (e.g. a power script powering the
         target on). Returns the Reservation."""
         if timeout is None:
@@ -1027,9 +805,6 @@ class AgentState:
                                f'up after {timeout:g} s')
                 self._cond.wait(None if remaining == FOREVER else remaining)
 
-            reason = deny_reason(self._state, op, session, name, force)
-            if reason is not None:
-                raise Denied(reason)
             state = self._state
             for key in keys:
                 if resource(state, key) is not None:

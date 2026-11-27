@@ -13,14 +13,13 @@ import dataclasses
 import pytest
 
 import mtda.constants as CONSTS
-from mtda.constants import LEASE
 from mtda.session_id import Session
-from mtda.state import (Busy, Denied, IdleState, LeaseInfo, Op,
-                        OutletState, PowerState, State, StorageState,
-                        deny_reason, describe_state, diff_events,
-                        idle_deadline,
-                        outlet_status, has_board_power, storage_locked,
-                        storage_status_text, target_status)
+from mtda.state import (AGENT, TARGET as TARGET_HOLDER, Busy, IdleState,
+                        Op, OutletState, PowerState, State, StorageState,
+                        describe_state, diff_events, holder_name, holder_of,
+                        idle_deadline, involved, outlet_status,
+                        has_board_power, same_owner, storage_status_text,
+                        target_status, with_storage)
 
 ON, OFF, UNSURE = CONSTS.POWER.ON, CONSTS.POWER.OFF, CONSTS.POWER.UNSURE
 HOST, TARGET = CONSTS.STORAGE.ON_HOST, CONSTS.STORAGE.ON_TARGET
@@ -28,239 +27,64 @@ ALICE = Session('alice')
 BOB = Session('bob')
 
 
-def make(power=OFF, location=HOST, hotplug=False, lease=None, owner=None,
+def make(power=OFF, location=HOST, locked_by=None, owner=None,
          stopping=False, name='storage'):
     """State with the power of the target and a single storage."""
     return State(power=PowerState(power),
-                 storages={name: StorageState(location, hotplug, lease)},
+                 storages={name: StorageState(location, locked_by)},
                  owner=owner,
                  stopping=stopping)
 
 
-def mount(session=ALICE):
-    return LeaseInfo(LEASE.MOUNT, session)
+def test_involved():
+    """Power operations only involve the power of the target (the
+    storages are never reserved), outlet operations their outlet."""
+    state = make()
+    for op in (Op.POWER_ON, Op.POWER_OFF, Op.POWER_TOGGLE, Op.FIRMWARE):
+        assert involved(state, op) == (('power',),)
+    assert involved(state, Op.OUTLET_ON, 'hub') == (('outlet', 'hub'),)
 
 
-def write(session=ALICE):
-    return LeaseInfo(LEASE.WRITE, session)
+def test_holders_and_same_owner():
+    shared1 = Session('user1@host1', 'shared-key')
+    shared2 = Session('user2@host2', 'shared-key')
+    other = Session('user3@host3', 'other-key')
+    # sessions with the same key are the same owner
+    assert same_owner(shared1, shared2) is True
+    assert same_owner(shared1, other) is False
+    # anonymous sessions only with the same name
+    assert same_owner(Session('alice@pc'), Session('alice@pc')) is True
+    assert same_owner(Session('alice@pc'), Session('bob@pc2')) is False
+    # the target and the agent are only themselves
+    for holder in (TARGET_HOLDER, AGENT):
+        assert same_owner(holder, holder) is True
+        assert same_owner(holder, shared1) is False
+        assert same_owner(shared1, holder) is False
+        assert same_owner(holder, None) is False
+        assert same_owner(None, holder) is False
+    assert same_owner(TARGET_HOLDER, AGENT) is False
+    assert same_owner(None, None) is True
+    # sessions of the agent itself
+    assert holder_of(None) is AGENT
+    assert holder_of(ALICE) is ALICE
 
 
-def export(session=ALICE):
-    return LeaseInfo(LEASE.EXPORT, session)
+def test_holder_name():
+    assert holder_name(None) is None
+    assert holder_name(Session('alice', 'key')) == 'alice'
+    assert holder_name(TARGET_HOLDER) == 'the target'
+    assert holder_name(AGENT) == 'the agent'
+    assert str(TARGET_HOLDER) == 'the target'
+    assert TARGET_HOLDER.name == 'target'
 
 
-def copy(session=ALICE):
-    return LeaseInfo(LEASE.COPY, session)
-
-
-def in_use(lease, name=None):
-    what = 'storage' if name is None else f"storage '{name}'"
-    return f'shared {what} in use ({lease.describe()})'
-
-
-NOT_ON_HOST = 'shared storage not attached to host'
-STOPPING = 'the agent is stopping'
-UMOUNT = ", run 'storage umount' first"
-
-# (state, op, session, kwargs, reason)
-RULES = {
-    # power on: storages that are not hotplugged may not be leased
-    'power-on': (make(), Op.POWER_ON, ALICE, {}, None),
-    'power-on-own-lease': (make(lease=mount()), Op.POWER_ON, ALICE, {},
-                           in_use(mount())),
-    'power-on-other-lease': (make(lease=export(BOB)), Op.POWER_ON, ALICE,
-                             {}, in_use(export(BOB))),
-    'power-on-hotplug-lease': (make(hotplug=True, lease=mount()),
-                               Op.POWER_ON, ALICE, {}, None),
-    'power-on-named-storage': (make(lease=write(), name='data'), Op.POWER_ON,
-                               ALICE, {}, in_use(write(), 'data')),
-    # power off: never
-    'power-off-lease': (make(power=ON, lease=mount()), Op.POWER_OFF, ALICE,
-                        {}, None),
-    'power-off-hotplug-lease': (make(power=ON, hotplug=True,
-                                     lease=export()),
-                                Op.POWER_OFF, BOB, {}, None),
-    # toggle: as power on when the target is off
-    'toggle-off-lease': (make(lease=mount()), Op.POWER_TOGGLE, ALICE, {},
-                         in_use(mount())),
-    'toggle-on-lease': (make(power=ON, lease=mount()), Op.POWER_TOGGLE,
-                        ALICE, {}, None),
-    'toggle-unsure': (make(power=UNSURE, lease=mount()), Op.POWER_TOGGLE,
-                      ALICE, {}, None),
-    # firmware: as power on when the target is on
-    'firmware-on-lease': (make(power=ON, lease=copy()), Op.FIRMWARE, ALICE,
-                          {}, in_use(copy())),
-    'firmware-off-lease': (make(lease=copy()), Op.FIRMWARE, ALICE, {},
-                           None),
-    'firmware-on': (make(power=ON, location=TARGET), Op.FIRMWARE, ALICE,
-                    {}, None),
-    # outlets: never
-    'outlet-on': (make(lease=mount()), Op.OUTLET_ON, ALICE, {}, None),
-    'outlet-off': (make(lease=mount()), Op.OUTLET_OFF, ALICE, {}, None),
-    # to host
-    'to-host': (make(location=TARGET), Op.TO_HOST, ALICE, {}, None),
-    'to-host-target-on': (make(power=ON, location=TARGET), Op.TO_HOST,
-                          ALICE, {}, 'target is on'),
-    'to-host-power-unknown': (make(power=UNSURE, location=TARGET),
-                              Op.TO_HOST, ALICE, {},
-                              'target power is unknown'),
-    'to-host-hotplug-on': (make(power=ON, location=TARGET, hotplug=True),
-                           Op.TO_HOST, ALICE, {}, None),
-    'to-host-own-lease': (make(lease=mount()), Op.TO_HOST, ALICE, {},
-                          in_use(mount())),
-    'to-host-other-lease': (make(lease=mount(BOB)), Op.TO_HOST, ALICE, {},
-                            in_use(mount(BOB))),
-    # to target
-    'to-target': (make(), Op.TO_TARGET, ALICE, {}, None),
-    'to-target-other-lease': (make(lease=mount(BOB)), Op.TO_TARGET, ALICE,
-                              {}, in_use(mount(BOB))),
-    'to-target-own-mount': (make(lease=mount()), Op.TO_TARGET, ALICE, {},
-                            in_use(mount()) + UMOUNT),
-    'to-target-own-export': (make(lease=export()), Op.TO_TARGET, ALICE, {},
-                             in_use(export()) + UMOUNT),
-    'to-target-own-write': (make(lease=write()), Op.TO_TARGET, ALICE, {},
-                            in_use(write())),
-    'to-target-target-on': (make(power=ON), Op.TO_TARGET, ALICE, {}, None),
-    # write
-    'write': (make(), Op.LEASE_WRITE, ALICE, {}, None),
-    'write-stopping': (make(stopping=True), Op.LEASE_WRITE, ALICE, {},
-                       STOPPING),
-    'write-leased': (make(lease=mount()), Op.LEASE_WRITE, ALICE, {},
-                     in_use(mount())),
-    'write-not-on-host': (make(location=TARGET), Op.LEASE_WRITE, ALICE, {},
-                          NOT_ON_HOST),
-    # mount, export, copy
-    'mount': (make(), Op.LEASE_MOUNT, ALICE, {}, None),
-    'mount-stopping': (make(stopping=True), Op.LEASE_MOUNT, ALICE, {},
-                       STOPPING),
-    'mount-leased': (make(lease=copy(BOB)), Op.LEASE_MOUNT, ALICE, {},
-                     in_use(copy(BOB))),
-    'mount-to-host': (make(location=TARGET), Op.LEASE_MOUNT, ALICE, {},
-                      None),
-    'mount-target-on': (make(power=ON, location=TARGET), Op.LEASE_MOUNT,
-                        ALICE, {}, 'shared storage cannot be attached to the '
-                                   'host: target is on'),
-    'mount-hotplug-target-on': (make(power=ON, location=TARGET,
-                                     hotplug=True),
-                                Op.LEASE_MOUNT, ALICE, {}, None),
-    'export': (make(location=TARGET), Op.LEASE_EXPORT, ALICE, {}, None),
-    'export-leased': (make(lease=mount()), Op.LEASE_EXPORT, ALICE, {},
-                      in_use(mount())),
-    'export-power-unknown': (make(power=UNSURE, location=TARGET),
-                             Op.LEASE_EXPORT, ALICE, {},
-                             'shared storage cannot be attached to the host:'
-                             ' target power is unknown'),
-    'copy': (make(), Op.LEASE_COPY, ALICE, {}, None),
-    'copy-stopping': (make(stopping=True), Op.LEASE_COPY, ALICE, {},
-                      STOPPING),
-    'copy-leased': (make(lease=write(BOB)), Op.LEASE_COPY, ALICE, {},
-                    in_use(write(BOB))),
-    # more partitions
-    'mount-more-own': (make(lease=mount()), Op.MOUNT, ALICE, {}, None),
-    'mount-more-own-stopping': (make(lease=mount(), stopping=True), Op.MOUNT,
-                                ALICE, {}, None),
-    'mount-more-other': (make(lease=mount(BOB)), Op.MOUNT, ALICE, {},
-                         in_use(mount(BOB))),
-    'mount-more-own-export': (make(lease=export()), Op.MOUNT, ALICE, {},
-                              in_use(export())),
-    'mount-more-unleased': (make(), Op.MOUNT, ALICE, {}, None),
-    'mount-more-unleased-stopping': (make(stopping=True), Op.MOUNT, ALICE,
-                                     {}, STOPPING),
-    # commit, rollback
-    'commit': (make(location=TARGET), Op.COMMIT, ALICE, {}, None),
-    'commit-leased': (make(lease=mount()), Op.COMMIT, ALICE, {},
-                      in_use(mount())),
-    'commit-target-on': (make(power=ON, location=TARGET), Op.COMMIT, ALICE,
-                         {}, 'storage is locked'),
-    'commit-hotplug-target-on': (make(power=ON, hotplug=True), Op.COMMIT,
-                                 ALICE, {}, None),
-    'rollback-leased': (make(lease=export(BOB)), Op.ROLLBACK, ALICE, {},
-                        in_use(export(BOB))),
-    'rollback-power-unknown': (make(power=UNSURE), Op.ROLLBACK, ALICE, {},
-                               'storage is locked'),
-    # release
-    'release-none': (make(), Op.RELEASE, ALICE, {}, None),
-    'release-own': (make(lease=mount()), Op.RELEASE, ALICE, {}, None),
-    'release-other': (make(lease=mount(BOB)), Op.RELEASE, ALICE, {},
-                      in_use(mount(BOB))),
-    'release-other-forced': (make(lease=mount(BOB)), Op.RELEASE, ALICE,
-                             {'force': True}, None),
-    'release-own-copy': (make(lease=copy()), Op.RELEASE, ALICE, {},
-                         'files are being copied'),
-    'release-own-copy-forced': (make(lease=copy()), Op.RELEASE, ALICE,
-                                {'force': True}, None),
-    # inspect
-    'inspect': (make(), Op.INSPECT, ALICE, {}, None),
-    'inspect-not-on-host': (make(location=TARGET), Op.INSPECT, ALICE, {},
-                            NOT_ON_HOST),
-    'inspect-mounted': (make(lease=mount(BOB)), Op.INSPECT, ALICE, {},
-                        None),
-    'inspect-copied': (make(lease=copy(BOB)), Op.INSPECT, ALICE, {}, None),
-    'inspect-written': (make(lease=write(BOB)), Op.INSPECT, ALICE, {},
-                        in_use(write(BOB))),
-    'inspect-exported': (make(lease=export()), Op.INSPECT, ALICE, {},
-                         in_use(export())),
-    'inspect-locked-out': (make(owner=BOB), Op.INSPECT, ALICE, {}, None),
-    # end of a lease
-    'end': (make(lease=write(BOB), owner=BOB, stopping=True), Op.END, ALICE,
-            {}, None),
-    # unknown storage
-    'unknown-storage': (make(name='data'), Op.TO_HOST, ALICE, {},
-                        'no shared storage device'),
-}
-
-
-@pytest.mark.parametrize('state,op,session,kwargs,reason', RULES.values(),
-                         ids=RULES.keys())
-def test_rules(state, op, session, kwargs, reason):
-    assert deny_reason(state, op, session, 'storage', **kwargs) == reason
-
-
-def test_target_lock_not_checked_by_deny_reason():
-    # Target lock is enforced by the gate interceptor at the server boundary,
-    # not within deny_reason()
-    state = make(owner=BOB)
-    assert deny_reason(state, Op.POWER_ON, ALICE, 'storage') is None
-    assert deny_reason(state, Op.TO_HOST, ALICE, 'storage') is None
-
-
-def test_holder_by_key():
-    # Sessions with the same key share lease ownership
-    lease = LeaseInfo(LEASE.MOUNT, Session('user1@host1', 'shared-key'))
-    state = make(lease=lease)
-    assert deny_reason(state, Op.MOUNT, Session('user2@host2', 'shared-key'), 'storage') is None
-    assert deny_reason(state, Op.MOUNT, Session('user3@host3', 'other-key'), 'storage') == in_use(lease)
-    assert deny_reason(state, Op.RELEASE, Session('user2@host2', 'shared-key'), 'storage') is None
-    assert deny_reason(state, Op.RELEASE, Session('user3@host3', 'other-key'), 'storage') == in_use(lease)
-
-
-def test_anonymous_holder_by_name():
-    # Anonymous sessions only share lease ownership with the same name
-    lease = LeaseInfo(LEASE.MOUNT, Session('alice@pc'))
-    state = make(lease=lease)
-    assert deny_reason(state, Op.MOUNT, Session('alice@pc'), 'storage') is None
-    assert deny_reason(state, Op.MOUNT, Session('bob@pc2'), 'storage') == in_use(lease)
-    assert deny_reason(state, Op.RELEASE, Session('alice@pc'), 'storage') is None
-    assert deny_reason(state, Op.RELEASE, Session('bob@pc2'), 'storage') == in_use(lease)
-
-
-def test_lease_of_the_agent():
-    # leases taken by the agent itself (no session) are only its own
-    lease = LeaseInfo(LEASE.MOUNT)
-    state = make(lease=lease)
-    assert deny_reason(state, Op.RELEASE, None, 'storage') is None
-    assert deny_reason(state, Op.RELEASE, Session('alice', 'k1'), 'storage') == in_use(lease)
-
-
-def test_storage_locked():
-    assert storage_locked(make(), 'storage') is None
-    assert storage_locked(make(power=ON, location=TARGET),
-                          'storage') == 'target is on'
-    assert storage_locked(make(lease=mount()), 'storage') == in_use(mount())
-    # Target lock is not checked by storage_locked
-    assert storage_locked(make(owner=BOB), 'storage') is None
-    assert storage_locked(make(owner=BOB), 'storage', ALICE) is None
-    assert storage_locked(make(lease=mount()), 'storage', ALICE) == in_use(mount())
+def test_with_storage():
+    state = make()
+    assert with_storage(state, 'storage', locked_by=ALICE).storages[
+        'storage'] == StorageState(HOST, ALICE)
+    # unchanged or unknown: the same state
+    assert with_storage(state, 'storage', location=HOST) is state
+    assert with_storage(state, 'missing', location=TARGET) is state
 
 
 def test_diff_events_power():
@@ -285,21 +109,12 @@ def test_diff_events_firmware():
     assert diff_events(power('efi'), power('efi')) == []
 
 
-def test_diff_events_storage():
+def test_diff_events_ignore_storages():
+    """The storage services publish the events of the storages."""
     old = make(location=TARGET)
-    new = make(lease=mount())
-    assert diff_events(old, new) == [
-        ('STORAGE', 'storage HOST'),
-        ('STORAGE', f'storage LOCKED {in_use(mount())}')]
-    assert diff_events(new, make()) == [('STORAGE', 'storage UNLOCKED HOST')]
-
-
-def test_diff_events_lock_reason_changed():
-    old = make(power=ON, location=TARGET)
-    new = make(power=UNSURE, location=TARGET)
-    assert diff_events(old, new) == [
-        ('TARGET', UNSURE),
-        ('STORAGE', 'storage LOCKED target power is unknown')]
+    new = make(locked_by=ALICE)
+    assert diff_events(old, new) == []
+    assert diff_events(new, make()) == []
 
 
 def test_diff_events_session_lock():
@@ -322,42 +137,6 @@ def test_diff_events_ignore_transitions_and_new_resources():
     assert diff_events(old, new) == []
 
 
-def staged(stage, reason=None, session=ALICE):
-    return LeaseInfo(LEASE.WRITE, session, stage=stage, reason=reason)
-
-
-def test_diff_events_write_stages():
-    # OPENED once the write lease appears, after LOCKED
-    assert diff_events(make(), make(lease=staged(LEASE.WRITING))) == [
-        ('STORAGE', f'storage LOCKED {in_use(write())}'),
-        ('STORAGE', f'storage OPENED {ALICE}')]
-    # end of the write
-    assert diff_events(make(lease=staged(LEASE.WRITING)),
-                       make(lease=staged(LEASE.DONE))) == [
-        ('STORAGE', 'storage INITIALIZED')]
-    assert diff_events(make(lease=staged(LEASE.WRITING)),
-                       make(lease=staged(LEASE.FAILED, 'too many retries'))) \
-        == [('STORAGE', 'storage CORRUPTED too many retries')]
-    # written but the session ended
-    assert diff_events(make(lease=staged(LEASE.DONE)),
-                       make(lease=staged(LEASE.FAILED))) == [
-        ('STORAGE', 'storage CORRUPTED')]
-    # the reason of a failure changing is not reported again
-    assert diff_events(make(lease=staged(LEASE.FAILED)),
-                       make(lease=staged(LEASE.FAILED, 'bad'))) == []
-    # the end of the lease is not a stage
-    assert diff_events(make(lease=staged(LEASE.DONE)), make()) == [
-        ('STORAGE', 'storage UNLOCKED HOST')]
-    # other leases have no stage
-    assert diff_events(make(), make(lease=mount())) == [
-        ('STORAGE', f'storage LOCKED {in_use(mount())}')]
-    # a write lease of another session is a new one
-    assert diff_events(make(lease=staged(LEASE.DONE)),
-                       make(lease=staged(LEASE.WRITING, session=BOB))) == [
-        ('STORAGE', f'storage LOCKED {in_use(write(BOB))}'),
-        ('STORAGE', f'storage OPENED {BOB}')]
-
-
 def test_describe_state():
     import json
     import time
@@ -367,10 +146,9 @@ def test_describe_state():
                          backend=ON, firmware='efi'),
         outlets={'hub': OutletState(ON, extern=True),
                  'psu': OutletState(OFF, transition='outlet on')},
-        storages={'storage': StorageState(
-            HOST, lease=staged(LEASE.FAILED, 'disk full', session=alice)),
-            'data': StorageState(TARGET, hotplug=True,
-                                 transition='to host')},
+        storages={'storage': StorageState(HOST, locked_by=alice),
+                  'data': StorageState(TARGET, locked_by=TARGET_HOLDER),
+                  'spare': StorageState(HOST)},
         owner=alice, owner_deadline=1100, owner_reason='flashing',
         idle=IdleState(timeout=60, deadline=500))
     described = describe_state(state, now=1000)
@@ -384,13 +162,9 @@ def test_describe_state():
                     'psu': {'status': OFF, 'transition': 'outlet on',
                             'extern': False}},
         'storages': {
-            'storage': {'location': HOST, 'hotplug': False,
-                        'lease': {'kind': LEASE.WRITE, 'session': 'alice',
-                                  'stage': LEASE.FAILED,
-                                  'reason': 'disk full'},
-                        'transition': None},
-            'data': {'location': TARGET, 'hotplug': True, 'lease': None,
-                     'transition': 'to host'}},
+            'storage': {'location': HOST, 'locked_by': 'alice'},
+            'data': {'location': TARGET, 'locked_by': 'the target'},
+            'spare': {'location': HOST, 'locked_by': None}},
         # locked: the timeout after the end of the lock
         'idle': {'timeout': 60, 'remaining': 160},
         'lock': {'owner': 'alice', 'remaining': 100, 'reason': 'flashing'},
@@ -416,20 +190,15 @@ def test_describe_empty_state():
     assert json.loads(json.dumps(described)) == described
 
 
-def test_lease_action():
-    assert LeaseInfo(LEASE.WRITE, ALICE).action == 'written'
-    assert LeaseInfo(LEASE.EXPORT, ALICE).action == 'exported'
-    assert LeaseInfo(LEASE.MOUNT, ALICE).action == 'mounted'
-    assert LeaseInfo(LEASE.COPY, ALICE).action == 'copied'
-    assert LeaseInfo('other', ALICE).action == 'other'
-
-
 def test_storage_status_text():
     assert storage_status_text(make(), 'storage') == HOST
-    state = make(lease=mount())
-    assert storage_status_text(state, 'storage') == \
-        f'{HOST} ({mount().describe()})'
-    assert storage_status_text(state, 'missing') == CONSTS.STORAGE.UNKNOWN
+    assert storage_status_text(make(locked_by=ALICE), 'storage') == \
+        f'{HOST} (in use by alice)'
+    assert storage_status_text(make(location=TARGET,
+                                    locked_by=TARGET_HOLDER),
+                               'storage') == \
+        f'{TARGET} (in use by the target)'
+    assert storage_status_text(make(), 'missing') == CONSTS.STORAGE.UNKNOWN
 
 
 def test_outlet_status():
@@ -460,8 +229,8 @@ def agent():
     server.agent = agent
     agent.set_power(status=OFF)
     agent.set_outlets({'hub': True, 'lamp': True})
-    agent.register_storage('storage', hotplug=False, location=HOST)
-    agent.register_storage('data', hotplug=True, location=HOST)
+    agent.register_storage('storage', location=HOST)
+    agent.register_storage('data', location=HOST)
     server.events.clear()
     return agent
 
@@ -489,78 +258,42 @@ def test_reserve_sets_transitions(agent):
     # outlets are reserved while they are switched only
     assert state.outlets['hub'].transition is None
     assert state.outlets['lamp'].transition is None
-    # hotplugged storages are not involved
-    assert state.storages['storage'].transition == 'powering on'
-    assert state.storages['data'].transition is None
     r.commit(status=ON)
     state = agent.snapshot()
     assert state.power == PowerState(ON)
     assert state.outlets['hub'].transition is None
-    assert state.storages['storage'].transition is None
 
 
 def test_commit_publishes_events_outside_lock(agent):
     with agent.reserve(Op.POWER_ON, ALICE) as r:
         r.commit(status=ON)
-    assert agent.server.events == [
-        ('TARGET', 'ON', False),
-        ('STORAGE', 'storage LOCKED target is on', False)]
+    assert agent.server.events == [('TARGET', 'ON', False)]
 
 
 def test_abort_clears_transitions(agent):
     with pytest.raises(OSError):
-        with agent.reserve(Op.TO_HOST, ALICE, 'storage'):
+        with agent.reserve(Op.OUTLET_ON, ALICE, 'hub'):
             raise OSError('driver failed')
-    assert agent.snapshot().storages['storage'].transition is None
-    with agent.reserve(Op.TO_HOST, ALICE, 'storage', timeout=0) as r:
+    assert agent.snapshot().outlets['hub'].transition is None
+    with agent.reserve(Op.OUTLET_ON, ALICE, 'hub', timeout=0) as r:
         r.abort()
     assert agent.server.events == []
 
 
-def test_set_write_stage(agent):
-    agent.set_storage('storage', lease=staged(LEASE.WRITING))
-    agent.server.events.clear()
-    # only the write lease of the session
-    assert agent.set_write_stage('storage', BOB, LEASE.DONE) is False
-    assert agent.set_write_stage('data', ALICE, LEASE.DONE) is False
-    assert agent.set_write_stage('storage', ALICE, LEASE.DONE) is True
-    assert agent.set_write_stage('storage', ALICE, LEASE.DONE) is False
-    assert agent.snapshot().storages['storage'].lease == staged(LEASE.DONE)
-    assert agent.set_write_stage('storage', ALICE, LEASE.FAILED,
-                                 'bad') is True
-    assert agent.snapshot().storages['storage'].lease == \
-        staged(LEASE.FAILED, 'bad')
-    # a failed write stays failed
-    assert agent.set_write_stage('storage', ALICE, LEASE.DONE) is False
-    assert agent.set_write_stage('storage', ALICE, LEASE.FAILED) is False
-    assert agent.snapshot().storages['storage'].lease == \
-        staged(LEASE.FAILED, 'bad')
-    assert agent.server.events == [
-        ('STORAGE', 'storage INITIALIZED', False),
-        ('STORAGE', 'storage CORRUPTED bad', False)]
-    # no-op once the lease ended or for other leases
-    agent.set_storage('storage', lease=None)
-    assert agent.set_write_stage('storage', ALICE, LEASE.DONE) is False
-    agent.set_storage('storage', lease=mount())
-    assert agent.set_write_stage('storage', ALICE, LEASE.DONE) is False
-    assert agent.snapshot().storages['storage'].lease == mount()
-
-
-def test_set_write_stage_does_not_wait(agent):
-    """The writer thread records the end of the write while the storage
-    is reserved by the thread closing it (and waiting for the writer)."""
-    agent.set_storage('storage', lease=staged(LEASE.WRITING))
-    agent.server.events.clear()
-    with agent.reserve(Op.END, ALICE, 'storage', transition='closing') as r:
+def test_set_storage(agent):
+    """Storages are never reserved: they are changed at once."""
+    assert agent.set_storage('storage', locked_by=ALICE) is True
+    assert agent.set_storage('storage', locked_by=ALICE) is False
+    assert agent.set_storage('missing', locked_by=ALICE) is False
+    with agent.reserve(Op.POWER_ON, ALICE):
         thread, result = in_thread(
-            lambda: agent.set_write_stage('storage', ALICE, LEASE.DONE))
+            lambda: agent.set_storage('storage', location=TARGET))
         thread.join(5)
         assert result == [True]
-        r.commit(lease=None)
-    assert agent.snapshot().storages['storage'].lease is None
-    assert agent.server.events == [
-        ('STORAGE', 'storage INITIALIZED', False),
-        ('STORAGE', 'storage UNLOCKED HOST', False)]
+    assert agent.snapshot().storages['storage'] == StorageState(TARGET,
+                                                                ALICE)
+    # no event: the storage services publish them
+    assert agent.server.events == []
 
 
 def test_waiting_operation_proceeds_after_commit(agent):
@@ -577,28 +310,16 @@ def test_waiting_operation_proceeds_after_commit(agent):
     other.commit(status=OFF)
 
 
-def test_wait_then_denied(agent):
-    """The rules are checked once the operation in progress ended."""
-    r = agent.reserve(Op.TO_HOST, ALICE, 'storage')
-    thread, result = in_thread(lambda: agent.reserve(
-        Op.LEASE_MOUNT, BOB, 'storage', timeout=5))
-    thread.join(0.2)
-    assert thread.is_alive()
-    r.commit(lease=mount(ALICE))
-    thread.join(5)
-    assert isinstance(result[0], Denied)
-    assert result[0].reason == in_use(mount(ALICE))
-
-
 def test_timeout(agent):
     import time
-    agent.reserve(Op.LEASE_COPY, ALICE, 'storage', transition='copying')
+    agent.reserve(Op.OUTLET_ON, ALICE, 'hub', transition='switching')
     start = time.monotonic()
     thread, result = in_thread(lambda: agent.reserve(
-        Op.POWER_ON, BOB, timeout=0.2))
+        Op.OUTLET_OFF, BOB, 'hub', timeout=0.2))
     thread.join(5)
     assert isinstance(result[0], Busy)
-    assert str(result[0]) == 'storage busy (copying), gave up after 0.2 s'
+    assert str(result[0]) == "power outlet 'hub' busy (switching), gave up " \
+        "after 0.2 s"
     assert time.monotonic() - start < 2
 
 
@@ -610,40 +331,28 @@ def test_reentrant_reservation_refused(agent):
                                            r'busy \(powering on\)'):
         agent.reserve(Op.POWER_ON, ALICE, timeout=60)
     with pytest.raises(RuntimeError, match='same operation'):
-        agent.reserve(Op.TO_HOST, ALICE, 'storage', timeout=60)
+        agent.reserve(Op.POWER_OFF, ALICE, timeout=60)
     assert time.monotonic() - start < 1
     r.abort()
 
 
 def test_independent_resources(agent):
-    """Different storages and hotplugged storages and power do not wait
-    for each other."""
-    agent.reserve(Op.LEASE_MOUNT, ALICE, 'storage')
+    """Different outlets and power do not wait for each other."""
+    agent.reserve(Op.OUTLET_ON, ALICE, 'hub')
     thread, result = in_thread(lambda: agent.reserve(
-        Op.LEASE_MOUNT, BOB, 'data', timeout=0))
+        Op.OUTLET_ON, BOB, 'lamp', timeout=0))
     thread.join(5)
-    result[0].abort()
-    agent.reserve(Op.OUTLET_ON, ALICE, 'lamp')
+    assert result[0].keys == (('outlet', 'lamp'),)
     thread, result = in_thread(lambda: agent.reserve(
-        Op.LEASE_EXPORT, BOB, 'data', timeout=0))
+        Op.POWER_ON, BOB, timeout=0))
     thread.join(5)
-    assert result[0].keys == (('storage', 'data'),)
-
-
-def test_denied_without_waiting_reservation(agent):
-    storage = StorageState(location=HOST, hotplug=False, lease=LeaseInfo(LEASE.WRITE, BOB))
-    agent.update(lambda s: dataclasses.replace(s, storages={'storage': storage}))
-    with pytest.raises(Denied, match='shared storage in use'):
-        agent.reserve(Op.POWER_ON, ALICE)
-    assert agent.snapshot().power.transition is None
-    with agent.reserve(Op.POWER_OFF, None) as r:
-        r.commit()
+    assert result[0].keys == (('power',),)
 
 
 def test_set_by_holder_only(agent):
     r = agent.reserve(Op.POWER_ON, ALICE)
-    # the holder changes the storages it reserved
-    assert agent.set_storage('storage', location=TARGET) is True
+    # the holder changes what it reserved
+    assert agent.set_power(backend=ON) is True
     thread, result = in_thread(lambda: agent.set_power(status=UNSURE))
     thread.join(5)
     # a change from another thread (e.g. polling) is skipped
@@ -652,11 +361,8 @@ def test_set_by_holder_only(agent):
     r.commit(status=ON)
     assert agent.set_power(status=UNSURE) is True
     assert [e[:2] for e in agent.server.events] == [
-        ('STORAGE', 'storage TARGET'),
         ('TARGET', 'ON'),
-        ('STORAGE', 'storage LOCKED target is on'),
-        ('TARGET', UNSURE),
-        ('STORAGE', 'storage LOCKED target power is unknown')]
+        ('TARGET', UNSURE)]
 
 
 def test_reservation_ends_once(agent):
@@ -830,9 +536,12 @@ def test_lock_release_keeps_later_idle_deadline(agent):
 
 
 def test_registration(agent):
-    agent.register_storage('storage', hotplug=True)
+    agent.register_storage('storage', location=TARGET)
+    agent.set_storage('storage', locked_by=ALICE)
+    # registered again: the location is kept unless given, the holder kept
+    agent.register_storage('storage')
     state = agent.snapshot()
-    assert state.storages['storage'] == StorageState(HOST, True)
+    assert state.storages['storage'] == StorageState(TARGET, ALICE)
     agent.retain_storages(['data'])
     assert list(agent.snapshot().storages) == ['data']
     agent.set_outlet('hub', status=ON)
@@ -935,7 +644,7 @@ def test_status_derived_from_board_outlets(board):
     assert state.power.status == OFF
     assert state.power.on_since is None
     assert agent.observed == [(ON, False), (OFF, False)]
-    assert [e[:2] for e in agent.server.events if e[0] != 'STORAGE'] == [
+    assert [e[:2] for e in agent.server.events] == [
         ('TARGET', 'ON'), ('POWER', 'psu1 ON'), ('POWER', 'psu2 ON'),
         ('POWER', 'psu1 OFF'), ('TARGET', 'OFF'), ('POWER', 'psu2 OFF')]
 
@@ -1035,16 +744,15 @@ def test_record(agent):
     assert agent.snapshot().outlets['hub'].status == OFF
 
 
-def test_lease_holders(agent):
-    assert agent.lease_holders() == []
-    bob = Session('bob')
-    for name, lease in (('data', LeaseInfo(LEASE.EXPORT, bob)),
-                        ('storage', LeaseInfo(LEASE.MOUNT, ALICE))):
-        agent.set_storage(name, lease=lease)
+def test_storage_holders(agent):
+    assert agent.storage_holders() == []
+    agent.set_storage('data', locked_by=TARGET_HOLDER)
+    agent.set_storage('storage', locked_by=ALICE)
     # in storage order
-    assert agent.lease_holders() == [
-        ('storage', LeaseInfo(LEASE.MOUNT, ALICE)),
-        ('data', LeaseInfo(LEASE.EXPORT, bob))]
+    assert agent.storage_holders() == [('storage', ALICE),
+                                       ('data', TARGET_HOLDER)]
+    agent.set_storage('storage', locked_by=None)
+    assert agent.storage_holders() == [('data', TARGET_HOLDER)]
 
 
 def test_lock_listener_cancel():

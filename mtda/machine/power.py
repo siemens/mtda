@@ -15,8 +15,8 @@ import time
 # Local imports
 import mtda.constants as CONSTS
 from mtda.exceptions import PowerError
-from mtda.state import (Busy, Denied, Op, POWER_KEY, deny_reason,
-                        has_board_power, idle_deadline, target_status)
+from mtda.state import (Busy, Op, POWER_KEY, has_board_power,
+                        idle_deadline, target_status)
 
 # longest wait for a power operation in progress when the agent stops
 STOP_TIMEOUT = 30
@@ -132,11 +132,11 @@ class MachinePower:
     outlets cannot be powered: it is assumed on.
 
     Power operations reserve the power of the target in the agent state
-    (see mtda.state) together with the shared storages attached to it
-    when it is powered on: the rules of the state may refuse them (e.g.
-    powering the target on while such a storage is leased) and other
-    operations on these resources wait meanwhile. The lifecycle runs
-    without any lock held.
+    (see mtda.state): other power operations wait meanwhile. The
+    lifecycle runs without any lock held. The shared storages attached to
+    the target are locked by it through the hooks of their services (see
+    mtda.services.storage), which refuse to start the target while a
+    session holds one of them.
 
     Changes made outside of the agent are detected by refresh() (called
     periodically once started and before the target is switched): the
@@ -632,8 +632,6 @@ class MachinePower:
         def toggle():
             status = self._current()
             if status == CONSTS.POWER.OFF:
-                # the rules of a power on apply
-                self.server.state.check(self.OP_ON, session)
                 if self.start_target() is True:
                     return CONSTS.POWER.ON
             elif status == CONSTS.POWER.ON:
@@ -657,17 +655,7 @@ class MachinePower:
         learn it."""
         self.debug(2, f"power status changed to {status} outside of the "
                       "agent")
-        if status == CONSTS.POWER.ON:
-            self._check_storages()
         self._notify(status)
-
-    def _check_storages(self):
-        """Report the leased storages the target may use: it was powered on
-        outside of the agent, which could not refuse it."""
-        reason = deny_reason(self.server.state.snapshot(), Op.POWER_ON)
-        if reason is not None:
-            self.server.error(f"the target was powered on outside of the "
-                              f"agent while {reason}: data may be lost")
 
     # -- firmware ------------------------------------------------------------
 
@@ -685,11 +673,8 @@ class MachinePower:
         result = backend.firmware()
         if mode is not None and mode != result:
             backend.check_firmware(mode)
-            try:
-                r = self.server.state.reserve(Op.FIRMWARE, session,
-                                              transition='switching firmware')
-            except Denied as e:
-                raise Denied(f'cannot change firmware: {e.reason}') from None
+            r = self.server.state.reserve(Op.FIRMWARE, session,
+                                          transition='switching firmware')
             with r:
                 try:
                     result = self._switch_firmware(backend, mode)

@@ -40,7 +40,7 @@ def lock_hint(message):
     if message.startswith('target in use by ') and \
             message.endswith('force the lock to take it over'):
         return "lock with 'mtda-cli target lock --force' to end their " \
-               "calls and leases"
+               "calls and release their storages"
     return None
 
 

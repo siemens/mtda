@@ -10,49 +10,45 @@
 # ---------------------------------------------------------------------------
 
 # System imports
+import contextlib
 import functools
 import os
 import threading
+import time
 
 # Local imports
 import mtda.constants as CONSTS
-from mtda.constants import LEASE
 from mtda.exceptions import MissingCowDeviceError, PowerError
 from mtda.blockdev import part_number
 from mtda.services import InstanceService
-from mtda.state import (FOREVER, Denied, LeaseInfo, Op, same_owner,
-                        storage_locked, storage_status_text)
+from mtda.session_id import Session
+from mtda.state import (TARGET, Denied, holder_name, holder_of, same_owner,
+                        storage_status_text, with_storage)
 from mtda.storage import files
 from mtda.storage.mounts import copy_mounts, storage_mounts
 from mtda.storage.nbd import NbdAttachment, NbdExport
 
 
-class LeaseResources:
-    """Resources of the lease of a shared storage (see
-    mtda.state.LeaseInfo for the lease itself): the NBD device it is
-    attached to, its layout and mounts, the function releasing them
-    (cleanup_fn) and the one asking the holder of an export to release
-    it (request_fn). done is set once the lease ended."""
+class StorageUse:
+    """A use of a shared storage by its holder (see StorageService): the
+    session it was made for, the function ending it (cleanup_fn), the one
+    asking the holder of an export to end it (request_fn), the NBD device
+    the storage is attached to for it, its layout and mounts. A transient
+    use (one-off operation: copy, swap, layout...) ends by itself: it is
+    given time to do so when the storage is released. finished tells
+    whether the end of a write was reported. done is set once the use
+    ended."""
 
-    def __init__(self, kind, session):
-        self.kind = kind
+    def __init__(self, session, transient=False):
         self.session = session
+        self.transient = transient
         self.cleanup_fn = None
         self.request_fn = None
         self.attachment = None
         self.layout = None
         self.mounts = None
+        self.finished = False
         self.done = threading.Event()
-
-    @property
-    def info(self):
-        """The lease as recorded in the agent state (a write starts in
-        the WRITING stage)."""
-        stage = LEASE.WRITING if self.kind == LEASE.WRITE else None
-        return LeaseInfo(self.kind, self.session, stage=stage)
-
-    def describe(self):
-        return self.info.describe()
 
 
 class ExportTunnel:
@@ -60,25 +56,25 @@ class ExportTunnel:
     qemu-nbd serving the storage, the NBD traffic of the client is relayed
     through (see MtdaServicer.StorageNbd)."""
 
-    def __init__(self, service, lease, sock):
+    def __init__(self, service, use, sock):
         self.service = service
-        self.lease = lease
+        self.use = use
         self.socket = sock
         self._closed = False
 
     @property
     def session(self):
-        return self.lease.session
+        return self.use.session
 
     def on_release(self, callback):
         """Call callback(reason) when the client shall release the
         storage: before the agent stops the export (unless the client
         closed the tunnel)."""
-        self.lease.request_fn = callback
+        self.use.request_fn = callback
 
     def ping(self):
         """Record activity of the session using the export."""
-        self.service.ping(self.lease.session)
+        self.service.ping(self.use.session)
 
     def close(self):
         """Close the connection to qemu-nbd and end the export."""
@@ -89,7 +85,7 @@ class ExportTunnel:
             self.socket.close()
         except OSError:
             pass
-        self.service.export_closed(self.lease)
+        self.service.export_closed(self.use)
 
 
 class CopySource:
@@ -121,34 +117,39 @@ class CopySource:
 class StorageService(InstanceService):
     """A shared storage device, named after its configuration section
     ("storage" for [storage], "<name>" for [storage.<name>]): swaps it
-    between the host and the target, leases it to sessions (to write
-    images to it, mount it, export it...) and publishes the storage events
-    describing actions ("STORAGE <name> RELEASED ...") and the progress of
-    writes ("STORAGE <name> WRITING ...").
+    between the host and the target, lets sessions use it (write images
+    to it, mount it, export it, copy files...) and publishes its events
+    (STORAGE <name> HOST|TARGET, LOCKED/UNLOCKED, OPENED, WRITING,
+    INITIALIZED/CORRUPTED, RELEASED).
 
-    The location and lease of the storage are part of the agent state
-    (see mtda.state), whose rules decide what may be done and whose
-    changes are published as events (location, LOCKED/UNLOCKED, the stages
-    of writes: OPENED, INITIALIZED, CORRUPTED, see write_finished()). Each
-    operation reserves the storage in the state, acts without any lock
-    held and commits its changes: operations on the same storage wait for
-    each other, sessions may use different storages at the same time. A
-    storage that cannot be hotplugged (see the "hotplug" setting) is also
-    reserved by the power operations of the target, it is attached to the
-    target when it is powered on and locked unless the target is known to
-    be off.
+    A storage is free or locked by a holder: a session (AGENT for the
+    operations run without a session) or the target (TARGET). Every
+    operation on it needs the lock: a free storage is locked for the
+    calling session, a storage locked by the same owner (see
+    Session.same_owner()) may be used, one locked by another owner or by
+    the target is refused (Denied). The holder may do anything on its
+    storage (several mounts, swaps while mounted...).
 
-    A storage is leased to a single session at a time: conflicting
-    operations are refused, for the session holding the lease too (e.g.
-    powering the target on while a storage that is not hotplugged is
-    mounted). The resources of the lease (see LeaseResources) are held by
-    the service. A lease ends when its holder releases it, when its
-    session goes inactive or when the agent stops. The holders of exports
-    are always asked to release them before they are stopped: they are
-    given up to the "storage-release" timeout of the [timeouts] section
-    to do so when the agent stops or when they are released without
-    force (copies in progress are completed meanwhile), they are stopped
-    at once otherwise."""
+    Each operation registers a use (see StorageUse): the lock ends with
+    the last use. One-off operations (swaps, copies, layout, commit...)
+    only lock a free storage while they run, a mount until it is
+    released, an export until its tunnel is closed, a write until the
+    storage is closed. All the uses end at once when the holder releases
+    the storage, when its session goes inactive, when another owner takes
+    the target lock or when the agent stops: the holders of exports are
+    asked to release them first and, like copies in progress, given up to
+    the "storage-release" timeout of the [timeouts] section to do so when
+    the storage is released by its holder or the agent stops (at once
+    otherwise); the remaining uses are then ended by force (RELEASED
+    event). A write ended that way is reported CORRUPTED.
+
+    A storage that cannot be hotplugged (see the "hotplug" setting) is
+    locked by the target before it is powered on and as long as it is
+    not known to be off: it is attached to the target when it is started,
+    which fails if a session holds it. A per-storage mutex protects the
+    holder and the uses, driver I/O runs without it. The location and
+    holder of the storage are recorded in the agent state (see
+    mtda.state.StorageState)."""
 
     kind = 'storage'
 
@@ -157,9 +158,17 @@ class StorageService(InstanceService):
         self.writer = None
         self.release_timeout = CONSTS.STORAGE.RELEASE_TIMEOUT
         self._hotplug = None
-        # resources of the current lease, only changed while the storage
-        # is reserved
-        self._lease = None
+        # the holder (a Session, AGENT, TARGET or None when free) and the
+        # uses of the storage, only accessed with _mutex held
+        self._mutex = threading.Lock()
+        self._holder = None
+        self._uses = []
+        # the target needs the storage (not hotplugged, the target is not
+        # known to be off): it holds it once no session does
+        self._target = False
+        # uses of the mount and of the write of an image (if any)
+        self._mount_use = None
+        self._write_use = None
         # session and lock subscriptions, made by start()
         self._subscriptions = []
         if self.driver is not None:
@@ -168,10 +177,16 @@ class StorageService(InstanceService):
         self._register()
 
     @property
-    def lease(self):
-        """Resources of the current lease of the storage, None if there is
-        none."""
-        return self._lease
+    def holder(self):
+        """Holder of the storage (a Session, AGENT or TARGET), None if it is
+        free."""
+        return self._holder
+
+    @property
+    def uses(self):
+        """Current uses of the storage (see StorageUse)."""
+        with self._mutex:
+            return tuple(self._uses)
 
     def inventory_state(self, snapshot):
         return storage_status_text(snapshot, self.name)
@@ -180,11 +195,14 @@ class StorageService(InstanceService):
         """State of the storage (see mtda.state.StorageState)."""
         return self.server.state.snapshot().storages.get(self.name)
 
+    def _location(self):
+        state = self._state()
+        return CONSTS.STORAGE.UNKNOWN if state is None else state.location
+
     def _register(self, location=None):
         """Register the storage in the agent state."""
         if self.driver is not None:
-            self.server.state.register_storage(self.name, self.hotplug(),
-                                               location)
+            self.server.state.register_storage(self.name, location)
 
     def load_config(self, parser):
         self._hotplug = None
@@ -215,6 +233,11 @@ class StorageService(InstanceService):
                               CONSTS.STORAGE.ON_TARGET):
                 status = None
             self._register(status)
+            # held by the target until it is known to be off (see
+            # target_changed())
+            if self.server.state.snapshot().power.status != \
+                    CONSTS.POWER.OFF and not self.hotplug():
+                self._hold_for_target(required=False)
             self._subscriptions = [
                 self.server.sessions.subscribe(
                     on_inactive=self.session_inactive),
@@ -226,18 +249,20 @@ class StorageService(InstanceService):
         for subscription in subscriptions:
             subscription.cancel()
         if self.driver is not None:
-            self._close(timeout=FOREVER)
+            self._revoke('agent stopped', 0)
+            self._close_driver()
 
     def _on_lock_change(self, old_owner, new_owner):
-        """End the lease of another owner than the one that locked the
+        """End the uses of another owner than the one that locked the
         target (once their lock is taken), in a thread of its own: lock
         listeners must not block."""
         if new_owner is None or new_owner.same_owner(old_owner):
             return
         threading.Thread(
-            target=self.release_leases,
-            args=(lambda s: not new_owner.same_owner(s),
-                  f"target locked by {new_owner.name}"),
+            target=self._revoke,
+            args=(f"target locked by {new_owner.name}", 0,
+                  lambda h: isinstance(h, Session) and
+                  not new_owner.same_owner(h)),
             name=f'lock-release-{self.name}', daemon=True).start()
 
     @classmethod
@@ -251,20 +276,10 @@ class StorageService(InstanceService):
             server.debug(1, f"server.start(): released {leftover} left "
                             "behind by a previous agent")
 
-    def release_leases(self, predicate, reason=None):
-        """End the lease of the storage if predicate(session) holds for
-        the session holding it."""
-        lease = self._lease
-        if lease is not None and predicate(lease.session):
-            self.session_ended(lease.session, reason)
-
     def shutdown(self, reason):
-        """Release the mounts, exports and copies of the storage (new
-        leases are refused once the agent is stopping)."""
-        lease = self._lease
-        if lease is not None and lease.kind in (LEASE.EXPORT, LEASE.MOUNT,
-                                                LEASE.COPY):
-            self._revoke(lease, reason, self.release_timeout)
+        """End the uses of the storage (writes, mounts, exports and copies,
+        new locks are refused once the agent is stopping)."""
+        self._revoke(reason, self.release_timeout)
 
     def hotplug(self):
         """Whether the storage may be swapped while the target is on."""
@@ -273,21 +288,24 @@ class StorageService(InstanceService):
         return (self.driver.supports_hotplug() is True and
                 self.driver.hotplug_by_default() is True)
 
+    # -- target hooks --------------------------------------------------------
+
     def before_target_start(self):
         self._attach_before_start()
         super().before_target_start()
 
     def _attach_before_start(self):
-        """A storage that cannot be hotplugged is given to the target (the
-        power operation reserved it and checked it is not leased), raises
-        PowerError if it could not be."""
-        state = self._state()
-        if (state is None or state.hotplug or
-                state.location == CONSTS.STORAGE.ON_TARGET):
+        """A storage that cannot be hotplugged is locked by the target and
+        given to it, raises PowerError if it could not be (e.g. a session
+        holds it)."""
+        if self.driver is None or self.hotplug():
             return
-        if state.lease is not None:
+        holder = self._hold_for_target(required=True)
+        if holder is not None:
             raise PowerError(f'cannot power on: shared {self.what()} in use '
-                             f'({state.lease.describe()})')
+                             f'by {holder_name(holder)}')
+        if self._location() == CONSTS.STORAGE.ON_TARGET:
+            return
         if self._attach_to(CONSTS.STORAGE.ON_TARGET) is not True:
             raise PowerError(f'cannot power on: shared {self.what()} could '
                              'not be attached to the target')
@@ -295,6 +313,57 @@ class StorageService(InstanceService):
     def on_target_start(self):
         self._check_medium()
         super().on_target_start()
+
+    def after_target_stop(self):
+        try:
+            self._release_target()
+        finally:
+            super().after_target_stop()
+
+    def target_changed(self, status):
+        """The target holds a storage that cannot be hotplugged unless it is
+        known to be off. A session holding it while the target was powered
+        on outside of the agent is reported (the target gets the storage
+        once the session released it)."""
+        try:
+            if self.driver is not None:
+                if status == CONSTS.POWER.OFF or self.hotplug():
+                    self._release_target()
+                else:
+                    holder = self._hold_for_target(required=False)
+                    if holder is not None and status == CONSTS.POWER.ON:
+                        self.server.error(
+                            'the target was powered on outside of the agent '
+                            f'while shared {self.what()} is in use by '
+                            f'{holder_name(holder)}: data may be lost')
+        finally:
+            super().target_changed(status)
+
+    def _hold_for_target(self, required):
+        """Lock the storage for the target (idempotent). Returns the holder
+        if a session holds it: the target then gets it once the session
+        released it, unless required."""
+        with self._mutex:
+            holder = self._holder
+            if holder is not None and holder is not TARGET:
+                if not required:
+                    self._target = True
+                return holder
+            self._target = True
+            if holder is TARGET:
+                return None
+            self._holder = TARGET
+        self._record_holder(TARGET)
+        return None
+
+    def _release_target(self):
+        """The target no longer needs the storage (idempotent)."""
+        with self._mutex:
+            self._target = False
+            if self._holder is not TARGET:
+                return
+            self._holder = None
+        self._record_holder(None)
 
     def _check_medium(self):
         """Record where the storage is once what attaches it to the target
@@ -309,19 +378,25 @@ class StorageService(InstanceService):
             return
         if attached is not True and \
                 state.location == CONSTS.STORAGE.ON_TARGET:
-            self.server.state.set_storage(self.name,
-                                          location=CONSTS.STORAGE.UNKNOWN)
+            self._set_location(CONSTS.STORAGE.UNKNOWN)
         elif attached is True and \
                 state.location == CONSTS.STORAGE.UNKNOWN:
-            self.server.state.set_storage(self.name,
-                                          location=CONSTS.STORAGE.ON_TARGET)
+            self._set_location(CONSTS.STORAGE.ON_TARGET)
+
+    def _set_location(self, location):
+        """Record the location of the storage, publish it if it changed to
+        ON_HOST or ON_TARGET."""
+        if self.server.state.set_storage(self.name, location=location) and \
+                location in (CONSTS.STORAGE.ON_HOST,
+                             CONSTS.STORAGE.ON_TARGET):
+            self.event(location)
 
     def _attach_to(self, location):
         """Attach the storage to location (ON_HOST or ON_TARGET) with its
-        driver, the storage being reserved by the calling thread, and
-        record the outcome in the agent state: the location once attached,
-        no change if the driver refused it, UNKNOWN if it raised (the
-        exception is raised). Returns the result of the driver."""
+        driver (the storage being locked by the caller) and record the
+        outcome in the agent state: the location once attached, no change
+        if the driver refused it, UNKNOWN if it raised (the exception is
+        raised). Returns the result of the driver."""
         if location == CONSTS.STORAGE.ON_TARGET:
             self._close_driver()
             switch = self.driver.to_target
@@ -330,40 +405,36 @@ class StorageService(InstanceService):
         try:
             result = switch()
         except BaseException as e:
-            self.server.state.set_storage(self.name,
-                                          location=CONSTS.STORAGE.UNKNOWN)
+            self._set_location(CONSTS.STORAGE.UNKNOWN)
             self.server.error(f'cannot switch {self.what()} to '
                               f'{location.lower()}: '
                               f'{str(e) or type(e).__name__}')
             raise
         if result is True:
-            self.server.state.set_storage(self.name, location=location)
+            self._set_location(location)
         return result
 
+    def _ensure_on_host(self):
+        """Attach the storage to the host if it is not."""
+        if self._location() != CONSTS.STORAGE.ON_HOST:
+            if self._attach_to(CONSTS.STORAGE.ON_HOST) is not True:
+                raise RuntimeError('shared storage could not be attached to '
+                                   'the host')
+
+    # -- sessions ------------------------------------------------------------
+
     def session_ended(self, session, reason=None):
-        """End the lease of session."""
-        lease = self._lease
-        if lease is None or not same_owner(lease.session, session):
-            return
-        if lease.kind == LEASE.WRITE:
-            # If a session was writing to the shared storage device but
-            # has gone quiet, close it to let others grab it. Let's assume
-            # that its content is corrupted: the write fails (CORRUPTED
-            # event that UIs may use to display a warning)
-            self.debug(2, "closing storage for ended session "
-                          f"{session}, storage may be corrupted!")
-            self.server.state.set_write_stage(self.name, lease.session,
-                                              LEASE.FAILED)
-            self._close(session, FOREVER)
-        else:
-            self._revoke(lease, reason or f'session {session} ended', 0)
+        """End the uses of session (of its owner)."""
+        me = holder_of(session)
+        self._revoke(reason or f'session {session} ended', 0,
+                     lambda h: same_owner(h, me))
 
     def session_inactive(self, session):
-        """End the lease of session (it went inactive)."""
+        """End the uses of session (it went inactive)."""
         self.session_ended(session, f'session {session} inactive')
 
     def event(self, status, reason=""):
-        """Publish an event describing an action on the storage."""
+        """Publish an event describing the storage."""
         if reason:
             status = f'{status} {reason}'
         self.server.notify(CONSTS.EVENTS.STORAGE, f'{self.name} {status}')
@@ -374,132 +445,182 @@ class StorageService(InstanceService):
 
     def write_finished(self, ok, reason=None):
         """Called by the writer (from its thread) once the write of the
-        image ended: records its stage (DONE if ok, FAILED with reason
-        otherwise) on the WRITE lease, which publishes INITIALIZED or
-        CORRUPTED [reason]. Never waits (the lease may be being closed,
-        waiting for the writer)."""
-        lease = self._lease
-        if lease is None or lease.kind != LEASE.WRITE:
+        image ended: publishes INITIALIZED if ok, CORRUPTED [reason]
+        otherwise, unless the write was already reported (e.g. corrupted
+        as its session went inactive). Never waits (the storage may be
+        being closed, waiting for the writer)."""
+        use = self._write_use
+        if use is None or not self._finish(use):
             return
         if ok:
-            self.server.state.set_write_stage(self.name, lease.session,
-                                              LEASE.DONE)
+            self.event(CONSTS.STORAGE.INITIALIZED)
         else:
-            self.server.state.set_write_stage(self.name, lease.session,
-                                              LEASE.FAILED, reason or None)
+            self.event(CONSTS.STORAGE.CORRUPTED, reason or "")
 
-    # -- leases --------------------------------------------------------------
+    def _finish(self, use):
+        """Mark the end of the write of use as reported, returns whether it
+        was not yet."""
+        with self._mutex:
+            if use.finished:
+                return False
+            use.finished = True
+            return True
 
-    def _reserve(self, op, session=None, transition=None, timeout=None):
-        """Reserve the storage in the agent state for op (see
-        mtda.state.AgentState.reserve())."""
+    # -- lock ----------------------------------------------------------------
+
+    def _in_use(self, holder):
+        return f'shared {self.what()} in use by {holder_name(holder)}'
+
+    def _record_holder(self, holder):
+        """Record the holder of the storage in the agent state (the current
+        one when the change is applied) and publish its change to holder:
+        LOCKED <reason> or UNLOCKED <location> (holder None)."""
+        self.server.state.update(lambda state: with_storage(
+            state, self.name, locked_by=self._holder))
+        if holder is None:
+            self.event(CONSTS.STORAGE.UNLOCKED, self._location())
+        else:
+            self.event(CONSTS.STORAGE.LOCKED,
+                       f'in use by {holder_name(holder)}')
+
+    def _acquire(self, session, transient=False):
+        """Register a use of the storage by session, locking it for session
+        if it is free. Raises Denied if another owner or the target holds
+        it or the agent is stopping. Returns the StorageUse (see
+        _end())."""
         if self.driver is None:
             raise RuntimeError('no shared storage device')
-        return self.server.state.reserve(op, session, name=self.name,
-                                         transition=transition,
-                                         timeout=timeout)
+        me = holder_of(session)
+        with self._mutex:
+            if self.server.state.snapshot().stopping:
+                raise Denied('the agent is stopping')
+            holder = self._holder
+            if holder is not None and not same_owner(holder, me):
+                raise Denied(self._in_use(holder))
+            use = StorageUse(session, transient)
+            self._uses.append(use)
+            if holder is None:
+                self._holder = me
+        if holder is None:
+            self.debug(2, f"storage.lock(): locked by {holder_name(me)}")
+            self._record_holder(me)
+        return use
 
-    def _lease_to(self, r, kind, session, setup):
-        """Lease the storage to session (with the storage reserved by r):
-        it is attached to the host if needed (see _attach_to()) and
-        setup(resources) prepares the resources of the lease. The lease is
-        then committed, the resources are released if it fails. Returns
-        the result of setup() and the resources."""
-        resources = LeaseResources(kind, session)
-        try:
-            if self._state().location != CONSTS.STORAGE.ON_HOST:
-                if self._attach_to(CONSTS.STORAGE.ON_HOST) is not True:
-                    raise RuntimeError('shared storage could not be attached '
-                                       'to the host')
-            result = setup(resources)
-        except BaseException:
-            self._cleanup(resources)
-            resources.done.set()
-            r.commit()
-            raise
-        self._lease = resources
-        r.commit(lease=resources.info)
-        self.debug(2, f"storage.lease(): {kind} by {session}")
-        return result, resources
-
-    def _end_lease(self, lease, reason=None, session=None):
-        """End lease and release its resources, unless it already ended.
-        A RELEASED event gives the reason (if any). Ending a lease is never
-        refused: an operation in progress on the storage (e.g. a long power
-        operation) is waited for, however long it takes."""
-        with self._reserve(Op.END, session, 'releasing', FOREVER) as r:
-            if self._lease is not lease:
-                r.abort()
-                lease.done.set()
-                return False
-            self._cleanup(lease)
-            self._lease = None
-            if reason:
-                # before the commit: RELEASED precedes the derived UNLOCKED
-                self.event(CONSTS.STORAGE.RELEASED, f'{lease.kind} {reason}')
-            r.commit(lease=None)
-        lease.done.set()
-        self.debug(2, f"storage.lease(): {lease.kind} by {lease.session} "
-                      "ended")
-        return True
-
-    def _cleanup(self, lease):
-        """Release the resources of lease."""
-        cleanup, lease.cleanup_fn = lease.cleanup_fn, None
+    def _end(self, use):
+        """End use (unless it already ended): its resources are released
+        (see StorageUse.cleanup_fn). The storage is unlocked once its last
+        use ended (locked by the target if it needs it). Returns whether
+        it ended now."""
+        with self._mutex:
+            cleanup, use.cleanup_fn = use.cleanup_fn, None
         if cleanup is not None:
             try:
                 cleanup()
             except Exception as e:
                 self.server.error(f'{self.what()}: could not release the '
-                                  f'{lease.kind} of {lease.session}: {e}')
+                                  f'storage used by {use.session}: {e}')
+        with self._mutex:
+            if self._mount_use is use:
+                self._mount_use = None
+            if self._write_use is use:
+                self._write_use = None
+            if use not in self._uses:
+                ended = changed = False
+            else:
+                ended = True
+                self._uses.remove(use)
+                changed = not self._uses
+                if changed:
+                    self._holder = TARGET if self._target else None
+            holder = self._holder
+        use.done.set()
+        if changed:
+            self.debug(2, "storage.lock(): "
+                          f"{'unlocked' if holder is None else 'locked'}"
+                          f"{'' if holder is None else ' by the target'}")
+            self._record_holder(holder)
+        return ended
 
-    def _revoke(self, lease, reason, grace):
-        """End lease for reason (user-readable, e.g. "agent stopped"). The
-        holder of an export is always asked to release it (its client then
-        reports the reason) and given up to grace seconds to do so, copies
-        in progress are given as much time to complete: the wait ends as
-        soon as the lease ended. Its resources are then released by force
-        (see _detach()). The storage is not reserved while waiting, as the
-        holder needs it to end the lease."""
-        self.debug(2, f"storage.release(): {lease.kind} by "
-                      f"{lease.session}: {reason}")
-        if lease.kind == LEASE.WRITE:
-            if self._lease is lease:
-                self._close(timeout=FOREVER)
-            return
+    @contextlib.contextmanager
+    def _use(self, session):
+        """Context manager of a one-off use of the storage by session."""
+        use = self._acquire(session, transient=True)
+        try:
+            yield use
+        finally:
+            self._end(use)
 
-        request = lease.request_fn
-        if request is not None:
-            request(reason)
-        if grace > 0 and (request is not None or lease.kind == LEASE.COPY):
+    def _revoke(self, reason, grace, predicate=None):
+        """End the uses of the holder of the storage (if it is a session or
+        AGENT and predicate(holder) holds if given) for reason
+        (user-readable, e.g. "agent stopped"). The holders of exports are
+        always asked to release them (their client then reports the
+        reason), they are given up to grace seconds to do so and copies in
+        progress as much time to complete: the wait ends as soon as they
+        ended. The remaining uses are then ended by force (RELEASED event),
+        a write still in progress is CORRUPTED. Returns whether the holder
+        was revoked."""
+        with self._mutex:
+            holder = self._holder
+            if holder is None or holder is TARGET or \
+                    (predicate is not None and not predicate(holder)):
+                return False
+            uses = list(self._uses)
+        if not uses:
+            return False
+        self.debug(2, f"storage.release(): {holder_name(holder)}: {reason}")
+
+        waiting = []
+        for use in uses:
+            request = use.request_fn
+            if request is not None:
+                try:
+                    request(reason)
+                except Exception as e:
+                    self.debug(1, f"storage.release(): {e}")
+            if request is not None or use.transient:
+                waiting.append(use)
+        if grace > 0 and waiting:
             self.debug(2, f"storage.release(): waiting up to {grace:g} s "
-                          f"for the {lease.kind} of {lease.session} to end")
-            if lease.done.wait(grace):
-                return
-            self.server.error(f'{self.what()}: the {lease.kind} of '
-                              f'{lease.session} was not released within '
-                              f'{grace:g} s, data not written yet may be '
-                              'lost')
-        self._end_lease(lease, reason)
+                          f"for {holder_name(holder)} to release it")
+            deadline = time.monotonic() + grace
+            for use in waiting:
+                use.done.wait(max(0, deadline - time.monotonic()))
+            if any(not use.done.is_set() for use in waiting):
+                self.server.error(f'{self.what()}: not released by '
+                                  f'{holder_name(holder)} within {grace:g} '
+                                  's, data not written yet may be lost')
 
-    def release(self, force=False, session=None):
-        """Release the lease of session (any lease if force), returns
-        whether one was released."""
+        remaining = [use for use in uses if not use.done.is_set()]
+        if remaining:
+            self.event(CONSTS.STORAGE.RELEASED, reason)
+            for use in remaining:
+                if use is self._write_use and not use.finished and \
+                        self._finish(use):
+                    self.debug(2, "closing storage for "
+                                  f"{holder_name(holder)}, storage may be "
+                                  "corrupted!")
+                    self.event(CONSTS.STORAGE.CORRUPTED)
+                self._end(use)
+        return True
+
+    def release(self, session=None):
+        """End the uses of the storage by session (its owner), returns
+        whether there were. Only the holder may release the storage."""
         self.debug(3, "storage.release()")
 
         self.ping(session)
-        lease = self._lease
-        if lease is None:
+        with self._mutex:
+            holder = self._holder
+            used = bool(self._uses)
+        if holder is None or holder is TARGET or not used:
             result = False
+        elif not same_owner(holder, holder_of(session)):
+            raise Denied(self._in_use(holder))
         else:
-            self.server.state.check(Op.RELEASE, session, self.name,
-                                    force=force)
-            if force:
-                self._revoke(lease, f'released by {session} (forced)', 0)
-            else:
-                self._revoke(lease, f'released by {session}',
-                             self.release_timeout)
-            result = True
+            result = self._revoke(f'released by {session}',
+                                  self.release_timeout,
+                                  lambda h: h is holder)
 
         self.debug(3, f"storage.release(): {result}")
         return result
@@ -531,53 +652,52 @@ class StorageService(InstanceService):
 
     def _close_driver(self):
         """Stop writing to the storage."""
-        self.writer.stop()
+        if self.writer is not None:
+            self.writer.stop()
         return self.driver.close() is True
 
     def close(self, session=None):
-        """Stop writing to the storage (ends the WRITE lease)."""
+        """Stop writing to the storage (ends the use of the write)."""
         self.debug(3, "storage.close()")
 
         self.ping(session)
-        result = self._close(session)
+        if self.driver is None:
+            result = False
+        else:
+            use = self._write_use
+            if use is None:
+                result = self._close_driver()
+            else:
+                holder = self._holder
+                if holder is not None and \
+                        not same_owner(holder, holder_of(session)):
+                    raise Denied(self._in_use(holder))
+                with self._mutex:
+                    cleanup, use.cleanup_fn = use.cleanup_fn, None
+                result = self._close_driver()
+                if result:
+                    self._end(use)
+                else:
+                    use.cleanup_fn = cleanup
 
         self.debug(3, f"storage.close(): {result}")
         return result
 
-    def _close(self, session=None, timeout=None):
-        """Stop writing to the storage, ending the WRITE lease, once the
-        operation in progress on it ended (see AgentState.reserve() for
-        timeout)."""
-        if self.driver is None:
-            result = False
-        else:
-            with self._reserve(Op.END, session, 'closing', timeout) as r:
-                result = self._close_driver()
-                lease = self._lease
-                if result and lease is not None and lease.kind == LEASE.WRITE:
-                    self._lease = None
-                    r.commit(lease=None)
-                    lease.done.set()
-                else:
-                    r.commit()
-        return result
-
-    def _change(self, what, op, session, change):
+    def _change(self, what, session, change):
         """Commit or roll back the changes made to the storage."""
         if not hasattr(self.driver, what):
             raise NotImplementedError(f'{what} is not supported for '
                                       f'{self.driver.driver}')
         try:
-            r = self._reserve(op, session, f'{what}ting')
+            use = self._acquire(session, transient=True)
         except Denied as e:
             raise Denied(f'cannot {what} changes, {e.reason}') from None
-        with r:
-            try:
-                result = change()
-            except MissingCowDeviceError as e:
-                raise OSError(str(e)) from e
-            r.commit()
-        return result
+        try:
+            return change()
+        except MissingCowDeviceError as e:
+            raise OSError(str(e)) from e
+        finally:
+            self._end(use)
 
     def commit(self, session=None):
         self.debug(3, "storage.commit()")
@@ -585,7 +705,7 @@ class StorageService(InstanceService):
         self.ping(session)
         result = False
         if self.driver is not None:
-            result = self._change('commit', Op.COMMIT, session,
+            result = self._change('commit', session,
                                   lambda: self.driver.commit())
 
         self.debug(3, f"storage.commit(): {result}")
@@ -597,7 +717,7 @@ class StorageService(InstanceService):
         self.ping(session)
         result = False
         if self.driver is not None:
-            result = self._change('rollback', Op.ROLLBACK, session,
+            result = self._change('rollback', session,
                                   lambda: self.driver.rollback())
 
         self.debug(3, f"storage.rollback(): {result}")
@@ -616,15 +736,19 @@ class StorageService(InstanceService):
         return result
 
     def locked(self, session=None):
-        """Whether session may not swap the storage now."""
+        """Whether the storage is held by another owner than session or by
+        the target (session may then not use it)."""
         self.debug(3, "storage.locked()")
 
         self.ping(session)
         if self.driver is None:
             reason = "no shared storage device"
         else:
-            reason = storage_locked(self.server.state.snapshot(), self.name,
-                                    session)
+            holder = self._holder
+            reason = None
+            if holder is not None and \
+                    not same_owner(holder, holder_of(session)):
+                reason = self._in_use(holder)
         if reason is not None:
             self.debug(4, f"storage.locked(): {reason}")
         result = reason is not None
@@ -632,56 +756,59 @@ class StorageService(InstanceService):
         self.debug(3, f"storage.locked(): {result}")
         return result
 
-    def _attach(self, lease, readonly):
+    def _attach(self, use, readonly):
         """Connect the medium of the storage to a NBD device of the agent
-        for lease."""
+        for use."""
         medium = self.driver.medium()
         if medium is None:
             raise RuntimeError('the medium of the '
                                f'{self.driver.driver} storage cannot be '
                                'accessed')
-        lease.attachment = NbdAttachment(medium, readonly)
-        lease.attachment.attach()
-        lease.layout = lease.attachment.layout()
+        use.attachment = NbdAttachment(medium, readonly)
+        use.attachment.attach()
+        use.layout = use.attachment.layout()
 
-    def _detach(self, lease):
-        """Unmount the partitions mounted for lease and disconnect its NBD
+    def _detach(self, use):
+        """Unmount the partitions mounted for use and disconnect its NBD
         device."""
-        if lease.mounts is not None:
-            busy = lease.mounts.release(CONSTS.STORAGE.BUSY_TIMEOUT)
+        if use.mounts is not None:
+            busy = use.mounts.release(CONSTS.STORAGE.BUSY_TIMEOUT)
             if busy:
                 self.server.error(f'{self.what()}: {", ".join(busy)} busy, '
                                   'unmounted lazily: data written to it from '
                                   'now on is lost')
-        if lease.attachment is not None:
-            lease.attachment.detach()
+        if use.attachment is not None:
+            use.attachment.detach()
 
     def mount(self, part=None, readonly=False, session=None):
         """Mount the part partition of the storage on the agent (all of its
         file systems if None) for session, returns the mount points. The
         storage is attached to the host if needed and stays mounted (and
-        leased to session) until it is released."""
+        locked) until it is released."""
         self.debug(3, "storage.mount()")
 
         self.ping(session)
-        with self._reserve(Op.MOUNT, session, 'mounting') as r:
-            lease = self._lease
-            if (lease is not None and lease.kind == LEASE.MOUNT and
-                    same_owner(lease.session, session)):
+        use = self._acquire(session)
+        try:
+            own = self._mount_use
+            if own is not None:
                 # mount other partitions
-                if readonly is False and lease.attachment.readonly:
+                if readonly is False and own.attachment.readonly:
                     raise RuntimeError('shared storage mounted read-only')
-                result = lease.mounts.mount(lease.attachment.device,
-                                            lease.layout, part, readonly)
-                r.commit()
+                result = own.mounts.mount(own.attachment.device, own.layout,
+                                          part, readonly)
+                self._end(use)
             else:
-                def setup(lease):
-                    lease.cleanup_fn = functools.partial(self._detach, lease)
-                    self._attach(lease, readonly)
-                    lease.mounts = storage_mounts(self.name)
-                    return lease.mounts.mount(lease.attachment.device,
-                                              lease.layout, part, readonly)
-                result, _ = self._lease_to(r, LEASE.MOUNT, session, setup)
+                self._ensure_on_host()
+                use.cleanup_fn = functools.partial(self._detach, use)
+                self._attach(use, readonly)
+                use.mounts = storage_mounts(self.name)
+                result = use.mounts.mount(use.attachment.device, use.layout,
+                                          part, readonly)
+                self._mount_use = use
+        except BaseException:
+            self._end(use)
+            raise
 
         self.debug(3, f"storage.mount(): {result}")
         return result
@@ -692,11 +819,13 @@ class StorageService(InstanceService):
         self.debug(3, "storage.layout()")
 
         self.ping(session)
-        with self._reserve(Op.INSPECT, session, 'inspecting') as r:
-            lease = self._lease
-            if lease is not None and lease.attachment is not None:
-                medium, layout = lease.attachment.medium, lease.layout
+        with self._use(session):
+            own = self._mount_use
+            if own is not None:
+                medium, layout = own.attachment.medium, own.layout
             else:
+                if self._location() != CONSTS.STORAGE.ON_HOST:
+                    raise RuntimeError('shared storage not attached to host')
                 medium = self.driver.medium()
                 if medium is None:
                     raise RuntimeError('the medium of the '
@@ -704,7 +833,6 @@ class StorageService(InstanceService):
                                        'be accessed')
                 with NbdAttachment(medium, readonly=True) as attachment:
                     layout = attachment.layout()
-            r.commit()
 
         result = {
             'format': medium.format,
@@ -723,36 +851,28 @@ class StorageService(InstanceService):
 
     def _copy_mount(self, parts, readonly, session):
         """Mount the parts partitions (0 for an unpartitioned storage) for
-        session to copy files: the storage is leased (COPY) until the
-        returned function is called, unless it is already mounted by
-        session. Returns the mount points (in the order of parts), the
-        lease and that function."""
+        session to copy files (in the mount of the holder if there is one):
+        the storage is used until the returned function is called. Returns
+        the mount points (in the order of parts), the use and that
+        function."""
         numbers = [part_number(part) or 0 for part in parts]
-        state = self._state()
-        lease = state.lease if state is not None else None
-        own = (lease is not None and lease.kind == LEASE.MOUNT and
-               same_owner(lease.session, session))
-        with self._reserve(Op.MOUNT if own else Op.LEASE_COPY, session,
-                           'copying') as r:
-            lease = self._lease
-            if (lease is not None and lease.kind == LEASE.MOUNT and
-                    same_owner(lease.session, session)):
-                # copy to/from the partitions mounted by the session
-                if readonly is False and lease.attachment.readonly:
+        use = self._acquire(session, transient=True)
+        try:
+            own = self._mount_use
+            if own is not None:
+                # copy to/from the partitions mounted by the holder
+                if readonly is False and own.attachment.readonly:
                     raise RuntimeError('shared storage mounted read-only')
-                paths = [lease.mounts.path(number) or
-                         lease.mounts.mount(lease.attachment.device,
-                                            lease.layout, number,
-                                            lease.attachment.readonly)[0]
+                paths = [own.mounts.path(number) or
+                         own.mounts.mount(own.attachment.device, own.layout,
+                                          number, own.attachment.readonly)[0]
                          for number in numbers]
-                r.commit()
-                return paths, lease, lambda: None
-
-            def setup(lease):
-                lease.cleanup_fn = functools.partial(self._detach, lease)
+            else:
+                self._ensure_on_host()
+                use.cleanup_fn = functools.partial(self._detach, use)
                 try:
-                    return self._copy_attach(lease, numbers, readonly,
-                                             readonly)
+                    paths = self._copy_attach(use, numbers, readonly,
+                                              readonly)
                 except RuntimeError:
                     if not readonly:
                         raise
@@ -762,22 +882,25 @@ class StorageService(InstanceService):
                     self.debug(2, "storage.copy(): could not mount the "
                                   "storage from a read-only device, "
                                   "retrying from a writable one")
-                    self._detach(lease)
-                    return self._copy_attach(lease, numbers, False, True)
-            paths, lease = self._lease_to(r, LEASE.COPY, session, setup)
+                    self._detach(use)
+                    paths = self._copy_attach(use, numbers, False, True)
+        except BaseException:
+            self._end(use)
+            raise
 
         def done():
-            os.sync()
-            self._end_lease(lease)
-        return paths, lease, done
+            if own is None:
+                os.sync()
+            self._end(use)
+        return paths, use, done
 
-    def _copy_attach(self, lease, numbers, readonly_device, readonly):
-        """Attach the storage for lease and mount the numbers partitions,
+    def _copy_attach(self, use, numbers, readonly_device, readonly):
+        """Attach the storage for use and mount the numbers partitions,
         returns their mount points."""
-        self._attach(lease, readonly_device)
-        lease.mounts = copy_mounts(self.name)
-        return [lease.mounts.mount(lease.attachment.device, lease.layout,
-                                   number, readonly)[0]
+        self._attach(use, readonly_device)
+        use.mounts = copy_mounts(self.name)
+        return [use.mounts.mount(use.attachment.device, use.layout,
+                                 number, readonly)[0]
                 for number in numbers]
 
     def copy_to(self, part, path, chunks, size=None, name=None, owner=None,
@@ -804,7 +927,7 @@ class StorageService(InstanceService):
 
     def copy_from(self, part, path, session=None):
         """Read the path file of the part partition (an unpartitioned
-        storage if None): returns a CopySource (the storage is leased until
+        storage if None): returns a CopySource (the storage is used until
         it is closed)."""
         self.debug(3, "storage.copy_from()")
 
@@ -880,46 +1003,58 @@ class StorageService(InstanceService):
         """Export the storage to session (storage mount): it is
         attached to the host if needed and served by qemu-nbd on a UNIX
         socket of the agent. Returns the ExportTunnel the NBD traffic of
-        the client is relayed through; the lease ends when the tunnel is
+        the client is relayed through; the use ends when the tunnel is
         closed."""
         self.debug(3, "storage.export()")
 
-        def setup(lease):
+        self.ping(session)
+        use = self._acquire(session)
+        try:
+            self._ensure_on_host()
             medium = self.driver.medium()
             if medium is None:
                 raise RuntimeError('the medium of the '
                                    f'{self.driver.driver} storage '
                                    'cannot be accessed')
             export = NbdExport(medium, self.socket_path, readonly)
-            lease.cleanup_fn = export.stop
+            use.cleanup_fn = export.stop
             export.start()
-            return ExportTunnel(self, lease, export.connect())
-
-        self.ping(session)
-        with self._reserve(Op.LEASE_EXPORT, session, 'exporting') as r:
-            result, _ = self._lease_to(r, LEASE.EXPORT, session, setup)
+            result = ExportTunnel(self, use, export.connect())
+        except BaseException:
+            self._end(use)
+            raise
 
         self.debug(3, f"storage.export(): {result}")
         return result
 
-    def export_closed(self, lease):
+    def export_closed(self, use):
         """Called once the tunnel of an export was closed."""
-        self._end_lease(lease)
+        self._end(use)
 
     def open(self, size=0, stream=None, session=None):
+        """Open the storage (attached to the host) to write an image to it
+        for session: it is used until it is closed."""
         self.debug(3, 'storage.open()')
 
-        def setup(lease):
+        self.ping(session)
+        use = self._acquire(session)
+        try:
+            if self._write_use is not None:
+                raise RuntimeError('shared storage already opened')
+            if self._location() != CONSTS.STORAGE.ON_HOST:
+                raise RuntimeError('shared storage not attached to host')
             try:
                 self.driver.open()
             except Exception as e:
                 raise RuntimeError('shared storage could not be opened: '
                                    f'{e}') from e
-
-        self.ping(session)
-        with self._reserve(Op.LEASE_WRITE, session, 'opening') as r:
-            # publishes OPENED
-            self._lease_to(r, LEASE.WRITE, session, setup)
+            use.cleanup_fn = self._close_driver
+            self._write_use = use
+        except BaseException:
+            self._end(use)
+            raise
+        self.event(CONSTS.STORAGE.OPENED,
+                   '' if session is None else str(session))
         result = self._start_writer(session, size, stream)
 
         self.debug(3, f'storage.open(): {result}')
@@ -940,9 +1075,7 @@ class StorageService(InstanceService):
             self.debug(4, "storage.status(): no shared storage device")
             result = CONSTS.STORAGE.UNKNOWN, False, 0
         else:
-            lease = state.lease
-            writing = (lease is not None and lease.kind == LEASE.WRITE and
-                       lease.stage == LEASE.WRITING)
+            writing = self.writer is not None and self.writer.writing
             result = (state.location, writing, self.writer.written)
 
         self.debug(3, f"storage.status(): {str(result)}")
@@ -967,13 +1100,11 @@ class StorageService(InstanceService):
         self.debug(3, f"storage.toggle(): {result}")
         return result
 
-    def _swap(self, op, session, location):
+    def _swap(self, session, location):
         """Attach the storage to location (see _attach_to()), returns
         whether it was attached."""
-        r = self._reserve(op, session, f'attaching to {location.lower()}')
-        with r:
+        with self._use(session):
             result = self._attach_to(location)
-            r.commit()
         if result is not True and location == CONSTS.STORAGE.ON_HOST:
             self.server.error(f'cannot switch {self.what()} to host: '
                               'it may be in use by the target')
@@ -983,7 +1114,7 @@ class StorageService(InstanceService):
         self.debug(3, "storage.to_host()")
 
         self.ping(session)
-        result = self._swap(Op.TO_HOST, session, CONSTS.STORAGE.ON_HOST)
+        result = self._swap(session, CONSTS.STORAGE.ON_HOST)
 
         self.debug(3, f"storage.to_host(): {result}")
         return result
@@ -992,7 +1123,7 @@ class StorageService(InstanceService):
         self.debug(3, "storage.to_target()")
 
         self.ping(session)
-        result = self._swap(Op.TO_TARGET, session, CONSTS.STORAGE.ON_TARGET)
+        result = self._swap(session, CONSTS.STORAGE.ON_TARGET)
 
         self.debug(3, f"storage.to_target(): {str(result)}")
         return result

@@ -193,21 +193,17 @@ def storage_connect(ctx, ro, user, foreground, name):
 
 def release(ctx, name, force, verb):
     """Unmount or disconnect the storage mounted or connected on this
-    machine (released by the agent if it is not)."""
-    import grpc
+    machine (released by the agent if it is not). force kills the local
+    mount process if it does not stop: only the holder of the storage may
+    release it on the agent."""
     from mtda.tunnel import LocalMount
     client = ctx.client
     storage = client.storage_name(name)
     released = False
     if LocalMount.load(ctx.agent_id, storage) is not None:
         released = LocalMount.unmount(ctx.agent_id, storage, force=force)
-    if released is False or force:
-        try:
-            released = client.storage_release(force=force,
-                                              name=storage) or released
-        except grpc.RpcError:
-            if released is False:
-                raise
+    if released is False:
+        released = client.storage_release(name=storage)
     if released is False:
         raise CliError(f"storage '{storage}' is not {verb}")
     return 0
@@ -215,8 +211,8 @@ def release(ctx, name, force, verb):
 
 @storage_group.command('umount')
 @click.option('--force', is_flag=True,
-              help='Unmount the storage even if it is in use (or mounted by '
-                   'another session)')
+              help='Unmount the storage even if it is in use (kills the '
+                   'local mount process)')
 @storage_option
 @pass_context
 def storage_umount(ctx, force, name):
@@ -226,8 +222,8 @@ def storage_umount(ctx, force, name):
 
 @storage_group.command('disconnect')
 @click.option('--force', is_flag=True,
-              help='Disconnect the storage even if it is in use (or '
-                   'connected by another session)')
+              help='Disconnect the storage even if it is in use (kills the '
+                   'local process)')
 @storage_option
 @pass_context
 def storage_disconnect(ctx, force, name):

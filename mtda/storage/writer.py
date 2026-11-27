@@ -24,7 +24,7 @@ class AsyncImageWriter:
     """Writes images to the storage driver from a background thread and
     reports its progress as events of the storage service it belongs to
     (service), and the end of the write through service.write_finished()
-    (the service records it in the agent state). Not a driver: it keeps
+    (the service publishes it). Not a driver: it keeps
     the agent (self.mtda) to record the activity of the writing session,
     unlike drivers which only get a DriverContext."""
 
@@ -43,6 +43,9 @@ class AsyncImageWriter:
         self._stream = None
         self._thread = None
         self._receiving = False
+        # an image is being written (from start() until its end was
+        # reported to the service)
+        self._writing = False
         self._written = 0
         self._seeked = 0
         # number of mapped bytes, if available
@@ -94,6 +97,12 @@ class AsyncImageWriter:
     def failed(self):
         return self._failed
 
+    @property
+    def writing(self):
+        """Whether an image is being written (its end was not reported to
+        the service yet)."""
+        return self._writing
+
     def flush(self, size):
         self.mtda.debug(3, "mtda.storage.writer.flush()")
 
@@ -119,6 +128,7 @@ class AsyncImageWriter:
         self._mapped = 0
 
         result = stream.prepare()
+        self._writing = True
         self._thread = threading.Thread(target=self.worker,
                                         daemon=True, name='writer')
         self._thread.start()
@@ -248,13 +258,14 @@ class AsyncImageWriter:
 
         # Issue a write event to notify subscribers about final counters
         # This needs to happen before the INITIALIZED / CORRUPTED event
-        # (published by the service once it recorded the end of the
-        # write), as this is used to inform the subscribers about
-        # termination of the write operation.
+        # (published by the service, see write_finished()), as this is
+        # used to inform the subscribers about termination of the write
+        # operation.
         self.notify_write(force=True)
         if self._failed is not False:
             mtda.debug(1, "storage.writer.worker(): "
                           "write or decompression error!")
+        self._writing = False
         self.service.write_finished(not self._failed, fail_reason or None)
 
         mtda.debug(3, "storage.writer.worker(): exit")

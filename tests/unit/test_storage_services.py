@@ -15,7 +15,7 @@ import threading
 import pytest
 from conftest import (FakeBackend, FakeContext, Function, _fake_gadget,
                       attach_console, attach_gadget, attach_network,
-                      fake_backend, lease, make_storage_server,
+                      fake_backend, hold, make_storage_server,
                       run_with_timeout)
 
 import mtda.constants as CONSTS
@@ -77,12 +77,15 @@ def test_storage_lock_events_on_change(storage_server):
     s.target_on()
     assert s.storage_locked() is True
     s.target_off()
-    assert events == [f'primary {CONSTS.STORAGE.LOCKED} target is on',
+    assert events == [f'primary {CONSTS.STORAGE.LOCKED} in use by the target',
                       f'primary {CONSTS.STORAGE.UNLOCKED} '
                       f'{CONSTS.STORAGE.ON_TARGET}']
 
 
-def test_storage_swap_waits_for_power_on(storage_server, monkeypatch):
+def test_storage_swap_refused_while_powering_on(storage_server,
+                                                monkeypatch):
+    """The target locks the storage before it is powered on: a swap is
+    refused at once."""
     from mtda.state import Denied
     s = storage_server
     powering, release = threading.Event(), threading.Event()
@@ -95,29 +98,23 @@ def test_storage_swap_waits_for_power_on(storage_server, monkeypatch):
 
     monkeypatch.setattr(s.machine.backend, 'on', on)
     thread = threading.Thread(target=s.target_on, daemon=True)
-    swapping = None
-    errors = []
     thread.start()
     try:
         assert powering.wait(5)
         # the driver still reports the target as off
         assert s.machine.backend.status() == CONSTS.POWER.OFF
-        swapping = threading.Thread(target=lambda: errors.append(
-            pytest.raises(Denied, s.storage_to_host)), daemon=True)
-        swapping.start()
-        swapping.join(0.2)
-        # the swap waits for the power on, then finds the target on
-        assert swapping.is_alive()
+        with pytest.raises(Denied, match='in use by the target'):
+            s.storage_to_host(session=OWNER)
     finally:
         release.set()
         thread.join(5)
-        if swapping is not None:
-            swapping.join(5)
-    assert errors[0].match('target is on')
     assert s.storage_service.driver.calls == ['to_target']
 
 
-def test_power_on_waits_for_storage_switch(storage_server, monkeypatch):
+def test_power_on_refused_while_storage_switched(storage_server,
+                                                 monkeypatch, capsys):
+    """A storage being swapped (locked by its session) may not be taken
+    by the target: the power on fails."""
     s = storage_server
     switching, release = threading.Event(), threading.Event()
     log = []
@@ -131,21 +128,19 @@ def test_power_on_waits_for_storage_switch(storage_server, monkeypatch):
     monkeypatch.setattr(s.storage_service.driver, 'to_host', to_host)
     monkeypatch.setattr(s.machine.backend, 'on', lambda: log.append('power.on') or
                         FakeBackend.on(s.machine.backend))
-    thread = threading.Thread(target=s.storage_to_host, daemon=True)
-    powering = None
+    thread = threading.Thread(target=s.storage_to_host, args=(OWNER,),
+                              daemon=True)
     thread.start()
     try:
         assert switching.wait(5)
-        powering = threading.Thread(target=s.target_on, daemon=True)
-        powering.start()
-        powering.join(0.2)
-        assert log == []
+        assert run_with_timeout(s.target_on) is False
     finally:
         release.set()
         thread.join(5)
-        if powering is not None:
-            powering.join(5)
-    assert log == ['to_host', 'power.on']
+    assert log == ['to_host']
+    assert 'cannot power on: shared storage in use by alice' in \
+        capsys.readouterr().err
+    assert s.storage_service.holder is None
 
 
 def test_start_reads_storage_position(make_server):
@@ -163,10 +158,11 @@ def test_storage_closed_on_stop(make_server):
     s = make_storage_server(make_server)
     assert s.start() is True
     try:
-        lease(s.storage_service)
+        hold(s.storage_service, write=True)
     finally:
         s.stop()
-    assert s.storage_service.lease is None
+    assert s.storage_service.holder is None
+    assert s.storage_service.uses == ()
 
 
 def test_storage_attached_on_power_on(storage_server):
@@ -180,19 +176,20 @@ def test_storage_attached_on_power_on(storage_server):
     assert s.storage_service.driver.calls == ['to_host', 'to_target']
 
 
-def test_opened_storage_refuses_power_on(storage_server, monkeypatch):
-    from mtda.state import Denied
+def test_opened_storage_refuses_power_on(storage_server, monkeypatch,
+                                         capsys):
     s = storage_server
     log = []
     monkeypatch.setattr(s.machine.backend, 'on', lambda: log.append('power.on'))
     assert s.storage_to_host() is True
-    lease(s.storage_service, session=OWNER)
+    hold(s.storage_service, session=OWNER, write=True)
     # refused to the session writing it as well
     for session in (OWNER, OTHER):
-        with pytest.raises(Denied, match=r'shared storage in use \(written '
-                                         f'by {OWNER}\\)'):
-            s.target_on(session=session)
+        assert s.target_on(session=session) is False
+        assert 'cannot power on: shared storage in use by alice' in \
+            capsys.readouterr().err
     assert log == []
+    assert s.storage_service.holder is OWNER
     assert s.target_status() == CONSTS.POWER.OFF
     assert s.storage_status()[0] == CONSTS.STORAGE.ON_HOST
 
@@ -319,14 +316,16 @@ def test_no_default_storage_without_storage_section(make_server):
     with pytest.raises(RuntimeError, match='no default storage, select one '
                                            'of: data, other'):
         s.storage_to_host()
-    assert s.storage_locked(name='other') is True
+    # free until the agent started (the target then holds it until it is
+    # known to be off)
+    assert s.storage_locked(name='other') is False
 
 
 def test_opened_storage_does_not_lock_others(two_storages):
     s = two_storages
     s.storage_to_host(session=OWNER)
     s.storage_to_host(session=OWNER, name='data')
-    lease(s.storage_services['data'], session=OWNER)
+    hold(s.storage_services['data'], session=OWNER)
     assert s.storage_locked(session=OTHER, name='data') is True
     assert s.storage_locked(session=OTHER) is False
 
@@ -342,18 +341,19 @@ def test_power_on_attaches_all_storages(two_storages):
     assert s.storage_locked(name='data') is True
 
 
-def test_leased_storage_blocks_power_on(two_storages, monkeypatch):
-    from mtda.state import Denied
+def test_held_storage_blocks_power_on(two_storages, monkeypatch, capsys):
     s = two_storages
     log = []
     monkeypatch.setattr(s.machine.backend, 'on', lambda: log.append('power.on'))
     s.storage_to_host(name='data')
-    lease(s.storage_services['data'])
-    with pytest.raises(Denied, match="shared storage 'data' in use"):
-        s.target_on()
+    hold(s.storage_services['data'], OWNER)
+    assert s.target_on() is False
+    assert "cannot power on: shared storage 'data' in use by alice" in \
+        capsys.readouterr().err
     assert log == []
-    # nothing was attached to the target
-    assert s.storage_services['primary'].driver.calls == []
+    # the start failed: the target released the storages it took
+    assert s.storage_services['primary'].holder is None
+    assert s.storage_services['data'].holder is OWNER
 
 
 def test_storage_failure_blocks_power_on(two_storages, monkeypatch, capsys):
@@ -375,7 +375,7 @@ def test_inactive_session_closes_its_storage_only(two_storages):
     s.storage_to_host()
     s.storage_to_host(name='data')
     for name, owner in (('primary', OTHER), ('data', OWNER)):
-        lease(s.storage_services[name], session=owner)
+        hold(s.storage_services[name], session=owner, write=True)
     events = []
 
     def notify(what, info):
@@ -383,9 +383,13 @@ def test_inactive_session_closes_its_storage_only(two_storages):
             events.append(info)
     s.notify = notify
     _inactive(s, OWNER)
-    assert s.storage_services['data'].lease is None
-    assert s.storage_services['primary'].lease is not None
-    assert f'data {CONSTS.STORAGE.CORRUPTED}' in events
+    assert s.storage_services['data'].holder is None
+    assert s.storage_services['primary'].holder is OTHER
+    assert events == [f'data {CONSTS.STORAGE.RELEASED} session {OWNER} '
+                      'inactive',
+                      f'data {CONSTS.STORAGE.CORRUPTED}',
+                      f'data {CONSTS.STORAGE.UNLOCKED} '
+                      f'{CONSTS.STORAGE.ON_HOST}']
 
 
 def test_storage_services_follow_consoles(two_storages):
@@ -407,8 +411,8 @@ def test_writer_events_name_their_storage(two_storages):
     s = two_storages
     s.storage_to_host()
     s.storage_to_host(name='data')
-    lease(s.storage_services['data'], session=OWNER)
-    lease(s.storage_service, session=OWNER)
+    hold(s.storage_services['data'], session=OWNER, write=True)
+    hold(s.storage_service, session=OWNER, write=True)
     events = []
     s.notify = lambda what, info: events.append(info)
     s.storage_services['data'].write_finished(True)

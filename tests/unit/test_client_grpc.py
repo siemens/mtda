@@ -569,9 +569,9 @@ def test_storage_path_str():
 
 def test_storage_release(impl, stub):
     impl.storage_release()
-    assert stub.last[1].force is False
-    impl.storage_release(force=True, name='data')
-    assert (stub.last[1].force, stub.last[1].name) == (True, 'data')
+    assert stub.last[1].name == ''
+    impl.storage_release(name='data')
+    assert stub.last[1].name == 'data'
 
 
 def test_client_storage_name(client, stub):

@@ -13,13 +13,13 @@ import re
 import time
 
 import pytest
-from conftest import (FakeContext, attach_input, attach_video, fake_backend,
-                      power_drivers)
+from conftest import (FakeContext, FakeStorage, attach_input, attach_storage,
+                      attach_video, fake_backend, hold, power_drivers)
 
 import mtda.constants as CONSTS
 from mtda.exceptions import PowerError
 from mtda.session_id import Session
-from mtda.state import IdleState, LeaseInfo, Op, idle_deadline
+from mtda.state import TARGET, IdleState, Op, idle_deadline
 from mtda.subsystem import Subsystem
 
 OWNER = Session('alice')
@@ -352,12 +352,12 @@ def test_outlet_does_not_run_hooks(outlets):
     assert s.log == ['hub.on', 'hub.off']
 
 
-def test_outlet_switched_while_storage_leased(outlets):
+def test_outlet_switched_while_storage_held(outlets):
     """Outlets are not refused because of the storages (only the target
     lock applies)."""
     s = outlets
-    s.state.register_storage('storage', hotplug=False)
-    s.state.set_storage('storage', lease=LeaseInfo('mount', OWNER))
+    s.state.register_storage('storage')
+    s.state.set_storage('storage', locked_by=OWNER)
     assert s.power_on('hub', session=OTHER) is True
 
 
@@ -497,8 +497,8 @@ def test_redundant_power_supplies(psus):
 def test_board_outlet_switched_on_by_hand(psus, capsys):
     s = psus
     attach_video(s, Hooks(s.log, 'video'))
-    s.state.register_storage('storage', hotplug=False)
-    s.state.set_storage('storage', lease=LeaseInfo('mount', OWNER))
+    storage = attach_storage(s, FakeStorage(s.driver_ctx))
+    use = hold(storage, OWNER)
     assert s.power_on('psu1') is True
     # powered on without the agent: no power sequence
     assert s.target_status() == CONSTS.POWER.ON
@@ -506,7 +506,12 @@ def test_board_outlet_switched_on_by_hand(psus, capsys):
     assert s.log == ['psu1.on', f'video.target_changed({CONSTS.POWER.ON})',
                      'psu2.on']
     assert 'the target was powered on outside of the agent while shared ' \
-           'storage in use (mounted by alice#anonymous)' in capsys.readouterr().err
+           'storage is in use by alice: data may be lost' in \
+        capsys.readouterr().err
+    # the target gets the storage once the session released it
+    assert storage.holder is OWNER
+    storage._end(use)
+    assert storage.holder is TARGET
 
 
 def test_physical_power_on_with_mixed_board_outlets(psus):

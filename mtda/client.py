@@ -395,10 +395,10 @@ class _GrpcImpl:
                    **kwargs)
         return None
 
-    def storage_release(self, force=False, name=None, **kwargs):
-        """Release the mount (or export) of the storage by this session,
-        any lease if force. Returns whether one was released."""
-        req = mtda_pb2.StorageReleaseRequest(name=name or '', force=force)
+    def storage_release(self, name=None, **kwargs):
+        """Release the storage held by this session (its mounts, exports...,
+        only its holder may release it). Returns whether it held it."""
+        req = mtda_pb2.StorageReleaseRequest(name=name or '')
         return self._call(self._stub.StorageRelease, req, **kwargs).value
 
     def storage_rollback(self, name=None, **kwargs):

@@ -27,6 +27,7 @@ from mtda.services.power import PowerService
 from mtda.services.storage import StorageService
 from mtda.services.video import VideoService
 from mtda.session import SessionManager
+from mtda.session_id import Session
 from mtda.state import AgentState
 from mtda.subsystem import (SUBSYSTEMS, DriverContext, default_instance,
                             is_subsystem_section)
@@ -516,11 +517,10 @@ class Server:
                      **kwargs):
         return self._storage_service(name).open(size, stream, session)
 
-    def storage_release(self, force=False, session=None, name=None,
-                        **kwargs):
-        """Release the lease of session on the storage (any lease if
-        force), returns whether one was released."""
-        return self._storage_service(name).release(force, session)
+    def storage_release(self, session=None, name=None, **kwargs):
+        """End the uses of the storage by session (only its holder may
+        release it), returns whether there were."""
+        return self._storage_service(name).release(session)
 
     def storage_rollback(self, session=None, name=None, **kwargs):
         return self._storage_service(name).rollback(session)
@@ -619,21 +619,19 @@ class Server:
 
     def _users(self, session):
         """(name, why) of the sessions of other owners than session using
-        the target: active within the session timeout or holding a storage
-        lease."""
-        def name_of(s):
-            return s.name if s is not None else str(s)
-
+        the target: active within the session timeout or holding a
+        storage."""
         users = []
         seen_active = set()
         for s, idle in self.sessions.active_sessions(exclude=session):
             if s.name not in seen_active:
                 seen_active.add(s.name)
                 users.append((s.name, f"active {_idle_str(idle)} ago"))
-        for name, lease in self.state.lease_holders():
-            if not session.same_owner(lease.session):
-                users.append((name_of(lease.session),
-                              f"storage {name} {lease.action}"))
+        for name, holder in self.state.storage_holders():
+            # the target and the agent are not sessions
+            if isinstance(holder, Session) and \
+                    not session.same_owner(holder):
+                users.append((holder.name, f"storage {name} in use"))
         # each (name, why) once, in order
         return list(dict.fromkeys(users))
 
@@ -642,7 +640,7 @@ class Server:
         """Lock the target for session. Anonymous sessions may not lock it
         (KeyRequired). The lock is refused (TargetInUse) while sessions of
         other keys use the target (see _users()), unless force is set: the
-        lock then ends their calls and leases. A lock held by another key
+        lock then ends their calls and their uses of the storages. A lock held by another key
         is never taken over (False), renewing one's own lock is always
         allowed."""
         from mtda.access import KeyRequired, TargetInUse
@@ -715,7 +713,7 @@ class Server:
     def _on_lock_change(self, old_owner, new_owner):
         """End the calls of the other owners than the one that locked the
         target (once their lock is taken; the storage services end their
-        leases themselves)."""
+        uses of the storages themselves)."""
         if new_owner is None or new_owner.same_owner(old_owner):
             return
 
@@ -901,7 +899,7 @@ class Server:
         for service in self.services:
             service.start()
         # subscribed after the services: they handle session events (e.g.
-        # release the leases of inactive sessions) before they are published
+        # release the storages of inactive sessions) before they are published
         self._subscribe()
         # services are ready for the initial power state of the target
         try:
