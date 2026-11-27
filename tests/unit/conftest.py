@@ -743,13 +743,15 @@ def run_with_timeout(func, timeout=5):
     return result[0]
 
 
-def lease(service, kind=CONSTS.LEASE.WRITE, session=None):
-    """Lease service to session (as if it was opened, mounted...)."""
-    from mtda.services.storage import LeaseResources
-    resources = LeaseResources(kind, session)
-    service._lease = resources
-    service.server.state.set_storage(service.name, lease=resources.info)
-    return resources
+def hold(service, session=None, write=False):
+    """Let session use the storage of service (as if it mounted or
+    exported it, or opened it to write an image if write): returns the
+    StorageUse (see StorageService._acquire()), ended with
+    service._end()."""
+    use = service._acquire(session)
+    if write:
+        service._write_use = use
+    return use
 
 
 def make_storage_server(make_server, power=True, names=('primary',)):

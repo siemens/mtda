@@ -690,8 +690,7 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
     def StorageRelease(self, request, context):
         try:
             return _bool_response(
-                self._agent.storage_release(request.force,
-                                            session=_session(context),
+                self._agent.storage_release(session=_session(context),
                                             name=_name(request)))
         except Exception as e:
             _abort(context, e)

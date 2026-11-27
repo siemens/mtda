@@ -9,7 +9,6 @@
 # SPDX-License-Identifier: MIT
 # ---------------------------------------------------------------------------
 
-import dataclasses
 from types import SimpleNamespace
 
 import pytest
@@ -20,7 +19,7 @@ from conftest import FakeStorage, attach_storage
 from mtda.client import _GrpcImpl
 from mtda.grpc import mtda_pb2
 from mtda.session_id import Session
-from mtda.state import LeaseInfo
+from mtda.state import TARGET
 
 
 @pytest.fixture
@@ -62,19 +61,16 @@ def test_outlets_listed(make_server, fake_powers):
     s.stop()
 
 
-def test_storage_lease_in_state(server):
-    def lease(value):
-        def change(state):
-            storages = dict(state.storages)
-            storages['primary'] = dataclasses.replace(storages['primary'],
-                                                      lease=value)
-            return dataclasses.replace(state, storages=storages)
-        server.state.update(change)
+def test_storage_holder_in_state(server):
+    def state():
+        return _components(server)[('storage', 'primary')]['state']
 
-    lease(LeaseInfo(CONSTS.LEASE.MOUNT, Session('alice')))
-    state = _components(server)[('storage', 'primary')]['state']
-    assert state == 'HOST (mounted by alice#anonymous)'
-    lease(None)
+    server.state.set_storage('primary', locked_by=Session('alice'))
+    assert state() == 'HOST (in use by alice)'
+    server.state.set_storage('primary', locked_by=TARGET)
+    assert state() == 'HOST (in use by the target)'
+    server.state.set_storage('primary', locked_by=None)
+    assert state() == 'HOST'
 
 
 class FakeContext:

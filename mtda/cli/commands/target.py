@@ -139,8 +139,8 @@ def target_lock(ctx, duration, reason, force):
     control it). The session key is given with the global -k option: a
     key is required, anonymous sessions may not lock the target. The lock
     is refused while sessions of other keys use the target (active within
-    the session timeout or holding a storage lease) unless --force is
-    given: their calls and leases are then ended."""
+    the session timeout or holding a storage) unless --force is given:
+    their calls and their uses of the storages are then ended."""
     client = ctx.client
     if client.target_lock(duration=duration, reason=reason, force=force):
         return 0

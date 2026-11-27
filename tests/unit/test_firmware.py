@@ -132,25 +132,15 @@ def test_firmware_not_supported(make_server):
         make_server().target_firmware()
 
 
-def test_firmware_refused_while_storage_leased(firmware_server):
-    from mtda.state import Denied, LeaseInfo
+def test_firmware_not_refused_by_storages(firmware_server):
+    """The agent state does not refuse power operations because of the
+    storages: the storage services do (see test_storage_lock.py)."""
     s, events = firmware_server
-    s.state.register_storage('storage', hotplug=False)
-    s.state.set_storage('storage', lease=LeaseInfo('mount', Session('alice')))
+    s.state.register_storage('storage')
+    s.state.set_storage('storage', locked_by=Session('alice'))
     # the target is off: it is not powered on
     assert s.target_firmware('legacy') == 'legacy'
-    s.state.set_storage('storage', lease=None)
-    assert s.target_on() is True
-    s.state.set_storage('storage', lease=LeaseInfo('mount', Session('alice')))
-    events.clear()
-    with pytest.raises(Denied, match=r'cannot change firmware: shared '
-                                     r'storage in use \(mounted by alice#anonymous\)'):
-        s.target_firmware('efi')
-    # refused before anything was done
-    assert events == []
     assert s.machine.backend.mode == 'legacy'
-    # nothing to change
-    assert s.target_firmware('legacy') == 'legacy'
 
 
 def test_firmware_without_lock_held(firmware_server):

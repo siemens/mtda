@@ -271,11 +271,10 @@ message StorageMountResponse {
     repeated string mountpoints = 1;
 }
 
-// Release the lease (mount, export...) of the calling session on the
-// storage, any lease if force is set
+// Release the storage held by the calling session (end its mounts,
+// exports...): only its holder may release it
 message StorageReleaseRequest {
-    string name  = 1;
-    bool   force = 2;
+    string name = 1;
 }
 
 message StorageOpenRequest {
@@ -379,12 +378,13 @@ message StorageLayoutResponse {
 // message, the agent answers with a READY (or ERROR) control message. NBD
 // traffic is then carried by data messages in both directions until either
 // side closes the stream. The agent sends RELEASE_REQUESTED with the reason
-// before it stops the export (agent stopping, storage released by a
-// session, inactive session): the client is expected to unmount it,
-// disconnect its NBD device and close the stream. The export is stopped
-// once the "storage-release" timeout elapsed (when the agent stops or the
-// storage is released without force) or at once (released by force,
-// inactive session): the client then reports the reason it was given.
+// before it stops the export (agent stopping, storage released by its
+// holder, inactive session, target locked by another owner): the client is
+// expected to unmount it, disconnect its NBD device and close the stream.
+// The export is stopped once the "storage-release" timeout elapsed (when
+// the agent stops or the storage is released by its holder) or at once
+// (inactive session, target locked by another owner): the client then
+// reports the reason it was given.
 message NbdOpen {
     string name     = 1;  // storage, the default storage if empty
     bool   readonly = 2;

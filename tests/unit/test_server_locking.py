@@ -62,7 +62,7 @@ def test_sessions_check_after_lock(running_server):
     assert s.target_locked(session=OTHER) is True
 
 
-def test_lease_cleanup_on_lock_change(running_server):
+def test_storage_released_on_lock_change(running_server):
     s = running_server
     storage = FakeStorage(s.driver_ctx)
     storage.hotplug = True
@@ -73,17 +73,17 @@ def test_lease_cleanup_on_lock_change(running_server):
     # Attach storage to host
     assert s.storage_to_host(session=OTHER) is True
 
-    # Bob opens a write lease
+    # Bob opens the storage to write it
     s.storage_open(1024, session=OTHER)
-    assert s.state.snapshot().storages['primary'].lease is not None
+    assert s.state.snapshot().storages['primary'].locked_by is not None
 
-    # Alice takes the lock by force -> Bob's lease is aborted
+    # Alice takes the lock by force -> Bob's write is aborted
     s.target_lock(session=OWNER, force=True)
     for _ in range(20):
-        if s.state.snapshot().storages['primary'].lease is None:
+        if s.state.snapshot().storages['primary'].locked_by is None:
             break
         time.sleep(0.05)
-    assert s.state.snapshot().storages['primary'].lease is None
+    assert s.state.snapshot().storages['primary'].locked_by is None
 
 
 def test_publish_reaches_subscribers(running_server):
@@ -208,8 +208,8 @@ def test_session_ping_returns_bool(make_server):
 ANONYMOUS = Session('carol')
 
 
-def _write_lease(s, session):
-    """Give session a write lease of a fake storage."""
+def _open_storage(s, session):
+    """Let session open a fake storage to write it."""
     storage = FakeStorage(s.driver_ctx)
     storage.hotplug = True
     storage.open = lambda: True
@@ -217,7 +217,7 @@ def _write_lease(s, session):
     attach_storage(s, storage)
     assert s.storage_to_host(session=session) is True
     s.storage_open(1024, session=session)
-    assert s.state.snapshot().storages['primary'].lease is not None
+    assert s.state.snapshot().storages['primary'].locked_by is not None
 
 
 def _idle(s, monkeypatch):
@@ -269,44 +269,44 @@ def test_lock_not_refused_by_own_key(running_server):
     assert s.target_lock(session=OWNER) is True
 
 
-def test_lock_refused_while_other_key_holds_lease(running_server,
-                                                  monkeypatch):
-    """A lease counts even once its session is idle (until it is
-    ended)."""
+def test_lock_refused_while_other_key_holds_storage(running_server,
+                                                    monkeypatch):
+    """A storage held by a session counts even once its session is idle
+    (until it is released)."""
     s = running_server
-    _write_lease(s, OTHER)
+    _open_storage(s, OTHER)
     _idle(s, monkeypatch)
     with pytest.raises(TargetInUse) as exc:
         s.target_lock(session=OWNER)
-    assert exc.value.users == [('bob', 'storage primary written')]
+    assert exc.value.users == [('bob', 'storage primary in use')]
     assert s.target_locked() is False
 
 
-def test_lock_lists_activity_and_lease(running_server):
+def test_lock_lists_activity_and_storage(running_server):
     s = running_server
-    _write_lease(s, OTHER)
+    _open_storage(s, OTHER)
     with pytest.raises(TargetInUse) as exc:
         s.target_lock(session=OWNER)
     assert exc.value.users == [('bob', 'active 0s ago'),
-                               ('bob', 'storage primary written')]
+                               ('bob', 'storage primary in use')]
 
 
-def test_lock_not_refused_by_own_lease(running_server):
+def test_lock_not_refused_by_own_storage(running_server):
     s = running_server
-    _write_lease(s, OWNER)
+    _open_storage(s, OWNER)
     assert s.target_lock(session=OWNER) is True
-    assert s.state.snapshot().storages['primary'].lease is not None
+    assert s.state.snapshot().storages['primary'].locked_by is not None
 
 
-def test_forced_lock_ends_leases_of_other_keys(running_server):
+def test_forced_lock_releases_storages_of_other_keys(running_server):
     s = running_server
-    _write_lease(s, OTHER)
+    _open_storage(s, OTHER)
     assert s.target_lock(session=OWNER, force=True) is True
     for _ in range(20):
-        if s.state.snapshot().storages['primary'].lease is None:
+        if s.state.snapshot().storages['primary'].locked_by is None:
             break
         time.sleep(0.05)
-    assert s.state.snapshot().storages['primary'].lease is None
+    assert s.state.snapshot().storages['primary'].locked_by is None
     assert s.state.owner_of() == 'alice'
 
 
@@ -407,7 +407,7 @@ def test_stop_cancels_subscriptions(make_server):
 
 
 def test_session_events_published_after_storages(make_server):
-    """Storages end the leases of inactive sessions before the session
+    """Storages end the uses of inactive sessions before the session
     event is published (they subscribe before the server)."""
     s = make_server()
     fake_backend(s)
@@ -422,10 +422,10 @@ def test_session_events_published_after_storages(make_server):
         s.storage_open(1024, session=OTHER)
         seen = []
         s.notify = lambda what, info: seen.append(
-            (what, info, s.state.snapshot().storages['primary'].lease))
+            (what, info, s.state.snapshot().storages['primary'].locked_by))
         s.sessions._sessions[OTHER] = 0
         s.sessions.check()
-        inactive = [lease for what, info, lease in seen
+        inactive = [holder for what, info, holder in seen
                     if what == CONSTS.EVENTS.SESSION and
                     info.startswith(CONSTS.SESSION.INACTIVE)]
         assert inactive == [None]

@@ -180,25 +180,6 @@ class STORAGE:
     DEFAULT = DEFAULT_INSTANCE
 
 
-class LEASE:
-    """Exclusive uses of a shared storage by a session (see
-    mtda.services.storage)."""
-    # an image is written to the storage
-    WRITE = "write"
-    # the storage is exported to a client (storage mount)
-    EXPORT = "export"
-    # partitions of the storage are mounted on the agent
-    # (storage mount --on-agent)
-    MOUNT = "mount"
-    # files are copied from/to the storage
-    COPY = "copy"
-    # stages of the write of an image (stage of a WRITE lease, see
-    # mtda.state.LeaseInfo): being written, written, failed
-    WRITING = "writing"
-    DONE = "done"
-    FAILED = "failed"
-
-
 def storage_suffix(name):
     """Suffix of the host resources (NBD socket, mount point, QMP
     socket...) of the name storage: none for the default storage."""

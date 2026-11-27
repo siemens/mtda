@@ -339,8 +339,7 @@ def test_umount_remote(client, monkeypatch):
     client.results.update(storage_name='storage', storage_release=True)
     result = invoke(['storage', 'umount'], client)
     assert result.exit_code == 0
-    assert client.calls[-1] == ('storage_release', (),
-                                {'force': False, 'name': 'storage'})
+    assert client.calls[-1] == ('storage_release', (), {'name': 'storage'})
 
 
 @pytest.mark.parametrize('verb,noun', [
@@ -370,11 +369,9 @@ def test_umount_local(client, monkeypatch, force):
     assert result.exit_code == 0
     assert unmounted == [('agent', 'storage', force)]
     assert ('storage_name', ('storage',), {}) in client.calls
-    # the agent is only asked to release the storage when forced
-    released = [c for c in client.calls if c[0] == 'storage_release']
-    assert released == ([('storage_release', (),
-                          {'force': True, 'name': 'storage'})]
-                        if force else [])
+    # unmounted locally: the agent is not asked to release the storage
+    # (--force only kills the local mount process)
+    assert [c for c in client.calls if c[0] == 'storage_release'] == []
 
 
 @pytest.mark.parametrize('result,status', [
