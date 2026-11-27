@@ -975,4 +975,9 @@ class Server:
         with open('/proc/loadavg') as f:
             stats = f.readline().split()
             loadavg = stats[0]
-        self.notify(CONSTS.EVENTS.SYSTEM, f'{loadavg}')
+        memory = self.system_info.memory()
+        if memory is None:
+            self.notify(CONSTS.EVENTS.SYSTEM, f'{loadavg}')
+        else:
+            used, total = memory
+            self.notify(CONSTS.EVENTS.SYSTEM, f'{loadavg} {used} {total}')

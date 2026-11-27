@@ -24,13 +24,15 @@ _OS_RELEASE_ESCAPE = re.compile(r'\\([\\"$`])')
 
 class SystemInfo:
     """System information of the agent host (hostname, machine-id,
-    os-release, kernel, uptimes and network interfaces).
+    os-release, kernel, uptimes, network interfaces and memory usage).
 
     This class is the only place reading these values: users only see the
     dict returned by describe(). Static values (hostname, machine-id,
     os-release, kernel, architecture) are read once at construction, dynamic
-    values (uptimes, interfaces) on each call of describe(). Missing or
-    unreadable data never raises but is reported as None, {} or []."""
+    values (uptimes, interfaces) on each call of describe(). The memory
+    usage is not part of describe() but read on each call of memory().
+    Missing or unreadable data never raises but is reported as None, {} or
+    []."""
 
     OS_RELEASE_KEYS = ('NAME', 'VERSION_ID', 'VERSION_CODENAME',
                        'DEBIAN_VERSION_FULL', 'BUILD_ID', 'VARIANT',
@@ -134,6 +136,26 @@ class SystemInfo:
         return value
 
     # -- dynamic values -----------------------------------------------------
+
+    def memory(self):
+        """Memory usage of the host as (used, total) in bytes, read from
+        /proc/meminfo on each call (used = MemTotal - MemAvailable) or None
+        if it cannot be read."""
+        values = {}
+        try:
+            with open(self._path('proc/meminfo')) as f:
+                for line in f:
+                    key, _, rest = line.partition(':')
+                    if key in ('MemTotal', 'MemAvailable'):
+                        values[key] = int(rest.split()[0]) * 1024
+        except (OSError, ValueError, IndexError, UnicodeDecodeError):
+            return None
+        try:
+            total = values['MemTotal']
+            available = values['MemAvailable']
+        except KeyError:
+            return None
+        return (max(0, total - available), total)
 
     def _read_uptime(self):
         try:

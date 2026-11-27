@@ -962,7 +962,9 @@ The other events describe actions:
   ``<session>`` is ``<name>#<hash>`` (16 hexadecimal digits) or
   ``<name>#anonymous``: the session key is never published (see
   `Command line`_).
-* ``SYSTEM <load>``: load average of the agent.
+* ``SYSTEM <load> [<used> <total>]``: load average and memory usage in
+  bytes of the agent host (the memory usage is missing if it cannot be
+  read).
 
 Interactive
 -----------

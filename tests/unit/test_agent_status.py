@@ -312,3 +312,29 @@ def test_cli_agent_status_without_system():
     client = FakeClient(agent_status=COMPONENTS)
     assert invoke(['agent', 'status'], client).exit_code == 0
     assert [call[0] for call in client.calls] == ['agent_status']
+
+
+# -- SYSTEM event -------------------------------------------------------------
+
+def _system_events(monkeypatch, server, memory):
+    events = []
+    monkeypatch.setattr(server.system_info, 'memory', lambda: memory)
+    monkeypatch.setattr(server, 'notify',
+                        lambda what, info: events.append((what, info)))
+    server._system_monitor()
+    assert len(events) == 1
+    assert events[0][0] == CONSTS.EVENTS.SYSTEM
+    return events[0][1].split(' ')
+
+
+def test_system_event_with_memory(monkeypatch, make_server):
+    fields = _system_events(monkeypatch, make_server(), (1024, 4096))
+    assert len(fields) == 3
+    float(fields[0])
+    assert fields[1:] == ['1024', '4096']
+
+
+def test_system_event_without_memory(monkeypatch, make_server):
+    fields = _system_events(monkeypatch, make_server(), None)
+    assert len(fields) == 1
+    float(fields[0])
