@@ -10,7 +10,7 @@
 # ---------------------------------------------------------------------------
 #
 # The state of the resources the agent arbitrates between sessions: the
-# power of the target (and its boot firmware), the power outlets, the
+# power of the target (and its boot firmware), the
 # shared storages (their location), the target lock, the idle
 # power off and whether the agent is stopping. It is described by
 # immutable snapshots (State); describe_state() describes a snapshot for
@@ -28,7 +28,8 @@
 #   mtda.services.storage): it refuses its operations unless the target is
 #   off and attaches the storage to the target before it is powered on;
 # - one operation per resource: two power ons or two switches of an outlet
-#   must not interleave;
+#   must not interleave (the power outlets serialize theirs with an
+#   OperationLock, see mtda.services.power);
 # - the status poller must not overwrite a status while an operation is
 #   switching it (record()).
 #
@@ -78,16 +79,6 @@ class PowerState:
 
 
 @dataclass(frozen=True)
-class OutletState:
-    """A power outlet: its status, the operation in progress (transition)
-    and whether it powers external equipment (extern) rather than the
-    target (a board outlet)."""
-    status: str = CONSTS.POWER.UNSURE
-    transition: Optional[str] = None
-    extern: bool = False
-
-
-@dataclass(frozen=True)
 class StorageState:
     """A shared storage: where it is attached (location, see
     mtda.services.storage)."""
@@ -111,7 +102,6 @@ class State:
     changes create new ones (dataclasses.replace(), the dictionaries are
     replaced as well)."""
     power: PowerState = field(default_factory=PowerState)
-    outlets: Dict[str, OutletState] = field(default_factory=dict)
     storages: Dict[str, StorageState] = field(default_factory=dict)
     # target lock: session owning it, when it expires and why it was taken
     owner: Optional[Session] = None
@@ -128,15 +118,10 @@ class Op(enum.Enum):
     POWER_OFF = 'power off'
     POWER_TOGGLE = 'power toggle'
     FIRMWARE = 'firmware'
-    # power outlets
-    OUTLET_ON = 'outlet on'
-    OUTLET_OFF = 'outlet off'
-    OUTLET_TOGGLE = 'outlet toggle'
 
 
 POWER_OPS = frozenset({Op.POWER_ON, Op.POWER_OFF, Op.POWER_TOGGLE,
                        Op.FIRMWARE})
-OUTLET_OPS = frozenset({Op.OUTLET_ON, Op.OUTLET_OFF, Op.OUTLET_TOGGLE})
 
 
 def what(name):
@@ -168,36 +153,12 @@ def idle_deadline(state):
     return idle.deadline
 
 
-def outlet_status(state, name):
-    """Recorded status of the name outlet, POWER.UNSURE if there is no such
-    outlet."""
-    outlet = state.outlets.get(name)
-    return CONSTS.POWER.UNSURE if outlet is None else outlet.status
-
-
-def board_statuses(state):
-    """Statuses the power of the target is derived from: the one reported
-    by the backend (virtual machines) and those of the board outlets
-    (outlets that are not extern)."""
-    statuses = []
-    if state.power.backend is not None:
-        statuses.append(state.power.backend)
-    statuses.extend(outlet.status for outlet in state.outlets.values()
-                    if not outlet.extern)
-    return statuses
-
-
-def has_board_power(state):
-    """Whether board outlets (outlets that are not extern) power the
-    target."""
-    return any(not outlet.extern for outlet in state.outlets.values())
-
-
-def target_status(state):
-    """Power status of the target derived from board_statuses(): UNSURE if
-    any of them is UNSURE, else ON if any of them is ON, else OFF. None
-    without any of them (the status of the target is not known)."""
-    statuses = board_statuses(state)
+def target_status(statuses):
+    """Power status of the target derived from statuses (the one reported
+    by the backend of virtual machines and those of the board outlets, see
+    mtda.machine.power.MachinePower): UNSURE if any of them is UNSURE, else
+    ON if any of them is ON, else OFF. None without any of them (the status
+    of the target is not known)."""
     if not statuses:
         return None
     if any(s not in (CONSTS.POWER.ON, CONSTS.POWER.OFF) for s in statuses):
@@ -219,13 +180,15 @@ def _on_since(power, status):
 
 def _derive(state):
     """state with the power status of the target derived from the
-    backend and the board outlets (see target_status()), unless the power
-    is in transition (the operation in progress sets it) or nothing powers
-    it. Returns (state, whether the status changed)."""
+    backend (see target_status(); the board outlets are considered by
+    MachinePower.outlet_changed()), unless the power is in transition (the
+    operation in progress sets it) or there is no backend. Returns (state,
+    whether the status changed)."""
     power = state.power
     if power.transition is not None:
         return state, False
-    status = target_status(state)
+    status = target_status([] if power.backend is None
+                           else [power.backend])
     if status is None or status == power.status:
         return state, False
     power = dataclasses.replace(power, status=status,
@@ -245,8 +208,7 @@ def _remaining(deadline, now):
 
 def describe_state(state, now=None):
     """JSON-serializable description of state for consumers: the power of
-    the target (uptime in seconds, None when off), the outlets, the
-    storages, the idle power off and the target lock
+    the target (uptime in seconds, None when off), the storages, the idle power off and the target lock
     (remaining seconds at now, time.time() if None). Sessions are given
     by their name only."""
     now = time.time() if now is None else now
@@ -262,10 +224,6 @@ def describe_state(state, now=None):
                   'uptime': uptime,
                   'backend': power.backend,
                   'firmware': power.firmware},
-        'outlets': {name: {'status': outlet.status,
-                           'transition': outlet.transition,
-                           'extern': outlet.extern}
-                    for name, outlet in state.outlets.items()},
         'storages': storages,
         'idle': {'timeout': state.idle.timeout,
                  'remaining': _remaining(idle_deadline(state), now)},
@@ -379,22 +337,16 @@ FOREVER = math.inf
 POWER_KEY = ('power',)
 
 
-def outlet_key(name):
-    return ('outlet', name)
-
-
 def describe(key):
     """How the key resource is called in messages."""
-    if key == POWER_KEY:
-        return 'power'
-    return f"power outlet '{key[1]}'"
+    return 'power'
 
 
 def resource(state, key):
     """The key resource of state, None if there is none."""
     if key == POWER_KEY:
         return state.power
-    return state.outlets.get(key[1])
+    return None
 
 
 def with_resource(state, key, **changes):
@@ -403,11 +355,7 @@ def with_resource(state, key, **changes):
     if current is None:
         return state
     new = dataclasses.replace(current, **changes)
-    if key == POWER_KEY:
-        return dataclasses.replace(state, power=new)
-    items = dict(state.outlets)
-    items[key[1]] = new
-    return dataclasses.replace(state, outlets=items)
+    return dataclasses.replace(state, power=new)
 
 
 def with_storage(state, name, **changes):
@@ -426,23 +374,19 @@ def with_storage(state, name, **changes):
 
 def involved(state, op, name=None):
     """Keys of the resources involved in op: the power of the target for
-    power operations, the name outlet for outlet operations. The outlets
-    following the power of the target are reserved by the power
-    operations while they are switched only (power scripts may switch
-    them)."""
+    power operations (the power outlets serialize their operations
+    themselves, see mtda.services.power)."""
     if op in POWER_OPS:
         return (POWER_KEY,)
-    if op in OUTLET_OPS:
-        return (outlet_key(name),)
     return ()
 
 
 class Reservation:
     """Resources reserved for an operation (see AgentState.reserve()): the
     operation acts (without the lock of the state) and then commits its
-    changes to its main resource (the power of the target or the outlet)
-    or aborts. Used as a context manager, the reservation is aborted
-    unless it was committed.
+    changes to its main resource (the power of the target) or aborts. Used
+    as a context manager, the reservation is aborted unless it was
+    committed.
 
     Changes of the reserved resource may be made meanwhile by the thread
     holding the reservation (AgentState.set_*()). The holder reads the
@@ -494,7 +438,7 @@ class _LockListener:
 
 class AgentState:
     """Current state of the agent (see State), shared by the power of the
-    machine, the outlets, the storage services and the session manager.
+    machine, the storage services and the session manager.
 
     A single lock (a condition variable) protects it. It is only held to
     check, reserve and commit, never while drivers, hooks, scripts or
@@ -522,9 +466,10 @@ class AgentState:
     mtda.services.Service.publish()).
 
     The power status of the target is derived from the status of the
-    backend and of the board outlets when they are recorded while the
-    power is not in transition (changes made outside of the agent, see
-    target_status()): the power observer (see set_power_observer()) is
+    backend when it is recorded while the power is not in transition
+    (changes made outside of the agent, see target_status(); the board
+    outlets are considered by MachinePower.outlet_changed()): the power
+    observer (see set_power_observer()) is
     then called (it publishes the new status). A power operation in
     progress sets the status itself.
 
@@ -612,8 +557,7 @@ class AgentState:
             state = with_resource(self._state, key, **changes)
             changed = resource(state, key) != current
             derived = False
-            if key[0] == 'outlet' or (key == POWER_KEY and
-                                      'status' not in changes):
+            if 'status' not in changes:
                 state, derived = _derive(state)
             self._apply(state)
         if derived:
@@ -632,8 +576,8 @@ class AgentState:
 
     def set_power_observer(self, callback):
         """Call callback(status) when the power status of the target was
-        derived from a change of the backend or of the board outlets made
-        outside of a power operation (see target_status()), without any
+        derived from a change of the backend made outside of a power
+        operation (see target_status()), without any
         lock held. callback publishes the new status and must handle its
         errors."""
         self._power_observer = callback
@@ -660,10 +604,6 @@ class AgentState:
         given."""
         return self._set(POWER_KEY, changes)
 
-    def set_outlet(self, name, **changes):
-        """Change the name outlet (see set_power())."""
-        return self._set(outlet_key(name), changes)
-
     def set_storage(self, name, **changes):
         """Change the name storage (location), never waits.
         Returns whether it was changed."""
@@ -676,17 +616,6 @@ class AgentState:
             return new
         self.update(change)
         return bool(changed)
-
-    def set_outlets(self, externs):
-        """Register the outlets of externs ({name: extern}), replacing the
-        previous ones (the status of the outlets that are kept is kept)."""
-        def change(state):
-            items = {name: dataclasses.replace(
-                         state.outlets.get(name, OutletState()),
-                         extern=bool(extern))
-                     for name, extern in externs.items()}
-            return dataclasses.replace(state, outlets=items)
-        self.update(change)
 
     def register_storage(self, name, location=None):
         """Register the name storage (or update its location if given)."""
@@ -732,8 +661,7 @@ class AgentState:
 
     def reserve(self, op, session=None, name=None, transition=None,
                 timeout=None):
-        """Reserve the resources involved in op (run by session on the name
-        outlet): wait until they are not in transition (up to timeout
+        """Reserve the resources involved in op (run by session): wait until they are not in transition (up to timeout
         seconds, STATE.WAIT_TIMEOUT if None, then raise Busy; FOREVER never
         gives up) and set their transition (op if None). Raises RuntimeError at once if the calling
         thread already reserved one of them (e.g. a power script powering the

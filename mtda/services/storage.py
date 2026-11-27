@@ -135,8 +135,8 @@ class StorageService(InstanceService):
             self.driver.on_write = self.notify_write
         self._register()
 
-    def inventory_state(self, snapshot):
-        return storage_status_text(snapshot, self.name)
+    def inventory_state(self):
+        return storage_status_text(self.server.state.snapshot(), self.name)
 
     def _state(self):
         """State of the storage (see mtda.state.StorageState)."""

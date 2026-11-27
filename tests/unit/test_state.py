@@ -14,10 +14,10 @@ import pytest
 
 import mtda.constants as CONSTS
 from mtda.session_id import Session
-from mtda.state import (Busy, IdleState, Op, OutletState, PowerState, State,
+from mtda.state import (Busy, IdleState, Op, PowerState, State,
                         StorageState, describe_state, idle_deadline,
-                        involved, outlet_status, has_board_power,
-                        storage_status_text, target_status, with_storage)
+                        involved, storage_status_text, target_status,
+                        with_storage)
 
 ON, OFF, UNSURE = CONSTS.POWER.ON, CONSTS.POWER.OFF, CONSTS.POWER.UNSURE
 HOST, TARGET = CONSTS.STORAGE.ON_HOST, CONSTS.STORAGE.ON_TARGET
@@ -36,11 +36,11 @@ def make(power=OFF, location=HOST, owner=None, stopping=False,
 
 def test_involved():
     """Power operations only involve the power of the target (the
-    storages are never reserved), outlet operations their outlet."""
+    storages are never reserved, the outlets serialize their operations
+    themselves)."""
     state = make()
     for op in (Op.POWER_ON, Op.POWER_OFF, Op.POWER_TOGGLE, Op.FIRMWARE):
         assert involved(state, op) == (('power',),)
-    assert involved(state, Op.OUTLET_ON, 'hub') == (('outlet', 'hub'),)
 
 
 def test_with_storage():
@@ -59,8 +59,6 @@ def test_describe_state():
     state = State(
         power=PowerState(ON, on_since=time.monotonic() - 10,
                          backend=ON, firmware='efi'),
-        outlets={'hub': OutletState(ON, extern=True),
-                 'psu': OutletState(OFF, transition='outlet on')},
         storages={'storage': StorageState(HOST),
                   'data': StorageState(TARGET)},
         owner=alice, owner_deadline=1100, owner_reason='flashing',
@@ -71,10 +69,6 @@ def test_describe_state():
     assert described == {
         'power': {'status': ON, 'transition': None, 'backend': ON,
                   'firmware': 'efi'},
-        'outlets': {'hub': {'status': ON, 'transition': None,
-                            'extern': True},
-                    'psu': {'status': OFF, 'transition': 'outlet on',
-                            'extern': False}},
         'storages': {
             'storage': {'location': HOST},
             'data': {'location': TARGET}},
@@ -96,7 +90,7 @@ def test_describe_empty_state():
     assert described == {
         'power': {'status': UNSURE, 'transition': None, 'uptime': None,
                   'backend': None, 'firmware': None},
-        'outlets': {}, 'storages': {},
+        'storages': {},
         'idle': {'timeout': 0, 'remaining': None},
         'lock': {'owner': None, 'remaining': None, 'reason': None},
         'stopping': False}
@@ -109,12 +103,6 @@ def test_storage_status_text():
     assert storage_status_text(make(), 'missing') == CONSTS.STORAGE.UNKNOWN
 
 
-def test_outlet_status():
-    state = State(outlets={'hub': OutletState(ON)})
-    assert outlet_status(state, 'hub') == ON
-    assert outlet_status(state, 'missing') == UNSURE
-
-
 # -- AgentState ---------------------------------------------------------------
 
 @pytest.fixture
@@ -124,7 +112,6 @@ def agent():
     from mtda.state import AgentState
     agent = AgentState()
     agent.set_power(status=OFF)
-    agent.set_outlets({'hub': True, 'lamp': True})
     agent.register_storage('storage', location=HOST)
     agent.register_storage('data', location=HOST)
     return agent
@@ -150,13 +137,10 @@ def test_reserve_sets_transitions(agent):
     r = agent.reserve(Op.POWER_ON, ALICE, transition='powering on')
     state = agent.snapshot()
     assert state.power.transition == 'powering on'
-    # outlets are reserved while they are switched only
-    assert state.outlets['hub'].transition is None
-    assert state.outlets['lamp'].transition is None
     r.commit(status=ON)
     state = agent.snapshot()
-    assert state.power == PowerState(ON)
-    assert state.outlets['hub'].transition is None
+    assert state.power.status == ON
+    assert state.power.transition is None
 
 
 def test_state_has_no_server(agent):
@@ -168,10 +152,10 @@ def test_state_has_no_server(agent):
 
 def test_abort_clears_transitions(agent):
     with pytest.raises(OSError):
-        with agent.reserve(Op.OUTLET_ON, ALICE, 'hub'):
+        with agent.reserve(Op.POWER_ON, ALICE):
             raise OSError('driver failed')
-    assert agent.snapshot().outlets['hub'].transition is None
-    with agent.reserve(Op.OUTLET_ON, ALICE, 'hub', timeout=0) as r:
+    assert agent.snapshot().power.transition is None
+    with agent.reserve(Op.POWER_ON, ALICE, timeout=0) as r:
         r.abort()
 
 
@@ -205,14 +189,13 @@ def test_waiting_operation_proceeds_after_commit(agent):
 
 def test_timeout(agent):
     import time
-    agent.reserve(Op.OUTLET_ON, ALICE, 'hub', transition='switching')
+    agent.reserve(Op.POWER_ON, ALICE, transition='switching')
     start = time.monotonic()
     thread, result = in_thread(lambda: agent.reserve(
-        Op.OUTLET_OFF, BOB, 'hub', timeout=0.2))
+        Op.POWER_OFF, BOB, timeout=0.2))
     thread.join(5)
     assert isinstance(result[0], Busy)
-    assert str(result[0]) == "power outlet 'hub' busy (switching), gave up " \
-        "after 0.2 s"
+    assert str(result[0]) == "power busy (switching), gave up after 0.2 s"
     assert time.monotonic() - start < 2
 
 
@@ -227,19 +210,6 @@ def test_reentrant_reservation_refused(agent):
         agent.reserve(Op.POWER_OFF, ALICE, timeout=60)
     assert time.monotonic() - start < 1
     r.abort()
-
-
-def test_independent_resources(agent):
-    """Different outlets and power do not wait for each other."""
-    agent.reserve(Op.OUTLET_ON, ALICE, 'hub')
-    thread, result = in_thread(lambda: agent.reserve(
-        Op.OUTLET_ON, BOB, 'lamp', timeout=0))
-    thread.join(5)
-    assert result[0].keys == (('outlet', 'lamp'),)
-    thread, result = in_thread(lambda: agent.reserve(
-        Op.POWER_ON, BOB, timeout=0))
-    thread.join(5)
-    assert result[0].keys == (('power',),)
 
 
 def test_set_by_holder_only(agent):
@@ -260,17 +230,12 @@ def test_set_by_holder_only(agent):
 def test_setters_return_whether_changed(agent):
     """The setters return whether they changed the state (the owner of the
     change then publishes its event)."""
-    from mtda.state import POWER_KEY, outlet_key
+    from mtda.state import POWER_KEY
     assert agent.set_power(status=OFF) is False
     assert agent.set_power(status=ON) is True
     assert agent.set_power(status=ON) is False
     assert agent.set_power(firmware='efi') is True
     assert agent.set_power(firmware='efi') is False
-    assert agent.set_outlet('hub', status=ON) is True
-    assert agent.set_outlet('hub', status=ON) is False
-    assert agent.set_outlet('missing', status=ON) is False
-    assert agent.record(outlet_key('hub'), 'status', lambda: ON) is False
-    assert agent.record(outlet_key('hub'), 'status', lambda: OFF) is True
     assert agent.record(POWER_KEY, 'backend', lambda: None) is False
     assert agent.record(POWER_KEY, 'backend', lambda: OFF) is True
 
@@ -442,9 +407,6 @@ def test_registration(agent):
     assert state.storages['storage'] == StorageState(TARGET)
     agent.retain_storages(['data'])
     assert list(agent.snapshot().storages) == ['data']
-    agent.set_outlet('hub', status=ON)
-    agent.set_outlets({'hub': False})
-    assert agent.snapshot().outlets == {'hub': OutletState(ON, extern=False)}
     agent.set_stopping()
     assert agent.snapshot().stopping is True
 
@@ -465,91 +427,31 @@ def test_reservation_of_ended_thread(agent):
 
 # -- power status of the target ----------------------------------------------
 
-def powered(backend=None, **outlets):
-    """State whose target is powered by the backend status (virtual
-    machines) and outlets (name=(status, extern))."""
-    return State(power=PowerState(OFF, backend=backend),
-                 outlets={name: OutletState(status, extern=extern)
-                          for name, (status, extern) in outlets.items()})
-
-
-@pytest.mark.parametrize('backend,outlets,expected', [
+@pytest.mark.parametrize('statuses,expected', [
     # nothing powers the target
-    (None, {}, None),
-    (None, {'probe': (ON, True)}, None),
-    # the backend alone
-    (ON, {}, ON),
-    (OFF, {}, OFF),
-    (UNSURE, {}, UNSURE),
-    # board outlets: UNSURE > ON > OFF
-    (None, {'psu1': (ON, False), 'psu2': (ON, False)}, ON),
-    (None, {'psu1': (ON, False), 'psu2': (OFF, False)}, ON),
-    (None, {'psu1': (OFF, False), 'psu2': (OFF, False)}, OFF),
-    (None, {'psu1': (ON, False), 'psu2': (UNSURE, False)}, UNSURE),
-    (None, {'psu1': (OFF, False), 'psu2': (UNSURE, False)}, UNSURE),
-    # extern outlets are ignored
-    (None, {'psu1': (OFF, False), 'probe': (ON, True)}, OFF),
-    (None, {'psu1': (ON, False), 'probe': (UNSURE, True)}, ON),
-    # backend and board outlets combined
-    (OFF, {'psu1': (ON, False)}, ON),
-    (ON, {'psu1': (UNSURE, False)}, UNSURE),
-    (OFF, {'psu1': (OFF, False), 'probe': (ON, True)}, OFF),
+    ([], None),
+    # a single status (e.g. the backend alone)
+    ([ON], ON),
+    ([OFF], OFF),
+    ([UNSURE], UNSURE),
+    # UNSURE > ON > OFF
+    ([ON, ON], ON),
+    ([ON, OFF], ON),
+    ([OFF, OFF], OFF),
+    ([ON, UNSURE], UNSURE),
+    ([OFF, UNSURE], UNSURE),
 ])
-def test_target_status(backend, outlets, expected):
-    assert target_status(powered(backend, **outlets)) == expected
-
-
-def test_has_board_power():
-    assert has_board_power(powered()) is False
-    assert has_board_power(powered(ON)) is False
-    assert has_board_power(powered(probe=(ON, True))) is False
-    assert has_board_power(powered(psu=(OFF, False),
-                                   probe=(ON, True))) is True
+def test_target_status(statuses, expected):
+    assert target_status(statuses) == expected
 
 
 @pytest.fixture
-def board(agent):
-    """agent whose target is powered by two board outlets (psu1, psu2)
-    with an extern one (probe), all off, its power observer recording its
-    calls in agent.observed."""
-    agent.set_outlets({'psu1': False, 'psu2': False, 'probe': True})
-    for name in ('psu1', 'psu2', 'probe'):
-        agent.set_outlet(name, status=OFF)
+def observed(agent):
+    """agent whose power observer records its calls in agent.observed."""
     agent.observed = []
     agent.set_power_observer(lambda status: agent.observed.append(
         (status, agent.held())))
     return agent
-
-
-def test_status_derived_from_board_outlets(board):
-    agent = board
-    assert agent.set_outlet('psu1', status=ON) is True
-    # unchanged: no change to publish
-    assert agent.set_outlet('psu1', status=ON) is False
-    state = agent.snapshot()
-    assert state.power.status == ON
-    assert state.power.on_since is not None
-    # the observer is called without the lock held
-    assert agent.observed == [(ON, False)]
-    on_since = state.power.on_since
-    # one of the redundant outlets is still on
-    agent.set_outlet('psu2', status=ON)
-    agent.set_outlet('psu1', status=OFF)
-    assert agent.snapshot().power.status == ON
-    assert agent.snapshot().power.on_since == on_since
-    assert agent.observed == [(ON, False)]
-    agent.set_outlet('psu2', status=OFF)
-    state = agent.snapshot()
-    assert state.power.status == OFF
-    assert state.power.on_since is None
-    assert agent.observed == [(ON, False), (OFF, False)]
-
-
-def test_extern_outlets_not_derived(board):
-    agent = board
-    agent.set_outlet('probe', status=ON)
-    assert agent.snapshot().power.status == OFF
-    assert agent.observed == []
 
 
 def test_status_derived_from_backend(agent):
@@ -565,10 +467,9 @@ def test_status_derived_from_backend(agent):
     assert observed == [ON, UNSURE]
 
 
-def test_status_not_derived_during_transition(board):
-    agent = board
+def test_status_not_derived_during_transition(observed):
+    agent = observed
     r = agent.reserve(Op.POWER_ON, ALICE)
-    agent.set_outlet('psu1', status=ON)
     agent.set_power(backend=ON)
     assert agent.snapshot().power.status == OFF
     assert agent.observed == []
@@ -578,8 +479,10 @@ def test_status_not_derived_during_transition(board):
     assert agent.observed == []
 
 
-def test_status_set_explicitly_not_derived(board):
-    agent = board
+def test_status_set_explicitly_not_derived(observed):
+    agent = observed
+    agent.set_power(backend=OFF)
+    agent.observed.clear()
     agent.set_power(status=UNSURE)
     assert agent.snapshot().power.status == UNSURE
     assert agent.observed == []
@@ -600,31 +503,31 @@ def test_on_since_follows_status(agent):
 
 
 def test_record(agent):
-    from mtda.state import POWER_KEY, outlet_key
+    from mtda.state import POWER_KEY
     assert agent.record(POWER_KEY, 'backend', lambda: ON) is True
     assert agent.snapshot().power.backend == ON
-    assert agent.record(outlet_key('none'), 'status', lambda: ON) is False
+    assert agent.record(('none',), 'status', lambda: ON) is False
     # changed while it was read: the value read may be stale
     calls = []
 
     def read():
         calls.append('read')
-        agent.set_outlet('hub', status=ON)
+        agent.set_power(firmware='efi')
         return OFF
 
-    assert agent.record(outlet_key('hub'), 'status', read) is False
-    assert agent.snapshot().outlets['hub'].status == ON
+    assert agent.record(POWER_KEY, 'backend', read) is False
+    assert agent.snapshot().power.backend == ON
     # in transition for another thread: not even read
-    r = agent.reserve(Op.OUTLET_OFF, ALICE, 'hub')
+    r = agent.reserve(Op.POWER_OFF, ALICE)
     thread, result = in_thread(lambda: agent.record(
-        outlet_key('hub'), 'status', read))
+        POWER_KEY, 'backend', read))
     thread.join(5)
     assert result == [False]
     assert calls == ['read']
     # the thread holding the reservation records it
-    assert agent.record(outlet_key('hub'), 'status', lambda: OFF) is True
+    assert agent.record(POWER_KEY, 'backend', lambda: OFF) is True
     r.abort()
-    assert agent.snapshot().outlets['hub'].status == OFF
+    assert agent.snapshot().power.backend == OFF
 
 
 def test_lock_listener_cancel():
