@@ -161,8 +161,8 @@ class PowerService(InstanceService):
     def _switch_driver(self, status):
         """Switch the driver to status, attempted up to retries times: an
         attempt succeeds if the driver then reports status. The status it
-        last reported is recorded (and published if it changed). Returns it and the exception raised by
-        the last attempt (None if none)."""
+        last reported is recorded (and published if it changed). Returns it
+        and the exception raised by the last attempt (None if none)."""
         driver = self.driver
         action = driver.on if status == CONSTS.POWER.ON else driver.off
         observed, exception = CONSTS.POWER.UNSURE, None

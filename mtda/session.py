@@ -54,7 +54,7 @@ class SessionManager:
     Operations only record the activity of their session (ping()): the
     sessions are checked by the timer of the manager (check(), started by
     start()), so the callbacks are never called by an operation that may
-    have reserved resources of the agent (e.g. a power script using the
+    hold the operation lock of a resource (e.g. a power script using the
     console). New sessions are announced by the next check.
 
     The sessions that were active within the session timeout are given by
