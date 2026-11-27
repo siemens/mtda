@@ -22,8 +22,23 @@
 # (a condition variable), never held during I/O: operations reserve the
 # resources they involve (reserve(): their transition is set, others wait
 # for it to end), act without the lock (drivers, hooks, scripts...) and
-# commit their changes (Reservation.commit()). Leases are stable states:
-# operations conflicting with them are refused, not waited for.
+# commit their changes (Reservation.commit()).
+#
+# Why coordination is needed (invariants):
+# - power vs non-hotplug storage: such a storage may only be swapped while
+#   the target is off, and the target may only be powered on while no such
+#   storage is leased. Both actions are slow (scripts, USB, NBD), so
+#   checking a status is not enough: both checks could pass before either
+#   action changes the state. Each side publishes its intent atomically
+#   (its transition) before acting;
+# - one operation per resource: two switches to the host, two lease opens
+#   or two power ons must not interleave (e.g. a lease does I/O between
+#   "no lease" and "lease recorded");
+# - the status poller must not overwrite a status while an operation is
+#   switching it (record());
+# - leases give a session long-lived exclusivity: they are state, not
+#   locking, operations conflicting with them are refused, not waited for
+#   (unlike transitions, which are short and waited for).
 #
 # Principles:
 # - state that consumers list lives in State, without shadow copies in
@@ -695,6 +710,20 @@ class AgentState:
     - Reservation.commit() applies its changes and clears the
       transitions.
 
+    A status check alone would not do: the actions are slow, so two
+    conflicting operations (e.g. powering the target on and swapping a
+    non-hotplug storage) could both pass their checks before either
+    changes the state. reserve() checks the rules and publishes the
+    intent (the transition) atomically, before the operation acts.
+
+    The thread holding a reservation is recorded per resource (_holders):
+    only the holder may change a resource in transition, e.g. the storage
+    hooks run by a power operation (before_target_start...) switch the
+    non-hotplug storages it reserved, while the status poller may not
+    (see record()). A holder reserving one of its own resources again
+    (e.g. a power script powering the target on) gets an error instead of
+    deadlocking on itself.
+
     The events describing the changes of the state (see diff_events())
     are published through server.notify() once the lock was released, in
     the order of the changes.
@@ -719,7 +748,8 @@ class AgentState:
         self._cond = threading.Condition()
         self._state = State()
         # thread holding the reservation of each resource in transition (the
-        # Thread object: identifiers of threads that ended are reused)
+        # Thread object: identifiers of threads that ended are reused): only
+        # it may change the resource, reserving it again is an error
         self._holders = {}
         # events waiting to be published
         self._events = []
