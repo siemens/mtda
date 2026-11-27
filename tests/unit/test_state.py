@@ -14,12 +14,10 @@ import pytest
 
 import mtda.constants as CONSTS
 from mtda.session_id import Session
-from mtda.state import (AGENT, TARGET as TARGET_HOLDER, Busy, IdleState,
-                        Op, OutletState, PowerState, State, StorageState,
-                        describe_state, holder_name, holder_of,
-                        idle_deadline, involved, outlet_status,
-                        has_board_power, same_owner, storage_status_text,
-                        target_status, with_storage)
+from mtda.state import (Busy, IdleState, Op, OutletState, PowerState, State,
+                        StorageState, describe_state, idle_deadline,
+                        involved, outlet_status, has_board_power,
+                        storage_status_text, target_status, with_storage)
 
 ON, OFF, UNSURE = CONSTS.POWER.ON, CONSTS.POWER.OFF, CONSTS.POWER.UNSURE
 HOST, TARGET = CONSTS.STORAGE.ON_HOST, CONSTS.STORAGE.ON_TARGET
@@ -27,11 +25,11 @@ ALICE = Session('alice')
 BOB = Session('bob')
 
 
-def make(power=OFF, location=HOST, locked_by=None, owner=None,
-         stopping=False, name='storage'):
+def make(power=OFF, location=HOST, owner=None, stopping=False,
+         name='storage'):
     """State with the power of the target and a single storage."""
     return State(power=PowerState(power),
-                 storages={name: StorageState(location, locked_by)},
+                 storages={name: StorageState(location)},
                  owner=owner,
                  stopping=stopping)
 
@@ -45,43 +43,10 @@ def test_involved():
     assert involved(state, Op.OUTLET_ON, 'hub') == (('outlet', 'hub'),)
 
 
-def test_holders_and_same_owner():
-    shared1 = Session('user1@host1', 'shared-key')
-    shared2 = Session('user2@host2', 'shared-key')
-    other = Session('user3@host3', 'other-key')
-    # sessions with the same key are the same owner
-    assert same_owner(shared1, shared2) is True
-    assert same_owner(shared1, other) is False
-    # anonymous sessions only with the same name
-    assert same_owner(Session('alice@pc'), Session('alice@pc')) is True
-    assert same_owner(Session('alice@pc'), Session('bob@pc2')) is False
-    # the target and the agent are only themselves
-    for holder in (TARGET_HOLDER, AGENT):
-        assert same_owner(holder, holder) is True
-        assert same_owner(holder, shared1) is False
-        assert same_owner(shared1, holder) is False
-        assert same_owner(holder, None) is False
-        assert same_owner(None, holder) is False
-    assert same_owner(TARGET_HOLDER, AGENT) is False
-    assert same_owner(None, None) is True
-    # sessions of the agent itself
-    assert holder_of(None) is AGENT
-    assert holder_of(ALICE) is ALICE
-
-
-def test_holder_name():
-    assert holder_name(None) is None
-    assert holder_name(Session('alice', 'key')) == 'alice'
-    assert holder_name(TARGET_HOLDER) == 'the target'
-    assert holder_name(AGENT) == 'the agent'
-    assert str(TARGET_HOLDER) == 'the target'
-    assert TARGET_HOLDER.name == 'target'
-
-
 def test_with_storage():
     state = make()
-    assert with_storage(state, 'storage', locked_by=ALICE).storages[
-        'storage'] == StorageState(HOST, ALICE)
+    assert with_storage(state, 'storage', location=TARGET).storages[
+        'storage'] == StorageState(TARGET)
     # unchanged or unknown: the same state
     assert with_storage(state, 'storage', location=HOST) is state
     assert with_storage(state, 'missing', location=TARGET) is state
@@ -96,9 +61,8 @@ def test_describe_state():
                          backend=ON, firmware='efi'),
         outlets={'hub': OutletState(ON, extern=True),
                  'psu': OutletState(OFF, transition='outlet on')},
-        storages={'storage': StorageState(HOST, locked_by=alice),
-                  'data': StorageState(TARGET, locked_by=TARGET_HOLDER),
-                  'spare': StorageState(HOST)},
+        storages={'storage': StorageState(HOST),
+                  'data': StorageState(TARGET)},
         owner=alice, owner_deadline=1100, owner_reason='flashing',
         idle=IdleState(timeout=60, deadline=500))
     described = describe_state(state, now=1000)
@@ -112,9 +76,8 @@ def test_describe_state():
                     'psu': {'status': OFF, 'transition': 'outlet on',
                             'extern': False}},
         'storages': {
-            'storage': {'location': HOST, 'locked_by': 'alice'},
-            'data': {'location': TARGET, 'locked_by': 'the target'},
-            'spare': {'location': HOST, 'locked_by': None}},
+            'storage': {'location': HOST},
+            'data': {'location': TARGET}},
         # locked: the timeout after the end of the lock
         'idle': {'timeout': 60, 'remaining': 160},
         'lock': {'owner': 'alice', 'remaining': 100, 'reason': 'flashing'},
@@ -142,12 +105,7 @@ def test_describe_empty_state():
 
 def test_storage_status_text():
     assert storage_status_text(make(), 'storage') == HOST
-    assert storage_status_text(make(locked_by=ALICE), 'storage') == \
-        f'{HOST} (in use by alice)'
-    assert storage_status_text(make(location=TARGET,
-                                    locked_by=TARGET_HOLDER),
-                               'storage') == \
-        f'{TARGET} (in use by the target)'
+    assert storage_status_text(make(location=TARGET), 'storage') == TARGET
     assert storage_status_text(make(), 'missing') == CONSTS.STORAGE.UNKNOWN
 
 
@@ -219,16 +177,16 @@ def test_abort_clears_transitions(agent):
 
 def test_set_storage(agent):
     """Storages are never reserved: they are changed at once."""
-    assert agent.set_storage('storage', locked_by=ALICE) is True
-    assert agent.set_storage('storage', locked_by=ALICE) is False
-    assert agent.set_storage('missing', locked_by=ALICE) is False
+    unknown = CONSTS.STORAGE.UNKNOWN
+    assert agent.set_storage('storage', location=unknown) is True
+    assert agent.set_storage('storage', location=unknown) is False
+    assert agent.set_storage('missing', location=unknown) is False
     with agent.reserve(Op.POWER_ON, ALICE):
         thread, result = in_thread(
             lambda: agent.set_storage('storage', location=TARGET))
         thread.join(5)
         assert result == [True]
-    assert agent.snapshot().storages['storage'] == StorageState(TARGET,
-                                                                ALICE)
+    assert agent.snapshot().storages['storage'] == StorageState(TARGET)
 
 
 def test_waiting_operation_proceeds_after_commit(agent):
@@ -478,11 +436,10 @@ def test_lock_release_keeps_later_idle_deadline(agent):
 
 def test_registration(agent):
     agent.register_storage('storage', location=TARGET)
-    agent.set_storage('storage', locked_by=ALICE)
-    # registered again: the location is kept unless given, the holder kept
+    # registered again: the location is kept unless given
     agent.register_storage('storage')
     state = agent.snapshot()
-    assert state.storages['storage'] == StorageState(TARGET, ALICE)
+    assert state.storages['storage'] == StorageState(TARGET)
     agent.retain_storages(['data'])
     assert list(agent.snapshot().storages) == ['data']
     agent.set_outlet('hub', status=ON)
@@ -668,17 +625,6 @@ def test_record(agent):
     assert agent.record(outlet_key('hub'), 'status', lambda: OFF) is True
     r.abort()
     assert agent.snapshot().outlets['hub'].status == OFF
-
-
-def test_storage_holders(agent):
-    assert agent.storage_holders() == []
-    agent.set_storage('data', locked_by=TARGET_HOLDER)
-    agent.set_storage('storage', locked_by=ALICE)
-    # in storage order
-    assert agent.storage_holders() == [('storage', ALICE),
-                                       ('data', TARGET_HOLDER)]
-    agent.set_storage('storage', locked_by=None)
-    assert agent.storage_holders() == [('data', TARGET_HOLDER)]
 
 
 def test_lock_listener_cancel():

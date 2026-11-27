@@ -440,7 +440,6 @@ def attach_storage(server, driver, name='primary'):
     service.writer = AsyncImageWriter(server, driver, service=service)
     if server.sessions.running:
         # attached to a started server: started as the agent would have
-        # (subscribes to the sessions and lock changes)
         service.start()
     return service
 
@@ -741,17 +740,6 @@ def run_with_timeout(func, timeout=5):
     thread.join(timeout)
     assert not thread.is_alive(), 'deadlock'
     return result[0]
-
-
-def hold(service, session=None, write=False):
-    """Let session use the storage of service (as if it mounted or
-    exported it, or opened it to write an image if write): returns the
-    StorageUse (see StorageService._acquire()), ended with
-    service._end()."""
-    use = service._acquire(session)
-    if write:
-        service._write_use = use
-    return use
 
 
 def make_storage_server(make_server, power=True, names=('primary',)):

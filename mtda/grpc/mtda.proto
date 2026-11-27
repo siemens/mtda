@@ -377,14 +377,11 @@ message StorageLayoutResponse {
 // NBD tunnel (StorageNbd): the client opens the storage with the first
 // message, the agent answers with a READY (or ERROR) control message. NBD
 // traffic is then carried by data messages in both directions until either
-// side closes the stream. The agent sends RELEASE_REQUESTED with the reason
-// before it stops the export (agent stopping, storage released by its
-// holder, inactive session, target locked by another owner): the client is
-// expected to unmount it, disconnect its NBD device and close the stream.
-// The export is stopped once the "storage-release" timeout elapsed (when
-// the agent stops or the storage is released by its holder) or at once
-// (inactive session, target locked by another owner): the client then
-// reports the reason it was given.
+// side closes the stream. The export lives as long as the stream: it is
+// stopped once the stream ended (e.g. closed by the client, cancelled as
+// the target is locked by another session or the agent stopping). The
+// export breaks when a storage that cannot be hotplugged is attached to the
+// target as it is powered on.
 message NbdOpen {
     string name     = 1;  // storage, the default storage if empty
     bool   readonly = 2;
@@ -392,9 +389,8 @@ message NbdOpen {
 
 message NbdControl {
     enum Type {
-        READY             = 0;
-        RELEASE_REQUESTED = 1;
-        ERROR             = 2;
+        READY = 0;
+        ERROR = 2;
     }
     Type   type    = 1;
     string message = 2;

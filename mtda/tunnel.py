@@ -66,7 +66,8 @@ def _alive(pid):
 class StreamTunnel:
     """Client end of a tunnel relaying the traffic of a socket over a
     bidirectional stream of the gRPC connection to the agent (messages of
-    the message class, with open, data and control fields). on_release
+    the message class, with open, data and control fields). For tunnels
+    whose control has RELEASE_REQUESTED (the video tunnel), on_release
     (reason) is called (from the thread relaying the traffic: it shall not
     block) when the agent asks for the tunnel to be released (before it
     closes it). closed is set once the tunnel was closed."""
@@ -141,7 +142,7 @@ class StreamTunnel:
                 if kind == 'data':
                     conn.sendall(msg.data)
                 elif (kind == 'control' and msg.control.type ==
-                        self.control.RELEASE_REQUESTED):
+                        getattr(self.control, 'RELEASE_REQUESTED', None)):
                     if self.on_release is not None:
                         self.on_release(msg.control.message)
         except Exception:
@@ -179,15 +180,9 @@ class NbdTunnel(StreamTunnel):
     the agent (StorageNbd RPC) and served on the UNIX socket at path to a
     single connection (the kernel NBD client: the socket is removed once
     it connected, reconnections are not supported), its traffic being
-    relayed over the stream. on_release(reason) is called (from the thread
-    relaying the traffic: it shall not block) when the agent asks for the
-    storage to be released: before it stops, when the storage is released
-    by a session (by force or not) or when the session went inactive. It
-    is asked before the export is stopped, even when it is stopped at once
-    (the reason may then be followed by the end of the tunnel). Power
-    operations and swaps of the storage never end the export: they are
-    refused while it is exported. closed is set once the tunnel was
-    closed."""
+    relayed over the stream. The export ends with the stream (e.g. the call
+    is cancelled as the target is locked by another session): closed is
+    then set."""
 
     message = mtda_pb2.NbdMessage
     control = mtda_pb2.NbdControl
@@ -577,7 +572,6 @@ class LocalMount:
 
         self.tunnel = self.client.storage_tunnel(
             self.socket_path, name=self.storage, readonly=self.readonly)
-        self.tunnel.on_release = self._on_release
         try:
             self.device = self._connect()
             self.layout = blockdev.inspect(self.device)
@@ -599,20 +593,14 @@ class LocalMount:
             raise
         return self.mountpoints
 
-    def _on_release(self, reason):
-        # the reason given by the agent is reported rather than the end of
-        # the tunnel that may follow
-        self.reason = reason or 'requested by the agent'
-        self._release.set()
-
     def release(self, reason):
         """Stop serving (wait() returns)."""
-        self._on_release(reason)
+        self.reason = reason
+        self._release.set()
 
     def wait(self):
-        """Serve until the agent asks for the storage to be released, the
-        tunnel closes or release() is called (e.g. from a signal handler),
-        then unmount the storage."""
+        """Serve until the tunnel closes or release() is called (e.g. from a
+        signal handler), then unmount the storage."""
         while not self._release.is_set() and not self.tunnel.closed.is_set():
             self._release.wait(1)
         if self.reason is None and self.tunnel.closed.is_set():

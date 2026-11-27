@@ -19,7 +19,6 @@ from conftest import FakeTunnel, RelayContext, Requests
 from mtda.grpc import mtda_pb2
 
 OWNER = 'owner'
-OTHER = 'other'
 
 
 @dataclass(frozen=True)
@@ -148,6 +147,7 @@ def test_relay_queue_bounded(spec, make_server, monkeypatch):
         tunnel.peer.close()
 
 
+@pytest.mark.parametrize('spec', ['video'], indirect=True)
 def test_relay_release_request(relay):
     spec, tunnel, requests, context, responses = relay
     tunnel.release('agent stopped')
@@ -156,27 +156,27 @@ def test_relay_release_request(relay):
     assert msg.control.message == 'agent stopped'
 
 
+@pytest.mark.parametrize('spec', ['video'], indirect=True)
 def test_relay_release_request_before_end(relay):
-    """A tunnel stopped at once (e.g. forced release): the request to
-    release it is sent before the stream ends."""
+    """A tunnel closed at once: the request to release it is sent before
+    the stream ends (only the video tunnel is asked to be released)."""
     spec, tunnel, requests, context, responses = relay
-    tunnel.release(f'released by {OTHER} (forced)')
+    tunnel.release('agent stopped')
     tunnel.peer.close()
     messages = list(responses)
     assert [(m.control.type, m.control.message) for m in messages] == [
-        (spec.control_cls.RELEASE_REQUESTED,
-         f'released by {OTHER} (forced)')]
+        (spec.control_cls.RELEASE_REQUESTED, 'agent stopped')]
     assert tunnel.closed.is_set()
 
 
-def test_relay_release_request_after_export_stopped(relay):
+@pytest.mark.parametrize('spec', ['video'], indirect=True)
+def test_relay_release_request_after_socket_closed(relay):
     spec, tunnel, requests, context, responses = relay
     tunnel.peer.close()
     time.sleep(0.2)
-    tunnel.release(f'session {OWNER} inactive')
+    tunnel.release('agent stopped')
     messages = list(responses)
-    assert [m.control.message for m in messages] == [
-        f'session {OWNER} inactive']
+    assert [m.control.message for m in messages] == ['agent stopped']
 
 
 def test_relay_ends_with_client(relay):

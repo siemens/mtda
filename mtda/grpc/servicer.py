@@ -90,12 +90,13 @@ class _SocketRelay:
     data received from the client, the data of the socket and the requests
     to release the tunnel are sent back from the servicer thread, in order.
 
-    The agent asks the client to release the tunnel (RELEASE_REQUESTED,
-    with the reason) before it closes a tunnel the client did not close
-    itself (agent stopping, release of the storage, inactive session):
-    a request queued before the tunnel was closed is sent before the
-    stream ends, so the client reports the reason rather than a lost
-    connection."""
+    A tunnel supporting it (on_release(), the video tunnel) asks the
+    client to release it (RELEASE_REQUESTED, with the reason) before the
+    agent closes it (e.g. agent stopping): a request queued before the
+    tunnel was closed is sent before the stream ends, so the client
+    reports the reason rather than a lost connection. The NBD tunnel of a
+    storage is closed without request when its stream ends (e.g. the call
+    is cancelled as the target is locked by another session)."""
 
     # largest data message
     CHUNK_SIZE = 1024 * 1024
@@ -168,8 +169,9 @@ class _SocketRelay:
                 reason = item[1]
 
     def run(self):
-        self.tunnel.on_release(
-            lambda reason: self.queue.put(('release', reason)))
+        if hasattr(self.tunnel, 'on_release'):
+            self.tunnel.on_release(
+                lambda reason: self.queue.put(('release', reason)))
         self.context.add_callback(lambda: self.queue.put(None))
         threads = [threading.Thread(target=self._upstream, daemon=True,
                                     name=f'{self.name}-upstream'),
@@ -690,7 +692,7 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
     def StorageRelease(self, request, context):
         try:
             return _bool_response(
-                self._agent.storage_release(session=_session(context),
+                self._agent.storage_unmount(session=_session(context),
                                             name=_name(request)))
         except Exception as e:
             _abort(context, e)
