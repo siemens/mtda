@@ -317,3 +317,57 @@ def test_interfaces_read_each_call(tmp_path, fake_system, monkeypatch):
     interfaces['usb0'][AF_INET] = [{'addr': '192.168.7.1',
                                     'netmask': '255.255.255.0'}]
     assert si.describe()['interfaces'][0]['addresses'] == ['192.168.7.1/24']
+
+
+# -- memory -----------------------------------------------------------------
+
+MEMINFO = '''\
+MemTotal:        3884096 kB
+MemFree:          912312 kB
+MemAvailable:    2884096 kB
+Buffers:          120000 kB
+'''
+
+
+def test_memory(tmp_path, fake_system):
+    write(tmp_path, 'proc/meminfo', MEMINFO)
+    assert make(tmp_path).memory() == (1000000 * 1024, 3884096 * 1024)
+
+
+def test_memory_missing(tmp_path, fake_system):
+    assert make(tmp_path).memory() is None
+
+
+def test_memory_without_available(tmp_path, fake_system):
+    write(tmp_path, 'proc/meminfo', 'MemTotal: 3884096 kB\n'
+                                    'MemFree: 912312 kB\n')
+    assert make(tmp_path).memory() is None
+
+
+@pytest.mark.parametrize('content', [
+    'MemTotal: garbage kB\nMemAvailable: 1 kB\n',
+    'MemTotal:\nMemAvailable: 1 kB\n',
+    'garbage\n',
+])
+def test_memory_garbage(tmp_path, fake_system, content):
+    write(tmp_path, 'proc/meminfo', content)
+    assert make(tmp_path).memory() is None
+
+
+def test_memory_unreadable(tmp_path, fake_system):
+    (tmp_path / 'proc' / 'meminfo').mkdir(parents=True)
+    assert make(tmp_path).memory() is None
+
+
+def test_memory_read_each_call(tmp_path, fake_system):
+    write(tmp_path, 'proc/meminfo', MEMINFO)
+    si = make(tmp_path)
+    assert si.memory() == (1000000 * 1024, 3884096 * 1024)
+    write(tmp_path, 'proc/meminfo', 'MemTotal: 2000 kB\n'
+                                    'MemAvailable: 500 kB\n')
+    assert si.memory() == (1500 * 1024, 2000 * 1024)
+
+
+def test_memory_not_in_describe(tmp_path, fake_system):
+    write(tmp_path, 'proc/meminfo', MEMINFO)
+    assert 'memory' not in make(tmp_path).describe()
