@@ -2,11 +2,10 @@
 Copyright (C) 2026 Siemens AG
 SPDX-License-Identifier: MIT
 -->
+<!DOCTYPE html>
 <html lang="en">
   <head>
-    <meta charset="utf-8" />
-    <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1">
-    <!-- Apple iOS Safari settings -->
+    <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <script>
       // Base path of this page (not the origin root), so absolute-looking
@@ -14,1355 +13,273 @@ SPDX-License-Identifier: MIT
       // under a path prefix (e.g. mtda-tv's [gateway] support).
       window.MTDA_BASE = window.location.pathname.replace(/[^/]*$/, '');
     </script>
-    <link rel="stylesheet" href="./assets/dropzone.css">
+    <title>Multi-Tenant Device Access</title>
     <link rel="stylesheet" href="./assets/material_icons.css">
-    <link rel="stylesheet" href="./assets/modern.min.css">
+    <link rel="stylesheet" href="./assets/xterm.css">
     <link rel="stylesheet" href="./assets/keyboard.css">
     <link rel="stylesheet" href="novnc/app/styles/base.css">
-    <script type="module" crossorigin="anonymous" src="./assets/vnc.js"></script>
     <script src="./assets/smoothie.js"></script>
-    <link rel="preload" href="./assets/winbox.bundle.min.js" as="script">
-    <title>Multi-Tenant Device Access</title>
-    <link rel="stylesheet" href="./assets/xterm.css"/>
+    <script src="./assets/xterm.js"></script>
+    <script src="./assets/addon-fit.js"></script>
+    <script src="./assets/keyboard.js"></script>
+    <script src="./assets/keysight.js"></script>
     <style>
+      :root {
+        --mk-bg: #1f2329; --mk-fg: #e6e6e6; --mk-muted: #8b949e; --mk-border: #30363d;
+        --mk-surface: #262b32; --mk-accent: #3b9eff;
+        --green: #28C840; --blue: #3b9eff; --red: #FF5F57; --yellow: #FEBC2E;
+        --bar: 44px; --gap: 6px;
+      }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; margin: 0; }
       body {
-        margin: 0;
-        font-family: "Muli", sans-serif;
+        display: block; background: #111418; color: var(--mk-fg); font-family: system-ui, sans-serif;
+        line-height: 1.4; overflow: hidden;
       }
-      .menu {
-        font-weight: 100;
-        background: #efefef;
-        width: 150px;
-        height: 100%;
-        padding-left: 50px;
-        position: fixed;
-        z-index: 90;
-        -webkit-box-shadow: -3px 0px 5px 0px rgba(0, 0, 0, 0.2);
-        box-shadow: -3px 0px 5px 0px rgba(0, 0, 0, 0.2);
-        right: -130px;
-        transition: all 0.3s;
-        -webkit-transition: all 0.3s;
-        color: #222;
+
+      /* top bar */
+      .bar {
+        height: var(--bar); display: flex; align-items: center; gap: 10px; padding: 0 10px;
+        background: #171a1f; border-bottom: 1px solid var(--mk-border); white-space: nowrap;
       }
-      .menu:hover, .menu:focus, .menu.pinned, .menu.storage-open {
-        transform: translate3d(-130px, 0, 0);
-        animation-timing-function: 1s ease-in;
+      .brand { font-weight: 800; letter-spacing: 1px; color: var(--mk-accent); }
+      .dev { font-size: 12px; color: var(--mk-muted); }
+      .sep { width: 1px; height: 22px; background: var(--mk-border); }
+      .ibtn {
+        background: none; border: 1px solid transparent; color: var(--mk-muted); border-radius: 6px; height: 30px;
+        min-width: 30px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; cursor: pointer;
+        font-size: 12px; padding: 0 6px;
       }
-      .storage-flyout {
-        display: none;
-        position: absolute;
-        right: 125px;
-        top: 50%;
-        transform: translateY(-50%);
-        background: #ffffff;
-        border-radius: 8px;
-        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
-        min-width: 270px;
-        max-width: 380px;
-        padding: 12px 14px;
-        z-index: 1000;
-        color: #222;
-        font-family: "Muli", sans-serif;
-        text-align: left;
-        cursor: default;
+      .ibtn:hover { color: var(--mk-fg); background: var(--mk-surface); }
+      .ibtn.active { color: var(--mk-accent); border-color: var(--mk-accent); background: rgba(59,158,255,.1); }
+      .ibtn[hidden] { display: none; }
+      .ibtn i { font-size: 20px; }
+      .presets, .status, .dock { display: flex; gap: 4px; align-items: center; }
+      .dock { overflow: hidden; }
+      .dock:empty::after { content: "all tiles shown"; font-size: 11px; color: #555; }
+      .dock .ibtn { border: 1px dashed var(--mk-border); }
+      .grow { flex: 1; }
+      .label { font-size: 11px; color: #666; text-transform: uppercase; letter-spacing: .5px; }
+
+      /* workspace */
+      #ws { position: absolute; top: var(--bar); left: 0; right: 0; bottom: 0; padding: var(--gap); display: flex; }
+      #ws > * { flex: 1; }
+      .split { display: flex; min-width: 0; min-height: 0; }
+      .split.row { flex-direction: row; }
+      .split.col { flex-direction: column; }
+      .leaf { display: flex; min-width: 0; min-height: 0; }
+      .gutter { flex: 0 0 var(--gap); position: relative; }
+      .split.row > .gutter { cursor: col-resize; }
+      .split.col > .gutter { cursor: row-resize; }
+      .gutter::after { content: ""; position: absolute; inset: 0; border-radius: 3px; transition: background .15s; }
+      .gutter:hover::after, .gutter.drag::after { background: var(--mk-accent); }
+      body.resizing { user-select: none; }
+      body.resizing.row * { cursor: col-resize !important; }
+      body.resizing.col * { cursor: row-resize !important; }
+
+      #park { display: none; }
+
+      /* tiles */
+      .tile {
+        flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--mk-bg);
+        border: 1px solid var(--mk-border); border-radius: 8px; overflow: hidden; transition: border-color .15s, box-shadow .15s;
       }
-      .storage-flyout.open {
-        display: block;
+      .tile.focused { border-color: #3b4552; }
+      .tile.drop { border-color: var(--mk-accent); box-shadow: 0 0 0 2px var(--mk-accent) inset; }
+      .tile.dragging { opacity: .4; }
+      .tile.max { position: fixed; top: calc(var(--bar) + var(--gap)); left: var(--gap); right: var(--gap); bottom: var(--gap); z-index: 20; box-shadow: 0 10px 40px rgba(0,0,0,.6); }
+      .th {
+        height: 30px; display: flex; align-items: center; gap: 6px; padding: 0 4px 0 8px; font-size: 12px; font-weight: 600;
+        background: #232830; border-bottom: 1px solid var(--mk-border); cursor: grab; flex-shrink: 0; user-select: none;
       }
-      .storage-flyout-header {
-        font-size: 13px;
-        font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: 0.5px;
-        color: #555;
-        padding-bottom: 8px;
-        margin-bottom: 8px;
-        border-bottom: 1px solid #e5e5e5;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
+      .th > i { font-size: 16px; color: var(--mk-muted); }
+      .th .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .th .ctl { display: flex; gap: 2px; margin-left: auto; align-items: center; }
+      .th .ctl button { background: none; border: none; color: var(--mk-muted); cursor: pointer; width: 24px; height: 22px; padding: 0; border-radius: 4px; display: flex; align-items: center; justify-content: center; }
+      .th .ctl button:hover { background: var(--mk-surface); color: var(--mk-fg); }
+      .th .ctl button i { font-size: 16px; }
+      .th .tty { display: flex; }
+      .th .tty button { width: 22px; font: 600 10px monospace; }
+      .th .tty button.active { color: var(--mk-accent); background: rgba(59,158,255,.12); }
+      .tb { flex: 1; min-height: 0; position: relative; overflow: auto; }
+      .tb.pad { padding: 10px; }
+      .tb.black { background: #000; overflow: hidden; }
+      #video { position: absolute; inset: 0; overflow: hidden; }
+
+      /* terminals: sized in whole rows and columns, keep the rest black;
+         scrolled with the mouse wheel, without a scrollbar */
+      .mtda-terminal { height: 100%; background: #000; }
+      .tile .xterm-viewport { scrollbar-width: none; }
+      .tile .xterm-viewport::-webkit-scrollbar { display: none; }
+
+      .power { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--mk-border); }
+      .power button { width: 52px; height: 52px; border-radius: 50%; background: transparent; border: 2px solid currentColor; cursor: pointer; display: flex; align-items: center; justify-content: center; color: var(--mk-muted); padding: 0; }
+      .power button i { font-size: 28px; }
+      .power .meta { font-size: 12px; color: var(--mk-muted); line-height: 1.6; }
+      .power .meta b { color: var(--mk-fg); font-size: 14px; }
+
+      .load { display: flex; flex-direction: column; height: 100%; }
+      .load canvas { flex: 1 1 0; width: 100%; min-height: 0; display: block; }
+      .load .nums { display: flex; gap: 16px; padding: 6px 10px; font-size: 11px; color: var(--mk-muted); border-top: 1px solid var(--mk-border); }
+      .load .nums b { color: var(--mk-fg); font-size: 13px; }
+
+      .hint { position: fixed; right: 10px; bottom: 8px; font-size: 11px; color: #555; pointer-events: none; z-index: 30; }
+
+      /* shared widgets */
+      @keyframes mk-rot { from { transform: rotate(0) } to { transform: rotate(360deg) } }
+      .mk-rotating { animation: mk-rot 1s linear infinite; }
+      @keyframes mk-pulse { 0%, 100% { transform: scale(1) } 50% { transform: scale(1.35) } }
+      .mk-pulse { animation: mk-pulse .4s ease-in-out; }
+      @keyframes mk-flash { 0% { background: rgba(0,170,255,.55) } 100% { background: transparent } }
+      .mk-flash { animation: mk-flash .5s ease-out; }
+
+      .mk-toast {
+        position: fixed; top: 20px; left: 50%; transform: translateX(-50%) translateY(-10px);
+        background: #2D3436; color: #fff; padding: 10px 18px; border-radius: 8px; display: flex;
+        align-items: center; gap: 10px; z-index: 100000; font: 500 13px system-ui, sans-serif;
+        border-left: 4px solid var(--red); opacity: 0; pointer-events: none; cursor: pointer; user-select: none;
+        transition: opacity .25s, transform .25s; box-shadow: 0 4px 20px rgba(0,0,0,.35);
       }
-      .storage-flyout-badge {
-        font-size: 11px;
-        padding: 2px 7px;
-        background: #e9ecef;
-        border-radius: 10px;
-        color: #495057;
-        font-weight: 600;
+      .mk-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); pointer-events: auto; }
+      .mk-toast i { color: var(--red); font-size: 20px; }
+      .mk-toast.ok { border-left-color: var(--green); }
+      .mk-toast.ok i { color: var(--green); }
+
+      .mk-lock { display: flex; flex-direction: column; gap: 6px; color: var(--mk-fg); font-size: 12px; }
+      .mk-lock-status { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+      .mk-lock label { font-size: 11px; color: var(--mk-muted); }
+      .mk-lock input {
+        width: 100%; padding: 5px 6px; font-size: 12px;
+        border: 1px solid var(--mk-border); border-radius: 4px; background: var(--mk-bg); color: var(--mk-fg);
       }
-      .storage-flyout-item {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        padding: 8px 6px;
-        border-radius: 6px;
-        margin-bottom: 6px;
-        background: #f8f9fa;
-        border: 1px solid #e9ecef;
-        transition: background 0.15s, border-color 0.15s;
+      .mk-lock .row { display: flex; gap: 6px; margin-top: 4px; }
+      .mk-btn {
+        flex: 1; padding: 6px 10px; font-size: 12px; cursor: pointer; border-radius: 4px;
+        border: 1px solid var(--mk-border); background: var(--mk-surface); color: var(--mk-fg);
       }
-      .storage-flyout-item:hover {
-        background: #f1f3f5;
-        border-color: #dee2e6;
-      }
-      .storage-flyout-info {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        flex: 1;
-        min-width: 0;
-      }
-      .storage-flyout-icon {
-        font-size: 24px;
-      }
-      .storage-flyout-name {
-        font-weight: 700;
-        font-size: 13px;
-        color: #212529;
-        display: flex;
-        align-items: center;
-        gap: 6px;
-      }
-      .storage-flyout-tag {
-        font-size: 9px;
-        font-weight: 600;
-        text-transform: uppercase;
-        padding: 1px 4px;
-        border-radius: 3px;
-        background: #007bff;
-        color: #fff;
-      }
-      .storage-flyout-state {
-        font-size: 11px;
-        color: #6c757d;
-        margin-top: 2px;
-      }
-      .storage-flyout-actions {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        margin-left: 8px;
-      }
-      .storage-action-btn {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 30px;
-        height: 30px;
-        border-radius: 4px;
-        border: 1px solid #ced4da;
-        background: #fff;
-        cursor: pointer;
-        color: #495057;
-        padding: 0;
-        transition: all 0.15s;
-      }
-      .storage-action-btn:hover:not(:disabled) {
-        background: #e9ecef;
-        color: #212529;
-        border-color: #adb5bd;
-      }
-      .storage-action-btn:disabled {
-        opacity: 0.5;
-        cursor: not-allowed;
-      }
-      .storage-action-btn i {
-        font-size: 18px;
-      }
-      @keyframes rotating {
-        from { transform: rotate(0deg); }
-        to { transform: rotate(360deg); }
-      }
-      .rotating {
-        animation: rotating 1s linear infinite;
-      }
-      .menu #sidebar-pin-icon {
-        opacity: 0.4;
-        transform: rotate(45deg);
-        transition: all 0.3s;
-      }
-      .menu.pinned #sidebar-pin-icon {
-        opacity: 1;
-        transform: none;
-      }
-      .mtda-dblmax .wb-max {
-        display: none;
-      }
-      /* the load chart follows the size of its window (responsive mode) */
-      #sysLoadCanvas {
-        display: block;
-        width: 100%;
-        height: 100%;
-      }
-      .menu .title {
-        top: 50%;
-        position: absolute;
-        top: 50%;
-        -webkit-transform: translateY(-50%);
-        -ms-transform: translateY(-50%);
-        transform: translateY(-50%);
-        transform: rotate(270deg);
-        left: 10px;
-        font-weight: 800;
-        font-size: 15px;
-      }
-      .menu .nav {
-        position: absolute;
-        top: 50%;
-        -webkit-transform: translateY(-50%);
-        -ms-transform: translateY(-50%);
-        transform: translateY(-50%);
-        font-weight: 100;
-      }
-      .menu .nav li {
-        padding-bottom: 30px;
-        list-style-type: none;
-      }
-      .menu .nav li a {
-        display: block;
-        text-decoration: none;
-        color: inherit;
-        transition: all 0.3s;
-        -webkit-transition: all 0.3s;
-      }
-      .menu .nav li a:hover {
-        color: #aaa;
-      }
-      /* scroll the terminals with the mouse wheel, without a scrollbar */
-      .winbox .xterm-viewport {
-        scrollbar-width: none;
-      }
-      .winbox .xterm-viewport::-webkit-scrollbar {
-        display: none;
-      }
-      /* the terminal is sized in whole rows and columns: keep the space
-         left at its bottom and right black too */
-      .mtda-terminal {
-        height: 100%;
-        background-color: #000;
-      }
-      .wb-terminal-icon {
-        width: 35px;
-        height: 100%;
-        cursor: pointer;
-        transition: background-color 0.3s;
-      }
-      .wb-terminal-icon.wb-sent {
-        background-color: rgba(255, 255, 255, 0.35);
-      }
-      /* the icons would cover the title of the minimized window, which
-         has to be clicked to restore it */
-      .winbox.min .wb-terminal-icon {
-        display: none;
-      }
-      .wb-terminal-1 {
-        background-image: url('data:image/svg+xml,%3Csvg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"%3E%3Crect x="1" y="1" width="14" height="14" rx="1.5" fill="%232D3436"/%3E%3Crect x="1" y="1" width="14" height="3" fill="%234A4A4A"/%3E%3Ccircle cx="2.5" cy="2.5" r="0.7" fill="%23FF5F57"/%3E%3Ccircle cx="4.5" cy="2.5" r="0.7" fill="%23FEBC2E"/%3E%3Ccircle cx="6.5" cy="2.5" r="0.7" fill="%2328C840"/%3E%3Ctext x="11" y="13" font-size="8" fill="white" text-anchor="middle" font-family="monospace"%3E1%3C/text%3E%3C/svg%3E');
-        background-position: center;
-        background-repeat: no-repeat;
-      }
-      .wb-terminal-2 {
-        background-image: url('data:image/svg+xml,%3Csvg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"%3E%3Crect x="1" y="1" width="14" height="14" rx="1.5" fill="%232D3436"/%3E%3Crect x="1" y="1" width="14" height="3" fill="%234A4A4A"/%3E%3Ccircle cx="2.5" cy="2.5" r="0.7" fill="%23FF5F57"/%3E%3Ccircle cx="4.5" cy="2.5" r="0.7" fill="%23FEBC2E"/%3E%3Ccircle cx="6.5" cy="2.5" r="0.7" fill="%2328C840"/%3E%3Ctext x="11" y="13" font-size="8" fill="white" text-anchor="middle" font-family="monospace"%3E2%3C/text%3E%3C/svg%3E');
-        background-position: center;
-        background-repeat: no-repeat;
-      }
-      .wb-terminal-3 {
-        background-image: url('data:image/svg+xml,%3Csvg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"%3E%3Crect x="1" y="1" width="14" height="14" rx="1.5" fill="%232D3436"/%3E%3Crect x="1" y="1" width="14" height="3" fill="%234A4A4A"/%3E%3Ccircle cx="2.5" cy="2.5" r="0.7" fill="%23FF5F57"/%3E%3Ccircle cx="4.5" cy="2.5" r="0.7" fill="%23FEBC2E"/%3E%3Ccircle cx="6.5" cy="2.5" r="0.7" fill="%2328C840"/%3E%3Ctext x="11" y="13" font-size="8" fill="white" text-anchor="middle" font-family="monospace"%3E3%3C/text%3E%3C/svg%3E');
-        background-position: center;
-        background-repeat: no-repeat;
-      }
-      .wb-terminal-4 {
-        background-image: url('data:image/svg+xml,%3Csvg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"%3E%3Crect x="1" y="1" width="14" height="14" rx="1.5" fill="%232D3436"/%3E%3Crect x="1" y="1" width="14" height="3" fill="%234A4A4A"/%3E%3Ccircle cx="2.5" cy="2.5" r="0.7" fill="%23FF5F57"/%3E%3Ccircle cx="4.5" cy="2.5" r="0.7" fill="%23FEBC2E"/%3E%3Ccircle cx="6.5" cy="2.5" r="0.7" fill="%2328C840"/%3E%3Ctext x="11" y="13" font-size="8" fill="white" text-anchor="middle" font-family="monospace"%3E4%3C/text%3E%3C/svg%3E');
-        background-position: center;
-        background-repeat: no-repeat;
-      }
-      .wb-terminal-5 {
-        background-image: url('data:image/svg+xml,%3Csvg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"%3E%3Crect x="1" y="1" width="14" height="14" rx="1.5" fill="%232D3436"/%3E%3Crect x="1" y="1" width="14" height="3" fill="%234A4A4A"/%3E%3Ccircle cx="2.5" cy="2.5" r="0.7" fill="%23FF5F57"/%3E%3Ccircle cx="4.5" cy="2.5" r="0.7" fill="%23FEBC2E"/%3E%3Ccircle cx="6.5" cy="2.5" r="0.7" fill="%2328C840"/%3E%3Ctext x="11" y="13" font-size="8" fill="white" text-anchor="middle" font-family="monospace"%3E5%3C/text%3E%3C/svg%3E');
-        background-position: center;
-        background-repeat: no-repeat;
-      }
-      .wb-terminal-6 {
-        background-image: url('data:image/svg+xml,%3Csvg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"%3E%3Crect x="1" y="1" width="14" height="14" rx="1.5" fill="%232D3436"/%3E%3Crect x="1" y="1" width="14" height="3" fill="%234A4A4A"/%3E%3Ccircle cx="2.5" cy="2.5" r="0.7" fill="%23FF5F57"/%3E%3Ccircle cx="4.5" cy="2.5" r="0.7" fill="%23FEBC2E"/%3E%3Ccircle cx="6.5" cy="2.5" r="0.7" fill="%2328C840"/%3E%3Ctext x="11" y="13" font-size="8" fill="white" text-anchor="middle" font-family="monospace"%3E6%3C/text%3E%3C/svg%3E');
-        background-position: center;
-        background-repeat: no-repeat;
-      }
-      .wb-terminal-7 {
-        background-image: url('data:image/svg+xml,%3Csvg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"%3E%3Crect x="1" y="1" width="14" height="14" rx="1.5" fill="%232D3436"/%3E%3Crect x="1" y="1" width="14" height="3" fill="%234A4A4A"/%3E%3Ccircle cx="2.5" cy="2.5" r="0.7" fill="%23FF5F57"/%3E%3Ccircle cx="4.5" cy="2.5" r="0.7" fill="%23FEBC2E"/%3E%3Ccircle cx="6.5" cy="2.5" r="0.7" fill="%2328C840"/%3E%3Ctext x="11" y="13" font-size="8" fill="white" text-anchor="middle" font-family="monospace"%3E7%3C/text%3E%3C/svg%3E');
-        background-position: center;
-        background-repeat: no-repeat;
-      }
-      .wb-terminal-8 {
-        background-image: url('data:image/svg+xml,%3Csvg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"%3E%3Crect x="1" y="1" width="14" height="14" rx="1.5" fill="%232D3436"/%3E%3Crect x="1" y="1" width="14" height="3" fill="%234A4A4A"/%3E%3Ccircle cx="2.5" cy="2.5" r="0.7" fill="%23FF5F57"/%3E%3Ccircle cx="4.5" cy="2.5" r="0.7" fill="%23FEBC2E"/%3E%3Ccircle cx="6.5" cy="2.5" r="0.7" fill="%2328C840"/%3E%3Ctext x="11" y="13" font-size="8" fill="white" text-anchor="middle" font-family="monospace"%3E8%3C/text%3E%3C/svg%3E');
-        background-position: center;
-        background-repeat: no-repeat;
-      }
-      .wb-upload {
-        background-image: url('data:image/svg+xml,%3Csvg width="16" height="16" viewBox=%220 0 16 16%22 xmlns=%22http://www.w3.org/2000/svg%22%3E%3Cpath d=%22M8 11V5M8 5L5.5 7.5M8 5L10.5 7.5%22 stroke=%22%23FF5F57%22 stroke-width=%222.5%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22/%3E%3C/svg%3E');
-        background-position: center;
-        background-repeat: no-repeat;
-      }
-      .input-lock-toast {
-        position: fixed;
-        top: 20px;
-        left: 50%;
-        transform: translateX(-50%) translateY(-10px);
-        background: #2D3436;
-        color: #ffffff;
-        padding: 10px 18px;
-        border-radius: 8px;
-        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        z-index: 10000;
-        font-size: 13px;
-        font-weight: 500;
-        border-left: 4px solid #FF5F57;
-        opacity: 0;
-        pointer-events: none;
-        transition: opacity 0.25s ease, transform 0.25s ease;
-        user-select: none;
-        cursor: pointer;
-      }
-      .input-lock-toast.show {
-        opacity: 1;
-        pointer-events: auto;
-        transform: translateX(-50%) translateY(0);
-      }
-      .input-lock-toast i {
-        color: #FF5F57;
-        font-size: 20px;
-      }
-      .input-lock-toast.success {
-        border-left-color: #28C840;
-      }
-      .input-lock-toast.success i {
-        color: #28C840;
-      }
-      @keyframes lock-pulse {
-        0% { transform: scale(1); }
-        50% { transform: scale(1.3); }
-        100% { transform: scale(1); }
-      }
-      .lock-pulse {
-        animation: lock-pulse 0.4s ease-in-out;
-      }
+      .mk-btn[hidden] { display: none; }
+      .mk-btn.primary { background: var(--mk-accent); border-color: var(--mk-accent); color: #fff; }
+      .mk-btn.success { background: var(--green); border-color: var(--green); color: #fff; }
+      .mk-btn:hover { filter: brightness(1.08); }
     </style>
   </head>
   <body>
-    <div id="input-lock-toast" class="input-lock-toast">
-      <i class="material-icons">lock</i>
-      <span id="input-lock-message"></span>
+    <div id="toast" class="mk-toast"><i class="material-icons">error</i><span></span></div>
+    <div class="bar">
+      <span class="brand">MTDA</span>
+      <span class="dev" id="mtda_version"></span>
+      <div class="sep"></div>
+      <span class="dev" id="mtda_status">Connecting...</span>
+      <span class="dev" id="vnc_status">Loading video</span>
+      <div class="sep"></div>
+      <span class="label">Layout</span>
+      <div class="presets" id="presets"></div>
+      <div class="sep"></div>
+      <span class="label">Hidden</span>
+      <div class="dock" id="dock"></div>
+      <div class="grow"></div>
+      <div class="status">
+        <button class="ibtn" id="s-power" title="Power state unknown"><i class="material-icons" id="power-status-icon">help</i></button>
+        <button class="ibtn" id="s-lock" title="Target is unlocked (click for lock options)"><i class="material-icons" id="lock-status-icon">lock_open</i></button>
+        <button class="ibtn" id="s-storage" title="Default storage: switch host/target" hidden><i class="material-icons" id="storage-status-icon">no_sim</i></button>
+        <button class="ibtn" id="s-kbd" title="Virtual keyboard"><i class="material-icons">keyboard</i></button>
+        <button class="ibtn" id="s-api" title="API documentation"><i class="material-icons">functions</i></button>
+      </div>
     </div>
-    <div id="storage-toast" class="input-lock-toast">
-      <i id="storage-toast-icon" class="material-icons">error</i>
-      <span id="storage-toast-message"></span>
-    </div>
-    <div class="menu">
-      <div class="title" id="mtda_title">MTDA</div>
-        <ul class="nav">
-          <li><a href="#" id=sidebar-pin title="Pin sidebar"><i id=sidebar-pin-icon class="large material-icons">push_pin</i></a></li>
-          <li><a href="#" id=power-toggle title="Power control"><i id=power-status-icon class="large material-icons">power</i></a></li>
-          <li id="lock-menu-item" style="position: relative;">
-            <a href="#" id=target-lock title="Target lock"><i id=lock-status-icon class="large material-icons">lock_open</i></a>
-            <div id="lock-flyout" class="storage-flyout" style="display: none; padding: 12px; width: 220px; text-align: left; background: #fff; color: #333; border: 1px solid #ccc; box-shadow: 0 4px 8px rgba(0,0,0,0.15); border-radius: 4px; z-index: 1000;">
-              <div style="font-weight: 600; margin-bottom: 6px; font-size: 13px;">Target Lock</div>
-              <div id="lock-flyout-status" style="margin-bottom: 8px; font-size: 12px; color: #666;">Unlocked</div>
-              <div>
-                <label style="font-size: 11px; display: block; margin-bottom: 2px;">Session Key:</label>
-                <input type="text" id="lock-key-input" placeholder="Key required to lock" style="width: 100%; box-sizing: border-box; margin-bottom: 6px; font-size: 12px; padding: 4px; border: 1px solid #ccc; border-radius: 3px;" />
-                <label style="font-size: 11px; display: block; margin-bottom: 2px;">Duration (min, 1-240):</label>
-                <input type="number" id="lock-duration-input" placeholder="Default" min="1" max="240" style="width: 100%; box-sizing: border-box; margin-bottom: 6px; font-size: 12px; padding: 4px; border: 1px solid #ccc; border-radius: 3px;" />
-                <label style="font-size: 11px; display: block; margin-bottom: 2px;">Reason (optional):</label>
-                <input type="text" id="lock-reason-input" placeholder="e.g. firmware flash" style="width: 100%; box-sizing: border-box; margin-bottom: 10px; font-size: 12px; padding: 4px; border: 1px solid #ccc; border-radius: 3px;" />
-                <div style="display: flex; gap: 6px;">
-                  <button type="button" id="lock-action-btn" style="flex: 1; padding: 5px; font-size: 12px; cursor: pointer; background: #007AFF; color: #fff; border: none; border-radius: 3px;">Lock</button>
-                  <button type="button" id="unlock-action-btn" style="flex: 1; padding: 5px; font-size: 12px; cursor: pointer; background: #eee; color: #333; border: 1px solid #ccc; border-radius: 3px; display: none;">Unlock</button>
-                  <button type="button" id="join-action-btn" title="Use the key of the lock to work with the target" style="flex: 1; padding: 5px; font-size: 12px; cursor: pointer; background: #28C840; color: #fff; border: none; border-radius: 3px; display: none;">Join</button>
-                </div>
-              </div>
-            </div>
-          </li>
-          <li id="storage-menu-item" style="position: relative;">
-            <a href="#" id="storage-toggle" title="Storage: switch host/target"><i id="storage-status-icon" class="large material-icons">no_sim</i></a>
-            <div id="storage-flyout" class="storage-flyout">
-              <div class="storage-flyout-header">
-                <span>Storages</span>
-                <span id="storage-flyout-count" class="storage-flyout-badge">0</span>
-              </div>
-              <div id="storage-flyout-list" class="storage-flyout-list"></div>
-            </div>
-          </li>
-          <li><a href="#" id=keyboard-show title="Show virtual keyboard"><i class="large material-icons">keyboard</i></a></li>
-          <li><a href="#" id=python-open title="Open Python terminal"><i class="large material-icons">code</i></a></li>
-          <li><a href="#" id=swagger-open title="Open API documentation"><i class="large material-icons">functions</i></a></li>
-          <li><a href="#" id=sysload-toggle title="Show system load"><i class="large material-icons">show_chart</i></a></li>
-          <li id="mtda_status">Connecting...</li>
-          <li id="vnc_status">Loading Video</li>
-          <li id="mtda_version">&nbsp;</li>
-        </ul>
-    </div>
-    <script src="./assets/winbox.bundle.min.js"></script>
-    <script src="./pyodide/pyodide.js"></script>
-    <script>
-      class PythonTerminal {
-        constructor() {
-          const uniqueId = `winbox-${([1e7]+-1e3+-4e3+-8e3+-1e11).replace(/[018]/g, c =>
-            (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16)
-          )}`;
 
-          this.pyodide = null;
-          this.terminal = null;
-          this.currentLine = '';
-          this.history = [];
-          this.historyIndex = 0;
-          this.multiLineMode = false;
-          this.multiLineBuffer = [];
+    <div id="ws"></div>
+    <div id="park"></div>
+    <div class="hint">drag a tile header to swap · drag the gaps to resize · double-click a header to maximise · Alt+1…5 layouts</div>
 
-          this.winbox = new WinBox({
-            title: "Python Terminal",
-            class: ["no-full", "modern"],
-            html: `<div id=${uniqueId} class=mtda-terminal></div>`,
-            width: "600px",
-            height: "400px"
-          });
-          trackWindow(this.winbox);
-
-          this.initTerminal(uniqueId);
-          this.initPyodide();
-          this.winbox.focus();
-        }
-
-        async initTerminal(id) {
-          this.terminal = new Terminal({
-            convertEol: true,
-            cursorBlink: true,
-            fontSize: 14,
-            fontFamily: 'Menlo, Monaco, "Courier New", monospace',
-            theme: {
-              background: '#000000',
-              foreground: '#f8f8f8',
-              cursor: '#f8f8f8'
-            }
-          });
-
-          this.fitAddon = new FitAddon.FitAddon();
-          this.terminal.loadAddon(this.fitAddon);
-
-          this.terminal.open(document.getElementById(id));
-          fitTerminal(this.fitAddon, document.getElementById(id));
-
-          this.terminal.onKey(({ key, domEvent }) => {
-            const printable = !domEvent.altKey && !domEvent.ctrlKey && !domEvent.metaKey;
-
-            if (domEvent.keyCode === 13) { // Enter
-              this.handleEnter();
-            } else if (domEvent.keyCode === 8) { // Backspace
-              if (this.currentLine.length > 0) {
-                this.currentLine = this.currentLine.slice(0, -1);
-                this.terminal.write('\b \b');
-              }
-            } else if (domEvent.keyCode === 38) { // Up arrow
-              this.handleHistory('up');
-            } else if (domEvent.keyCode === 40) { // Down arrow
-              this.handleHistory('down');
-            } else if (domEvent.keyCode === 9) { // Tab
-              domEvent.preventDefault();
-              this.handleTab();
-            } else if (printable) {
-              this.currentLine += key;
-              this.terminal.write(key);
-            }
-          });
-        }
-
-        async initPyodide() {
-          try {
-            this.putc = (c) => this.terminal.write(new Uint8Array([c]));
-            this.pyodide = await loadPyodide();
-            this.pyodide.setStdout({ raw: (c) => this.putc(c) });
-            this.pyodide.setStderr({ raw: (c) => this.putc(c) });
-
-            // pytest (with its dependencies) and pygments ship with pyodide
-            await this.pyodide.loadPackage(['pytest', 'pygments']);
-
-            await this.setupPython();
-            await this.setupPytest();
-            this.showPrompt();
-            this.addUploadButton();
-          } catch (error) {
-            this.terminal.write(`\x1b[31mError loading Python: ${error.message}\x1b[0m\r\n`);
-          }
-        }
-
-        async setupPython() {
-          try {
-            this.pyodide.FS.mkdir('/opt');
-            const response = await fetch('./assets/www.py');
-            if (!response.ok) {
-                throw new Error(`HTTP error! status: ${response.status}`);
-            }
-            const pythonCode = await response.text();
-            await this.pyodide.runPythonAsync(pythonCode);
-          } catch (error) {
-            console.error('Failed to load Python code:', error);
-          }
-        }
-
-        async setupPytest() {
-          try {
-            this.pyodide.FS.mkdir('/opt/mtda');
-            this.pyodide.FS.writeFile('/opt/mtda/__init__.py', '');
-
-            const modules = [ "asyncio", "pytest" ];
-            for (const module of modules) {
-              var response = await fetch(`./assets/${module}.py`);
-              if (!response.ok) {
-                throw new Error(`Could not fetch ${module}.py: ${response.status}`);
-              }
-              var pythonCode = await response.text();
-              this.pyodide.FS.writeFile(`/opt/mtda/${module}.py`, pythonCode);
-            }
-          } catch (error) {
-            console.error('Failed to load Python code:', error);
-          }
-        }
-
-        showPrompt() {
-          this.terminal.write(this.multiLineMode ? '... ' : '>>> ');
-          this.currentLine = '';
-        }
-
-        async handleEnter() {
-          this.terminal.write('\r\n');
-          const trimmed = this.currentLine.trim();
-
-          if (this.multiLineMode) {
-            if (trimmed === '') {
-              // Empty line: try to execute the multi-line block
-              const code = this.multiLineBuffer.join('\n');
-              try {
-                const result = await this.pyodide.runPythonAsync(code);
-                if (result !== undefined) {
-                  this.terminal.write(`${result}\r\n`);
-                }
-              } catch (error) {
-                this.terminal.write(`\x1b[31m${error.message}\x1b[0m\r\n`);
-              }
-              this.multiLineMode = false;
-              this.multiLineBuffer = [];
-            } else {
-              // Still building the multi-line block
-              this.multiLineBuffer.push(this.currentLine);
-            }
-            this.showPrompt();
-            return;
-          }
-
-          if (trimmed !== '') {
-            this.history.push(this.currentLine);
-            this.historyIndex = this.history.length;
-            this.multiLineBuffer = [this.currentLine];
-
-            const code = this.multiLineBuffer.join('\n');
-            if (await this.isIncomplete(code)) {
-              this.multiLineMode = true;
-            } else {
-              try {
-                const result = await this.pyodide.runPythonAsync(code);
-                if (result !== undefined) {
-                  this.terminal.write(`${result}\r\n`);
-                }
-              } catch (error) {
-                this.terminal.write(`\x1b[31m${error.message}\x1b[0m\r\n`);
-              }
-              this.multiLineBuffer = [];
-            }
-          }
-
-          this.showPrompt();
-        }
-
-        async isIncomplete(code) {
-          try {
-            return await this.pyodide.runPythonAsync(`
-              import codeop
-              compiled = codeop.compile_command("""${code}""", symbol="exec")
-              compiled is None
-            `);
-          } catch (e) {
-            return false;
-          }
-        }
-
-        handleHistory(direction) {
-          if (direction === 'up' && this.historyIndex > 0) {
-            this.historyIndex--;
-          } else if (direction === 'down' && this.historyIndex < this.history.length) {
-            this.historyIndex++;
-          }
-
-          while (this.currentLine.length > 0) {
-            this.terminal.write('\b \b');
-            this.currentLine = this.currentLine.slice(0, -1);
-          }
-
-          if (this.historyIndex < this.history.length) {
-            this.currentLine = this.history[this.historyIndex];
-            this.terminal.write(this.currentLine);
-          }
-        }
-
-        async handleTab() {
-          const text = this.currentLine.split(' ').pop();
-          if (text) {
-            try {
-              const completions = JSON.parse(
-                await this.pyodide.runPythonAsync(`get_completions("${text}")`)
-              );
-
-              if (completions.length === 1) {
-                const completion = completions[0].slice(text.length);
-                this.currentLine += completion;
-                this.terminal.write(completion);
-              } else if (completions.length > 1) {
-                this.terminal.write('\r\n');
-                this.terminal.write(completions.join('  '));
-                this.terminal.write('\r\n');
-                this.showPrompt();
-                this.terminal.write(this.currentLine);
-              }
-            } catch (error) {
-              console.error('Tab completion error:', error);
-            }
-          }
-        }
-
-        addUploadButton() {
-          const fileInput = document.createElement('input');
-          fileInput.type = 'file';
-          fileInput.accept = '.zip';
-          fileInput.style.display = 'none';
-          document.body.appendChild(fileInput);
-
-          fileInput.addEventListener('change', async (event) => {
-            const file = event.target.files[0];
-            if (!file) return;
-
-            try {
-              const arrayBuffer = await file.arrayBuffer();
-              const data = new Uint8Array(arrayBuffer);
-              const fileName = file.name;
-              const tmpFile = `/tmp/${fileName}`;
-
-              await this.pyodide.runPythonAsync('init_user_workspace()');
-              this.pyodide.FS.writeFile(tmpFile, new Uint8Array(arrayBuffer), { encoding: 'binary' });
-              await this.pyodide.unpackArchive(this.pyodide.FS.readFile(tmpFile), 'zip', { extractDir: '/user' });
-              this.pyodide.FS.unlink(tmpFile);
-              this.terminal.write(`\r\n\x1b[32m${fileName} Uploaded and extracted to /user\x1b[0m\r\n`);
-            } catch (err) {
-              this.terminal.write(`\r\n\x1b[31mFailed to extract zip: ${err.message}\x1b[0m\r\n`);
-            } finally {
-              this.showPrompt();
-              fileInput.value = '';
-            }
-          });
-
-          this.winbox.addControl({
-            index: 0,
-            class: 'wb-upload',
-            click: () => fileInput.click()
-          });
-          windowControl(this.winbox, 'wb-upload').title = 'Upload ZIP to /user';
-        }
-      }
-    </script>
-    <script type=text/javascript>
-        // Keep windows clear of the visible part of the sidebar
-        var trackedWindows = [];
-
-        function sidebarReserved() {
-          const menu = document.querySelector('.menu');
-          if (menu.classList.contains('pinned')) {
-            return menu.offsetWidth;
-          }
-          // unpinned, the sidebar is shifted off-screen by a negative right offset
-          return Math.max(0, menu.offsetWidth + parseFloat(getComputedStyle(menu).right));
-        }
-
-        function fitWindow(wb, reserved) {
-          wb.right = reserved;
-          if (wb.min) {
-            return;
-          }
-          if (wb.max) {
-            wb.maximize(false);
-            wb.maximize();
-            return;
-          }
-          const avail = document.documentElement.clientWidth - reserved;
-          if (wb.width > avail) {
-            wb.resize(Math.max(avail, wb.mtdaMinWidth || 0), wb.height);
-          }
-          if (wb.x + wb.width > avail) {
-            wb.move(Math.max(0, avail - wb.width), wb.y);
-          }
-        }
-
-        function fitWindows() {
-          const reserved = sidebarReserved();
-          trackedWindows = trackedWindows.filter(wb => wb.body);
-          trackedWindows.forEach(wb => fitWindow(wb, reserved));
-        }
-
-        function trackWindow(wb, minWidth) {
-          wb.mtdaMinWidth = minWidth;
-          trackedWindows.push(wb);
-          fitWindow(wb, sidebarReserved());
-          return wb;
-        }
-
-        // WinBox's addControl() ignores the title: look up the control
-        // to set it
-        function windowControl(wb, cls) {
-          return document.getElementById(wb.id).querySelector(`.wb-control .${cls}`);
-        }
-
-        // Fit a terminal to its container whenever the container changes
-        // size: WinBox animates resizes and calls onresize at their start
-        function fitTerminal(fitAddon, container) {
-          new ResizeObserver(() => fitAddon.fit()).observe(container);
-        }
-
-        window.addEventListener('resize', fitWindows);
-
-        function setSidebarPinned(pinned) {
-          const menu = document.querySelector('.menu');
-          const pin = document.getElementById('sidebar-pin');
-          menu.classList.toggle('pinned', pinned);
-          pin.title = pinned ? 'Unpin sidebar' : 'Pin sidebar';
-          localStorage.setItem('mtda.sidebar.pinned', pinned ? '1' : '0');
-          fitWindows();
-        }
-
-        setSidebarPinned(localStorage.getItem('mtda.sidebar.pinned') === '1');
-
-        videoWindow = trackWindow(new WinBox("Video", {
-            html: "<div id=video></div>",
-            class: ["no-close", "no-full", "mtda-dblmax", "modern"],
-            minwidth: "1360px",
-            minheight: "768px",
-            hidden: true
-        }), 1360);
-	for (let i = 1; i <= 8; i++) {
-          videoWindow.addControl({
-            index: i,
-            class: `wb-terminal-icon wb-terminal-${i}`,
-            click: function(event, winbox) {
-              if (window.isInputBlocked && window.isInputBlocked()) {
-                window.showInputLockedNotice();
-                return;
-              }
-              const icon = this;
-              $.getJSON('./keyboard-input', {
-                input: `<f${i}>`,
-                ctrl: true,
-                alt: true,
-                session: localStorage.getItem('session')
-              }).done(function() {
-                icon.classList.add('wb-sent');
-                setTimeout(() => icon.classList.remove('wb-sent'), 300);
-              });
-            }
-          });
-          windowControl(videoWindow, `wb-terminal-${i}`).title =
-            `Switch target to tty${i} (Ctrl+Alt+F${i})`;
-        }
-        const videoCanvas = document.getElementById("video");
-        if (videoCanvas) {
-          videoCanvas.addEventListener("pointerdown", function() {
-            if (window.isInputBlocked && window.isInputBlocked()) {
-              window.showInputLockedNotice();
-            }
-          });
-        }
-        sysWindow = trackWindow(new WinBox("System", {
-            html: "<canvas id='sysLoadCanvas'></canvas>",
-            class: ["no-full", "mtda-dblmax", "modern"],
-            width: "250px",
-            height: "150px",
-            minwidth: "250px",
-            minheight: "150px",
-            hidden: true,
-            onclose: function() {
-              this.hide();
-              return true;
-            }
-        }));
-        var sysLoadChart;
-        var sysLoadSeries = new TimeSeries();
-
-        function toggleSysLoad() {
-          if (!sysWindow.hidden) {
-            sysWindow.hide();
-            return;
-          }
-          if (!sysLoadChart) {
-            sysLoadChart = new SmoothieChart({
-                responsive: true,
-                // keep the samples that do not fit into the chart for
-                // when it gets wider (system_event() drops old ones)
-                maxDataSetLength: Infinity,
-                millisPerPixel: 100,
-                maxValueScale: 1.2,
-                minValueScale: 1.2,
-                grid: { fillStyle: 'rgba(40, 40, 40, 0.2)', strokeStyle: 'rgba(90, 90, 90, 0.2)', verticalSections: 4 },
-            });
-            sysLoadChart.streamTo(document.getElementById("sysLoadCanvas"), 5000);
-            sysLoadChart.addTimeSeries(sysLoadSeries, { strokeStyle: 'rgb(0, 255, 0)', lineWidth: 2 });
-          }
-          sysWindow.show();
-          sysWindow.focus();
-        }
-    </script>
-    <script src="./assets/jquery.min.js"></script>
-    <script src="./assets/keyboard.js"></script>
-    <script src="./assets/keysight.js"></script>
-    <script type=text/javascript>
-      // These GETs change state (keyboard-input, mouse-move, ...). Stop
-      // the browser from caching them, or a repeated request would be
-      // dropped instead of reaching the server.
-      $.ajaxSetup({ cache: false });
-      window.addEventListener("keydown", function(event) {
-        // check if the video window is active or ignore keydown event
-        if (!videoWindow || !videoWindow.focused) {
-          return;
-        }
-
-        if (window.isInputBlocked && window.isInputBlocked()) {
-          window.showInputLockedNotice();
-          return;
-        }
-
-        var key = keysight(event)
-        const specialKeys = {
-        "Escape": "<esc>",
-        "F1": "<f1>", "F2": "<f2>", "F3": "<f3>", "F4": "<f4>",
-        "F5": "<f5>", "F6": "<f6>", "F7": "<f7>", "F8": "<f8>",
-        "F9": "<f9>", "F10": "<f10>", "F11": "<f11>", "F12": "<f12>",
-        "Backspace": "<backspace>",
-        "Tab": "<tab>",
-        "CapsLock": "<capslock>",
-        "Enter": "<enter>",
-        " ": "<space>",
-        "ArrowLeft": "<left>", "ArrowRight": "<right>",
-        "ArrowUp": "<up>", "ArrowDown": "<down>"
-        };
-        // If the key is special, override key.char
-        if (specialKeys[event.key]) {
-            key.char = specialKeys[event.key];
-        }
-        console.log("#### <KEY> " + JSON.stringify(key))
-        $.getJSON('./keyboard-input', {
-          input: key.char,
-          ctrl:  key.ctrl,
-          shift: key.shift,
-          alt:   key.alt,
-          meta:  key.cmd,
-          session: localStorage.getItem('session')
-        }, function(key) {
-          // do nothing
-        });
-      });
-      $(function() {
-        $('a#sidebar-pin').bind('click', function() {
-          setSidebarPinned(!document.querySelector('.menu').classList.contains('pinned'));
-          return false;
-        });
-        $('a#sysload-toggle').bind('click', function() {
-          toggleSysLoad();
-          return false;
-        });
-        $('a#power-toggle').bind('click', function() {
-          const icon = document.getElementById("power-status-icon");
-          icon.innerHTML = "downloading";
-          icon.style.color = "#FEBC2E";
-          icon.title = "Switching power...";
-          $.getJSON('./power-toggle', {session: localStorage.getItem('session')}, function(data) {
-            // do nothing
-          });
-          return false;
-        });
-      });
-      $(function() {
-        $('a#storage-toggle').bind('click', function(e) {
-          e.preventDefault();
-          e.stopPropagation();
-          const flyout = document.getElementById('storage-flyout');
-          const menu = document.querySelector('.menu');
-          if (flyout) {
-            const isOpen = flyout.classList.toggle('open');
-            if (menu) menu.classList.toggle('storage-open', isOpen);
-          }
-          return false;
-        });
-
-        $(document).bind('click', function(e) {
-          const flyout = document.getElementById('storage-flyout');
-          const toggle = document.getElementById('storage-toggle');
-          const menu = document.querySelector('.menu');
-          if (flyout && flyout.classList.contains('open')) {
-            if (!flyout.contains(e.target) && !toggle.contains(e.target)) {
-              flyout.classList.remove('open');
-              if (menu) menu.classList.remove('storage-open');
-            }
-          }
-        });
-      });
-      $(function() {
-        $('a#keyboard-show').bind('click', function() {
-          if (window.isInputBlocked && window.isInputBlocked()) {
-            window.showInputLockedNotice();
-            return false;
-          }
-          Keyboard.open('', function(data) {
-            if (window.isInputBlocked && window.isInputBlocked()) {
-              window.showInputLockedNotice();
-              return;
-            }
-            console.log("#### <VKEY> " + data);
-            $.getJSON('./keyboard-input', {
-              input: data,
-              ctrl:  false,
-              shift: false,
-              alt:   false,
-              meta:  false,
-              session: localStorage.getItem('session')
-            }, function(key) {
-              // do nothing
-            });
-          }, '');
-          return false;
-        });
-        $('a#python-open').bind('click', function() {
-		new PythonTerminal();
-        });
-        $('a#swagger-open').bind('click', function() {
-          trackWindow(new WinBox({
-            title: "MTDA API Documentation",
-            url: window.MTDA_BASE + "api/swagger",
-            width: '800px',
-            height: '600px',
-            x: "center",
-            y: "center",
-            class: "modern"
-          }));
-        });
-      });
-    </script>
-    <script src="./assets/xterm.js"></script>
-    <script src="./assets/addon-fit.js"></script>
     <script type="module" crossorigin="anonymous">
+      import { vnc_load, vnc_suspend, vnc_view_only } from './assets/vnc.js';
+
+      const $ = id => document.getElementById(id);
+      const COLOR = { green: '#28C840', blue: '#3b9eff', red: '#FF5F57', yellow: '#FEBC2E', muted: '#8b949e' };
+      const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+      // restart the CSS animation <cls> of <el>
+      function flash(el, cls = 'mk-flash') {
+        if (!el) return;
+        el.classList.remove(cls);
+        void el.offsetWidth;
+        el.classList.add(cls);
+      }
+
+      /* ---------------- toast ---------------- */
+      let toastTimer = null;
+      let toastIsLockNotice = false;
+
+      function hideToast() {
+        $('toast').classList.remove('show');
+        clearTimeout(toastTimer);
+        toastTimer = null;
+        toastIsLockNotice = false;
+      }
+
+      function toast(text, ok = false, icon = null, timeout = null) {
+        const el = $('toast');
+        el.querySelector('i').textContent = icon || (ok ? 'check_circle' : 'error');
+        el.querySelector('span').textContent = text;
+        el.classList.toggle('ok', ok);
+        el.classList.add('show');
+        toastIsLockNotice = false;
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(hideToast, timeout || (ok ? 2500 : 4000));
+      }
+      $('toast').addEventListener('click', hideToast);
+
+      /* ---------------- input lock ---------------- */
       let targetLocked = false;
       let targetLockedOwner = null;
       let targetLockedByUs = false;
+      let targetLockedReason = null;
 
       function isInputBlocked() {
         return targetLocked && !targetLockedByUs;
       }
       window.isInputBlocked = isInputBlocked;
 
-      let inputNoticeTimer = null;
-
       function hideInputLockedNotice() {
-        const toast = document.getElementById("input-lock-toast");
-        if (toast) {
-          toast.classList.remove("show");
-        }
-        if (inputNoticeTimer) {
-          clearTimeout(inputNoticeTimer);
-          inputNoticeTimer = null;
+        if (toastIsLockNotice) {
+          hideToast();
         }
       }
 
       function showInputLockedNotice() {
-        const toast = document.getElementById("input-lock-toast");
-        const msg = document.getElementById("input-lock-message");
-        if (!toast || !msg) return;
-
-        msg.textContent = "Target is locked!";
-
-        toast.classList.add("show");
-
-        if (inputNoticeTimer) {
-          clearTimeout(inputNoticeTimer);
-        }
-        inputNoticeTimer = setTimeout(hideInputLockedNotice, 3000);
-
-        const lockIcon = document.getElementById("lock-status-icon");
-        if (lockIcon) {
-          lockIcon.classList.remove("lock-pulse");
-          void lockIcon.offsetWidth;
-          lockIcon.classList.add("lock-pulse");
-        }
+        toast('Target is locked!', false, 'lock', 3000);
+        toastIsLockNotice = true;
+        flash($('lock-status-icon'), 'mk-pulse');
       }
       window.showInputLockedNotice = showInputLockedNotice;
 
-      const lockToast = document.getElementById("input-lock-toast");
-      if (lockToast) {
-        lockToast.addEventListener("click", hideInputLockedNotice);
+      // false (with the notice) while the target is locked by another key
+      function guard() {
+        if (isInputBlocked()) {
+          showInputLockedNotice();
+          return false;
+        }
+        return true;
       }
 
-      // One window and terminal per console of the agent, by name
-      const consoles = {};
-
-      function create_console(name) {
-        if (consoles[name]) {
-          return consoles[name];
-        }
-        const id = `console-${name}`;
-        const count = Object.keys(consoles).length;
-        const wb = trackWindow(new WinBox(`Console: ${name}`, {
-            html: `<div id=${id} class=mtda-terminal></div>`,
-            class: ["no-close", "no-full", "mtda-dblmax", "modern"],
-            width: "640px",
-            height: "480px",
-            hidden: true
-        }));
-        if (count > 0) {
-          wb.move(wb.x + 30 * count, wb.y + 30 * count);
-        }
-        const term = new Terminal({
-          cursorBlink: true,
-          macOptionIsMeta: true,
-          scrollback: 10000,
-        });
-        const fit = new FitAddon.FitAddon();
-        term.loadAddon(fit);
-        term.open(document.getElementById(id));
-        fitTerminal(fit, document.getElementById(id));
-        term.onData((data) => {
-          if (isInputBlocked()) {
-            showInputLockedNotice();
-            return;
-          }
-          if (!socket || socket.readyState !== WebSocket.OPEN) {
-            return;
-          }
-          socket.send(JSON.stringify({
-            "console-input": { name: name, input: data }
-          }));
-        });
-        consoles[name] = { window: wb, term: term, fit: fit };
-        return consoles[name];
+      function sessionId() {
+        return localStorage.getItem('session');
       }
 
-      const status = document.getElementById("mtda_status");
-      const version = document.getElementById("mtda_version");
-      const video = document.getElementById("video");
-      const power_status = document.getElementById("power-status-icon");
-      const storage_status = document.getElementById("storage-status-icon");
-      let storages = {};
-      let storageDefault = null;
-      // power status of the target (TARGET event): storages that cannot be
-      // hotplugged may only be used while the target is OFF
-      let powerStatus = null;
-
-      function storageLocked(st) {
-        return !st.hotplug && powerStatus !== 'OFF';
-      }
-      const STORAGE_LOCKED_TITLE = 'Storage cannot be used while the target is on';
-      window.storages = storages;
-
-      // the upload window of each storage, by storage name (created on
-      // first use, then hidden and reused)
-      const uploadWindows = {};
-
-      // the job of the upload window of <name> if it still runs
-      function runningJob(name) {
-        const job = uploadWindows[name] ? uploadWindows[name].job : null;
-        return (job && !job.finished) ? job : null;
+      // These GETs change state (keyboard-input, power-toggle, ...): they
+      // must not be served from the browser cache
+      function request(path, params = {}) {
+        const query = new URLSearchParams();
+        for (const [k, v] of Object.entries(params)) {
+          query.append(k, v == null ? '' : v);
+        }
+        return fetch(`./${path}?${query}`, { cache: 'no-store' });
       }
 
-      function anyRunningJob() {
-        return Object.values(uploadWindows).some(w => w.job && !w.job.finished);
-      }
-
-      // Show the upload window of <name> (the default storage if not
-      // given). A storage that is being written shows its running job;
-      // windows of different storages are independent.
-      function openUploadForStorage(name) {
-        name = name || storageDefault || (Object.keys(storages)[0] || null);
-        if (!name) {
-          console.error('upload: no storage available');
-          return;
-        }
-        if (!uploadWindows[name]) {
-          uploadWindows[name] = new UploadWindow(name);
-        }
-        uploadWindows[name].open();
-      }
-      window.openUploadForStorage = openUploadForStorage;
-
-      function storage_list(data) {
-        if (data.storages) {
-          data.storages.forEach(s => {
-            storages[s.name] = {
-              name: s.name,
-              driver: s.driver,
-              default: s.default,
-              status: s.status,
-              cow: !!s.cow,
-              hotplug: !!s.hotplug
-            };
-            if (s.default) {
-              storageDefault = s.name;
-              window.storageDefault = storageDefault;
-            }
-          });
-          renderStorageList();
-        }
-      }
-
-      // Label of a storage written by one of our uploads, or null if the
-      // storage is not ours: OPENING before the storage is open,
-      // WRITING NN% while data is sent and written, CLOSING once the job
-      // ended but the storage is not released yet.
-      function uploadStateLabel(name) {
-        const job = uploadWindows[name] ? uploadWindows[name].job : null;
-        if (!job) {
-          return null;
-        }
-        if (job.finished) {
-          return (job.opened && !job.released) ? 'CLOSING' : null;
-        }
-        if (job.state === 'opening' || job.state === 'new') {
-          return 'OPENING';
-        }
-        let pct = 0;
-        if (job.size > 0) {
-          pct = Math.min(100, Math.floor((job.acked * 100) / job.size));
-        }
-        return `WRITING ${pct}%`;
-      }
-
-      let storageNoticeTimer = null;
-
-      // Short notice of the outcome of a storage operation
-      function showStorageNotice(text, ok) {
-        const toast = document.getElementById('storage-toast');
-        const icon = document.getElementById('storage-toast-icon');
-        const msg = document.getElementById('storage-toast-message');
-        if (!toast || !msg) return;
-        msg.textContent = text;
-        if (icon) icon.textContent = ok ? 'check_circle' : 'error';
-        toast.classList.toggle('success', ok);
-        toast.classList.add('show');
-        toast.onclick = () => toast.classList.remove('show');
-        if (storageNoticeTimer) {
-          clearTimeout(storageNoticeTimer);
-        }
-        storageNoticeTimer = setTimeout(() => toast.classList.remove('show'),
-                                        ok ? 3000 : 6000);
-      }
-
-      // Run the storage operation of url on storage name from button btn
-      // (busy until the agent replied) and tell its outcome
-      async function storageChange(btn, url, name, done, failed) {
-        btn.disabled = true;
-        const iconEl = btn.querySelector('i');
-        if (iconEl) iconEl.classList.add('rotating');
-        try {
-          const params = new URLSearchParams({
-            name: name,
-            session: localStorage.getItem('session')
-          });
-          const resp = await fetch(url + '?' + params.toString());
-          if (resp.ok) {
-            showStorageNotice(done, true);
-          } else {
-            const data = await resp.json().catch(() => ({}));
-            const res = (data && data.result) ? data.result : data;
-            showStorageNotice(errorText(res, failed), false);
-          }
-        } catch (err) {
-          showStorageNotice(`${failed}: ${err}`, false);
-        } finally {
-          btn.disabled = false;
-          if (iconEl) iconEl.classList.remove('rotating');
-        }
-      }
-
-      function renderStorageList() {
-        const container = document.getElementById('storage-flyout-list');
-        const countBadge = document.getElementById('storage-flyout-count');
-        const list = Object.values(storages);
-
-        if (countBadge) {
-          countBadge.textContent = list.length;
-        }
-
-        const def = storages[storageDefault] || (list.length > 0 ? list[0] : null);
-        const defUpload = def ? uploadStateLabel(def.name) : null;
-        if (def && storage_status) {
-          if (defUpload) {
-            storage_status.innerHTML = "upload_file";
-            storage_status.title = `Storage: ${def.name} ${defUpload} (click for all storages)`;
-            storage_status.style.color = "#00aaff";
-          } else if (storageLocked(def)) {
-            storage_status.innerHTML = "no_sim";
-            storage_status.title = `Storage: ${def.name} locked (target is on) - click for all storages`;
-            storage_status.style.color = "#FF5F57";
-          } else if (def.status === 'HOST') {
-            storage_status.innerHTML = "save";
-            storage_status.title = `Storage: ${def.name} on host (click for all storages)`;
-            storage_status.style.color = "#28C840";
-          } else if (def.status === 'TARGET') {
-            storage_status.innerHTML = "eject";
-            storage_status.title = `Storage: ${def.name} on target (click for all storages)`;
-            storage_status.style.color = "#00aaff";
-          } else {
-            storage_status.innerHTML = "no_sim";
-            storage_status.title = `Storage: ${def.name} (click for all storages)`;
-            storage_status.style.color = "";
-          }
-        }
-
-        if (!container) return;
-        container.innerHTML = '';
-        if (list.length === 0) {
-          container.innerHTML = '<div style="color: #888; font-size: 12px; padding: 6px 0;">No storage configured</div>';
-          return;
-        }
-
-        list.forEach(st => {
-          const item = document.createElement('div');
-          item.className = 'storage-flyout-item';
-          item.dataset.name = st.name;
-
-          let icon = 'no_sim';
-          let iconColor = '#888';
-          let stateLabel = st.status || 'UNKNOWN';
-          let toggleTitle = 'Toggle storage';
-          const locked = storageLocked(st);
-          let canToggle = !locked;
-          const uploadLabel = uploadStateLabel(st.name);
-
-          if (uploadLabel) {
-            icon = 'upload_file';
-            iconColor = '#00aaff';
-            stateLabel = uploadLabel;
-            toggleTitle = 'Storage is being written';
-            canToggle = false;
-          } else if (locked) {
-            // not hotpluggable and the target is not off: unusable
-            // whatever its location
-            icon = 'no_sim';
-            iconColor = '#FF5F57';
-            stateLabel = `LOCKED (${st.status || 'UNKNOWN'})`;
-            toggleTitle = STORAGE_LOCKED_TITLE;
-          } else if (st.status === 'HOST') {
-            icon = 'save';
-            iconColor = '#28C840';
-            toggleTitle = `Switch ${st.name} to target`;
-          } else if (st.status === 'TARGET') {
-            icon = 'eject';
-            iconColor = '#00aaff';
-            toggleTitle = `Switch ${st.name} to host`;
-          }
-
-          const defaultBadge = st.default ? '<span class="storage-flyout-tag">default</span>' : '';
-          // commit/rollback are refused while the storage is written or
-          // locked (the agent tells why otherwise)
-          const canChange = !uploadLabel && !locked;
-          const changeTitle = uploadLabel ? 'Storage is being written' : STORAGE_LOCKED_TITLE;
-
-          item.innerHTML = `
-            <div class="storage-flyout-info">
-              <i class="material-icons storage-flyout-icon" style="color: ${iconColor};">${icon}</i>
-              <div style="min-width: 0;">
-                <div class="storage-flyout-name">${st.name}${defaultBadge}</div>
-                <div class="storage-flyout-state">${stateLabel}</div>
-              </div>
-            </div>
-            <div class="storage-flyout-actions">
-              <button type="button" class="storage-action-btn storage-toggle-action" title="${toggleTitle}" ${canToggle ? '' : 'disabled'}>
-                <i class="material-icons">sync</i>
-              </button>
-              <button type="button" class="storage-action-btn storage-upload-action" title="${runningJob(st.name) ? 'Show the running upload' : 'Upload image to ' + st.name}">
-                <i class="material-icons">upload_file</i>
-              </button>
-              ${st.cow ? `
-              <button type="button" class="storage-action-btn storage-commit-action" title="${canChange ? 'Commit changes of ' + st.name : changeTitle}" ${canChange ? '' : 'disabled'}>
-                <i class="material-icons">check_circle</i>
-              </button>
-              <button type="button" class="storage-action-btn storage-rollback-action" title="${canChange ? 'Roll back changes of ' + st.name : changeTitle}" ${canChange ? '' : 'disabled'}>
-                <i class="material-icons">restore</i>
-              </button>` : ''}
-            </div>
-          `;
-
-          const toggleBtn = item.querySelector('.storage-toggle-action');
-          if (toggleBtn && canToggle) {
-            toggleBtn.addEventListener('click', (e) => {
-              e.stopPropagation();
-              toggleBtn.disabled = true;
-              const iconEl = toggleBtn.querySelector('i');
-              if (iconEl) iconEl.classList.add('rotating');
-              $.getJSON('./storage-toggle', {
-                name: st.name,
-                session: localStorage.getItem('session')
-              }).always(() => {
-                toggleBtn.disabled = false;
-                if (iconEl) iconEl.classList.remove('rotating');
-              });
-            });
-          }
-
-          const uploadBtn = item.querySelector('.storage-upload-action');
-          if (uploadBtn) {
-            uploadBtn.addEventListener('click', (e) => {
-              e.stopPropagation();
-              openUploadForStorage(st.name);
-            });
-          }
-
-          const commitBtn = item.querySelector('.storage-commit-action');
-          if (commitBtn && canChange) {
-            commitBtn.addEventListener('click', (e) => {
-              e.stopPropagation();
-              storageChange(commitBtn, './storage-commit', st.name,
-                            `${st.name}: changes committed`,
-                            `Committing ${st.name} failed`);
-            });
-          }
-
-          const rollbackBtn = item.querySelector('.storage-rollback-action');
-          if (rollbackBtn && canChange) {
-            rollbackBtn.addEventListener('click', (e) => {
-              e.stopPropagation();
-              if (!confirm(`Discard all changes on ${st.name} since the last commit?`)) {
-                return;
-              }
-              storageChange(rollbackBtn, './storage-rollback', st.name,
-                            `${st.name}: changes rolled back`,
-                            `Rolling back ${st.name} failed`);
-            });
-          }
-
-          container.appendChild(item);
-        });
-      }
-
-      const CHUNK_SIZE = 512 * 1024;
-      // at most this many bytes may be sent but not yet received by the
-      // agent (as reported by its STORAGE ... WRITING events)
-      const UPLOAD_WINDOW = 128 * 1024 * 1024;
-      // how long to wait for the server to release a storage
-      const CLOSE_TIMEOUT = 30000;
-      const DROPZONE_TEXT = 'Drag and drop your files here (e.g. image + bmap)';
-
-      function formatGB(bytes) {
-        return (bytes / 1000 / 1000 / 1000).toFixed(1);
+      // the "result" object of the JSON response of a request
+      async function responseResult(resp) {
+        const data = await resp.json().catch(() => ({}));
+        return (data && data.result) ? data.result : data;
       }
 
       // the error of a failed request (its "result" object) as shown to
@@ -1392,604 +309,896 @@ SPDX-License-Identifier: MIT
         return text;
       }
 
-      function uploadBeforeUnload(e) {
-        e.preventDefault();
-        e.returnValue = '';
+      function sendKey(input, mods = {}) {
+        return request('keyboard-input', {
+          input: input,
+          ctrl: !!mods.ctrl,
+          shift: !!mods.shift,
+          alt: !!mods.alt,
+          meta: !!mods.meta,
+          session: sessionId()
+        });
       }
 
-      // The upload window of one storage, with three views (see
-      // showView()): file selection, progress and result. It shows the
-      // last job of its storage (job) until "Close" is clicked. It is not
-      // modal: windows of several storages may be open and written at
-      // the same time.
-      class UploadWindow {
-        constructor(name) {
-          this.name = name;
-          this.selectedFile = null;
-          this.selectedBmapFile = null;
-          this.job = null;
-          // cascade the windows so they do not hide each other
-          const n = Object.keys(uploadWindows).length % 6;
-          const width = 600;
-          const height = 400;
-          const x = Math.max(0, Math.round((window.innerWidth - width) / 2) + 30 * n);
-          const y = Math.max(0, Math.round((window.innerHeight - height) / 2) + 30 * n);
-          this.wb = trackWindow(new WinBox(`Upload: ${name}`, {
-            html: "<div class='upload-target-info' style='font-size: 13px; font-weight: bold; margin-bottom: 8px; color: #333;'>Target: <span class='upload-target-name' style='color: #007bff;'></span></div>" +
-                  "<div class='upload-select'>" +
-                    "<div class='dropzone'></div>" +
-                    "<button class='upload-start' disabled></button>" +
-                  "</div>" +
-                  "<div class='upload-progress' style='display: none; text-align: center;'>" +
-                    "<div style='display: flex; justify-content: center; align-items: center; gap: 16px;'>" +
-                      "<svg width='100' height='100' viewBox='0 0 100 100'>" +
-                        "<circle cx='50' cy='50' r='40' stroke='#eee' stroke-width='8' fill='none'/>" +
-                        "<circle class='xfer-progress' cx='50' cy='50' r='40' stroke='#00aaff' stroke-width='8' fill='none' " +
-                        "stroke-dasharray='251.2' stroke-dashoffset='251.2' stroke-linecap='round'/>" +
-                        "<text class='xfer-percent' x='50' y='55' font-size='16' text-anchor='middle' fill='#333'>0%</text>" +
-                      "</svg>" +
-                      "<canvas class='xfer-canvas' width='220' height='100'></canvas>" +
-                    "</div>" +
-                    "<div class='upload-status' style='font-size: 14px; color: #333; margin-top: 12px;'></div>" +
-                    "<div style='font-size: 12px; color: #888; margin-top: 6px;'>Keep this tab open until the write completes.</div>" +
-                    "<button class='upload-cancel'>Cancel</button>" +
-                  "</div>" +
-                  "<div class='upload-result' style='display: none; text-align: center;'>" +
-                    "<div class='upload-result-text' style='font-size: 16px; color: #333; margin-top: 40px;'></div>" +
-                    "<button class='upload-done'>Close</button>" +
-                  "</div>",
-            class: ["no-full", "no-max", "modern", "upload-window"],
-            width: width + "px",
-            height: height + "px",
-            x: x,
-            y: y,
-            hidden: true,
-            onclose: () => {
-              // while a write runs, closing asks to cancel it; the window
-              // stays open and shows the result of the job
-              if (this.confirmCancel()) {
-                return true;
-              }
-              this.dismiss();
-              return true;
-            }
-          }));
-          this.el('upload-target-name').textContent = name;
-          this.initDropzone();
-          this.el('upload-start').addEventListener('click', (e) => {
+      /* ---------------- tiles ---------------- */
+      const tiles = {};
+      let focused = 'video';
+
+      function makeTile(id, title, icon, opts = {}) {
+        const el = document.createElement('div');
+        el.className = 'tile';
+        el.innerHTML = `
+          <div class="th" draggable="true">
+            <i class="material-icons">${icon}</i><span class="t">${esc(title)}</span>
+            <div class="ctl">${opts.ctl || ''}
+              <button class="mx" title="Maximise / restore"><i class="material-icons">open_in_full</i></button>
+              <button class="cl" title="Hide tile"><i class="material-icons">close</i></button>
+            </div>
+          </div>
+          <div class="tb ${opts.bodyClass || ''}"></div>`;
+        const t = { id, title, icon, el, body: el.querySelector('.tb') };
+        tiles[id] = t;
+        $('park').appendChild(el);
+
+        el.addEventListener('mousedown', () => setFocus(id));
+        el.querySelector('.mx').onclick = () => toggleMax(id);
+        const th = el.querySelector('.th');
+        th.addEventListener('dblclick', e => { if (!e.target.closest('button')) toggleMax(id); });
+        el.querySelector('.cl').onclick = () => hideTile(id);
+
+        th.addEventListener('dragstart', e => { e.dataTransfer.setData('text/tile', id); el.classList.add('dragging'); });
+        th.addEventListener('dragend', () => el.classList.remove('dragging'));
+        el.addEventListener('dragover', e => {
+          if (e.dataTransfer.types.includes('text/tile')) {
             e.preventDefault();
-            this.startJob();
-          });
-          this.el('upload-cancel').addEventListener('click', (e) => {
-            e.preventDefault();
-            this.confirmCancel();
-          });
-          this.el('upload-done').addEventListener('click', (e) => {
-            e.preventDefault();
-            this.dismiss();
-          });
-          this.reset();
-        }
-
-        // hide the window and forget the result of the last job, unless
-        // that job still releases its storage
-        dismiss() {
-          const job = this.job;
-          if (job && !job.finished) {
-            return;
+            el.classList.add('drop');
           }
-          if (job && job.opened && !job.released) {
-            return;
+        });
+        el.addEventListener('dragleave', e => { if (!el.contains(e.relatedTarget)) el.classList.remove('drop'); });
+        el.addEventListener('drop', e => {
+          if (!e.dataTransfer.types.includes('text/tile')) return;
+          e.preventDefault();
+          el.classList.remove('drop');
+          const from = e.dataTransfer.getData('text/tile');
+          if (from && from !== id) swapTiles(from, id);
+        });
+        return t;
+      }
+
+      // Fit a terminal to its container whenever the container changes
+      // size. The terminal is opened once the container is visible (xterm
+      // cannot measure its font in a hidden element); output written
+      // before is kept by the terminal.
+      function fitTerminal(term, fitAddon, container) {
+        let opened = false;
+        new ResizeObserver(() => {
+          if (!container.clientWidth || !container.clientHeight) return;
+          if (!opened) {
+            term.open(container);
+            opened = true;
           }
-          this.job = null;
-          this.wb.hide();
-          this.reset();
-          renderStorageList();
-        }
+          fitAddon.fit();
+        }).observe(container);
+      }
 
-        // the element of class <cls> in this window
-        el(cls) {
-          return this.wb.body.querySelector('.' + cls);
-        }
+      /* ---------------- layout tree ---------------- */
+      // node: tile id | { dir: 'row' | 'col', sizes: [...], children: [...] }
+      // $c0 / $c1 in presets: the first / second console
+      const R = (sizes, ...children) => ({ dir: 'row', sizes, children });
+      const C = (sizes, ...children) => ({ dir: 'col', sizes, children });
+      const PRESETS = [
+        { name: '1 + 3', icon: 'view_quilt', tree: () => R([65, 35], 'video', C([30, 40, 30], 'control', '$c0', 'storage')) },
+        { name: '2 × 2', icon: 'grid_view', tree: () => C([1, 1], R([1, 1], 'video', '$c0'), R([1, 1], 'storage', '$c1')) },
+        { name: '1 + 2', icon: 'view_agenda', tree: () => C([62, 38], 'video', R([1, 1], '$c0', '$c1')) },
+        { name: '3 columns', icon: 'view_column', tree: () => R([22, 50, 28], C([55, 45], 'control', 'storage'), 'video', C([60, 40], '$c0', 'load')) },
+        { name: 'All', icon: 'dashboard', tree: () => C([64, 36], R([50, 25, 25], 'video', C([1, 1], '$c0', '$c1'), C([55, 45], 'control', 'storage')), R([1, 1], 'load', 'python')) },
+      ];
+      // the layout is kept per agent (several agents may be served under
+      // different path prefixes of one host)
+      const LAYOUT_KEY = 'mtda.layout:' + window.MTDA_BASE;
+      // index of the applied preset, -1 once the layout was changed
+      let tree = null, preset = 0;
 
-        // show exactly one view: 'select' (file selection), 'progress'
-        // (write in progress) or 'result'
-        showView(name) {
-          ['select', 'progress', 'result'].forEach(view => {
-            this.el('upload-' + view).style.display = (view === name) ? '' : 'none';
-          });
-        }
+      function leaves(n, out = []) {
+        if (n === null) return out;
+        typeof n === 'string' ? out.push(n) : n.children.forEach(c => leaves(c, out));
+        return out;
+      }
 
-        reset() {
-          this.selectedFile = null;
-          this.selectedBmapFile = null;
-          this.showView('select');
-          const dropzone = this.el('dropzone');
-          dropzone.textContent = DROPZONE_TEXT;
-          dropzone.classList.remove('hover');
-          const upload = this.el('upload-start');
-          upload.disabled = true;
-          upload.textContent = 'Upload File to ' + this.name;
-        }
+      // the tiles of the tree that exist (the tree may name tiles that do
+      // not exist (yet), e.g. consoles of a saved layout not reported)
+      function shownTiles() {
+        return leaves(tree).filter(id => tiles[id]);
+      }
 
-        // show the window; unless a job runs (or still releases its
-        // storage), start with a new file selection
-        open() {
-          const job = this.job;
-          if (!job || (job.finished && (!job.opened || job.released))) {
-            this.job = null;
-            this.reset();
-          }
-          this.wb.show();
-          this.wb.focus();
+      function saveLayout() {
+        try {
+          localStorage.setItem(LAYOUT_KEY, JSON.stringify({ preset, tree }));
+        } catch (e) {
+          console.error('cannot save the layout', e);
         }
+      }
 
-        // Ask whether to cancel the running write. Returns false if no
-        // job runs (the caller may then close the window), true otherwise
-        // (whether or not the user confirmed).
-        confirmCancel() {
-          const job = this.job;
-          if (!job || job.finished) {
-            return false;
-          }
-          if (confirm(`Cancel the write to ${this.name}? The storage content will be incomplete.`)) {
-            job.cancel();
-          }
+      function validNode(n, seen) {
+        if (typeof n === 'string') {
+          if (!n || seen.has(n)) return false;
+          seen.add(n);
           return true;
         }
-
-        startJob() {
-          const upload = this.el('upload-start');
-          if (upload.disabled || !this.selectedFile || runningJob(this.name)) {
-            return;
-          }
-          upload.disabled = true;
-          const job = new UploadJob(this, this.selectedFile, this.selectedBmapFile);
-          job.start().catch((err) => {
-            job.finish('failed', String((err && err.message) || err));
-          });
-        }
-
-        // the dropped files: an image and an optional bmap file
-        initDropzone() {
-          const dropzone = this.el('dropzone');
-          ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
-            dropzone.addEventListener(eventName, (e) => e.preventDefault());
-          });
-          ['dragenter', 'dragover'].forEach(eventName => {
-            dropzone.addEventListener(eventName, () => dropzone.classList.add('hover'));
-          });
-          ['dragleave', 'drop'].forEach(eventName => {
-            dropzone.addEventListener(eventName, () => dropzone.classList.remove('hover'));
-          });
-          dropzone.addEventListener('drop', (event) => {
-            const upload = this.el('upload-start');
-            const files = event.dataTransfer.files;
-            this.selectedFile = null;
-            this.selectedBmapFile = null;
-            for (const f of files) {
-              if (f.name.endsWith('.bmap')) {
-                this.selectedBmapFile = f;
-              } else {
-                this.selectedFile = f;
-              }
-            }
-            if (this.selectedFile && this.selectedBmapFile) {
-              dropzone.textContent = `${this.selectedFile.name} (+ bmap)`;
-              upload.disabled = false;
-            } else if (this.selectedFile) {
-              dropzone.textContent = `${this.selectedFile.name}`;
-              upload.disabled = false;
-            } else if (this.selectedBmapFile) {
-              dropzone.textContent = `Only bmap file ${this.selectedBmapFile.name} provided`;
-              upload.disabled = true;
-            }
-          });
-        }
+        return !!n && (n.dir === 'row' || n.dir === 'col') &&
+          Array.isArray(n.sizes) && Array.isArray(n.children) &&
+          n.children.length >= 1 && n.sizes.length === n.children.length &&
+          n.sizes.every(s => typeof s === 'number' && isFinite(s) && s > 0) &&
+          n.children.every(c => validNode(c, seen));
       }
 
-      // One write of an image to a storage, shown in the upload window of
-      // that storage: opening -> sending -> finishing -> done, or
-      // failed/cancelled from any of these states. finish() is the only
-      // place a job ends.
-      class UploadJob {
-        constructor(win, file, bmapFile) {
-          this.win = win;
-          this.storage = win.name;
-          this.file = file;
-          this.bmapFile = bmapFile;
-          this.session = null;
-          // the /storage-write socket of this job (see open())
-          this.ws = null;
-          this.openWaiter = null;
-          this.closeWaiter = null;
-          this.state = 'new';
-          this.opened = false;
-          // set once closeStorage() released the storage
-          this.released = false;
-          this.sent = 0;
-          this.acked = 0;
-          this.size = file.size;
-          this.stopped = false;
-          this.finished = false;
-          this.waiter = null;
-          this.chart = null;
-          this.series = null;
+      function loadLayout() {
+        let saved;
+        try {
+          saved = JSON.parse(localStorage.getItem(LAYOUT_KEY));
+        } catch (e) {
+          return false;
         }
-
-        setStatus(text) {
-          this.win.el('upload-status').textContent = text;
+        if (!saved || !(saved.tree === null || validNode(saved.tree, new Set()))) {
+          return false;
         }
+        tree = saved.tree;
+        preset = (Number.isInteger(saved.preset) && saved.preset >= 0 &&
+                  saved.preset < PRESETS.length) ? saved.preset : -1;
+        return true;
+      }
 
-        // the progress ring of the window
-        setPercent(percent) {
-          this.win.el('xfer-progress').style.strokeDashoffset =
-              251.2 - (percent / 100) * 251.2;
-          this.win.el('xfer-percent').textContent = percent + '%';
+      function paintPresets() {
+        [...$('presets').children].forEach((b, i) => b.classList.toggle('active', i === preset));
+      }
+
+      function restoreMax() {
+        Object.values(tiles).forEach(t => {
+          t.el.classList.remove('max');
+          t.el.querySelector('.mx i').textContent = 'open_in_full';
+        });
+      }
+
+      function render() {
+        restoreMax();
+        Object.values(tiles).forEach(t => $('park').appendChild(t.el));
+        $('ws').innerHTML = '';
+        const root = tree === null ? null : build(tree);
+        if (root) $('ws').appendChild(root);
+        const shown = shownTiles();
+        $('dock').innerHTML = '';
+        Object.values(tiles).filter(t => !shown.includes(t.id)).forEach(t => {
+          const b = document.createElement('button');
+          b.className = 'ibtn';
+          b.title = 'Show ' + t.title;
+          b.innerHTML = `<i class="material-icons" style="font-size:16px">add</i>${esc(t.title.replace('Console: ', ''))}`;
+          b.onclick = () => showTile(t.id);
+          $('dock').appendChild(b);
+        });
+        paintPresets();
+        setFocus(shown.includes(focused) ? focused : shown[0]);
+      }
+
+      // Missing tiles are skipped; a split left with a single shown child
+      // is replaced by that child (only in the DOM, not in the tree)
+      function build(node) {
+        if (typeof node === 'string') {
+          if (!tiles[node]) return null;
+          const leaf = document.createElement('div');
+          leaf.className = 'leaf';
+          leaf.appendChild(tiles[node].el);
+          return leaf;
         }
+        const parts = [];
+        node.children.forEach((c, i) => {
+          const el = build(c);
+          if (el) parts.push({ el, i });
+        });
+        if (!parts.length) return null;
+        if (parts.length === 1) return parts[0].el;
+        const box = document.createElement('div');
+        box.className = 'split ' + node.dir;
+        parts.forEach((p, k) => {
+          if (k) box.appendChild(gutter(node, parts, k, box));
+          p.el.style.flex = `${node.sizes[p.i]} 1 0`;
+          box.appendChild(p.el);
+        });
+        return box;
+      }
 
-        wake() {
-          const waiter = this.waiter;
-          this.waiter = null;
-          if (waiter) {
-            waiter();
-          }
-        }
-
-        // the error of a failed request, as an error string
-        async requestError(resp, fallback) {
-          const data = await resp.json().catch(() => ({}));
-          const res = (data && data.result) ? data.result : (data || {});
-          return errorText(res, fallback);
-        }
-
-        async start() {
-          this.win.job = this;
-          this.session = localStorage.getItem('session');
-          window.addEventListener('beforeunload', uploadBeforeUnload);
-
-          this.setPercent(0);
-          this.win.showView('progress');
-          this.state = 'opening';
-          this.setStatus('Opening…');
-
-          this.series = new TimeSeries();
-          this.chart = new SmoothieChart({
-              millisPerPixel: 100,
-              maxValueScale: 1.2,
-              minValueScale: 1.2,
-              minValue: 0,
-              grid: { fillStyle: 'rgba(40, 40, 40, 0.2)', strokeStyle: 'rgba(90, 90, 90, 0.2)', verticalSections: 4 },
-          });
-          this.chart.streamTo(this.win.el('xfer-canvas'), 1000);
-          this.chart.addTimeSeries(this.series, { strokeStyle: 'rgb(0, 255, 0)', lineWidth: 2 });
-          renderStorageList();
-
-          if (this.bmapFile) {
-            const formData = new FormData();
-            formData.append('filename', this.bmapFile);
-            formData.append('session', this.session);
-            if (this.storage) {
-              formData.append('name', this.storage);
-            }
-            try {
-              const resp = await fetch('./storage-set-bmap', {
-                method: 'POST',
-                body: formData
-              });
-              if (!resp.ok) {
-                return this.finish('failed', await this.requestError(
-                    resp, 'Setting the bmap file failed'));
-              }
-            } catch (err) {
-              return this.finish('failed', 'storage-set-bmap request failed: ' + err);
-            }
-            if (this.stopped) {
-              return;
-            }
-          }
-
-          const params = {
-            file: this.file.name,
-            size: this.size,
-            session: this.session
+      function gutter(node, parts, k, box) {
+        const g = document.createElement('div');
+        g.className = 'gutter';
+        const a = parts[k - 1].i, b = parts[k].i;
+        g.addEventListener('mousedown', e => {
+          e.preventDefault();
+          const row = node.dir === 'row';
+          const rect = box.getBoundingClientRect();
+          const gaps = (parts.length - 1) * parseFloat(getComputedStyle(g).flexBasis);
+          const total = parts.reduce((sum, p) => sum + node.sizes[p.i], 0);
+          const ppu = ((row ? rect.width : rect.height) - gaps) / total;
+          const start = row ? e.clientX : e.clientY;
+          const a0 = node.sizes[a], b0 = node.sizes[b];
+          const min = total * 0.08;
+          const prev = parts[k - 1].el, next = parts[k].el;
+          let moved = false;
+          g.classList.add('drag');
+          document.body.classList.add('resizing', node.dir);
+          const move = ev => {
+            let d = ((row ? ev.clientX : ev.clientY) - start) / ppu;
+            d = Math.max(min - a0, Math.min(b0 - min, d));
+            moved = moved || d !== 0;
+            node.sizes[a] = a0 + d;
+            node.sizes[b] = b0 - d;
+            prev.style.flex = `${node.sizes[a]} 1 0`;
+            next.style.flex = `${node.sizes[b]} 1 0`;
           };
-          if (this.storage) {
-            params.name = this.storage;
-          }
-          const res = await this.open(params);
-          if (this.stopped) {
-            // finish() closed the socket: the server releases the storage
-            // if it was opened meanwhile
-            return;
-          }
-          if (res.error) {
-            return this.finish('failed', res.error);
-          }
-          // the storage was opened even if the job got stopped meanwhile:
-          // it has to be closed again
-          this.opened = true;
-          if (this.stopped) {
-            return this.closeStorage();
-          }
-          this.state = 'sending';
-          this.setStatus(`Writing 0.0 / ${formatGB(this.size)} GB`);
-          await this.send();
-        }
-
-        // Open the storage over a /storage-write socket of this job.
-        // Resolves {} once the server sent {"opened": true}, or {error}
-        // if it refused to open the storage or the socket got closed.
-        open(params) {
-          return new Promise((resolve) => {
-            this.openWaiter = resolve;
-            let ws;
-            try {
-              ws = new WebSocket(wsEndpoint('storage-write') + '?' +
-                                 new URLSearchParams(params));
-            } catch (err) {
-              this.openWaiter = null;
-              resolve({error: 'Opening the storage failed: ' + err});
-              return;
+          const up = () => {
+            g.classList.remove('drag');
+            document.body.classList.remove('resizing', 'row', 'col');
+            removeEventListener('mousemove', move);
+            removeEventListener('mouseup', up);
+            if (moved) {
+              preset = -1;
+              paintPresets();
+              saveLayout();
             }
-            ws.binaryType = 'arraybuffer';
-            ws.onmessage = (event) => this.onSocketMessage(event);
-            ws.onclose = () => this.onSocketClose();
-            ws.onerror = (event) => console.error('storage-write socket error:', event);
-            this.ws = ws;
-          });
-        }
-
-        // {"opened": true}, {"closed": true} or {"error": ..., "lock"?: ...}
-        // from the server on our /storage-write socket
-        onSocketMessage(event) {
-          if (typeof event.data !== 'string') {
-            return;
-          }
-          let msg;
-          try {
-            msg = JSON.parse(event.data);
-          } catch (err) {
-            console.error('storage-write: invalid message', event.data);
-            return;
-          }
-          if (!msg || typeof msg !== 'object') {
-            return;
-          }
-          if (this.openWaiter) {
-            const resolve = this.openWaiter;
-            if (msg.opened) {
-              this.openWaiter = null;
-              resolve({});
-            } else if (msg.error) {
-              this.openWaiter = null;
-              resolve({error: errorText(msg, 'Opening the storage failed')});
-            }
-            return;
-          }
-          if (msg.closed) {
-            this.wakeClose();
-          } else if (msg.error) {
-            if (!this.finished) {
-              this.finish('failed', errorText(msg, 'Writing the storage failed'));
-            } else {
-              console.error('storage-write:', msg.error);
-            }
-          }
-        }
-
-        onSocketClose() {
-          if (this.openWaiter) {
-            const resolve = this.openWaiter;
-            this.openWaiter = null;
-            resolve({error: 'Opening the storage failed (connection closed)'});
-            return;
-          }
-          this.wakeClose();
-          if (!this.finished) {
-            this.finish('failed', 'connection lost');
-          }
-        }
-
-        wakeClose() {
-          const waiter = this.closeWaiter;
-          this.closeWaiter = null;
-          if (waiter) {
-            waiter();
-          }
-        }
-
-        socketOpen() {
-          return this.ws && this.ws.readyState === WebSocket.OPEN;
-        }
-
-        // Send the file in CHUNK_SIZE slices, paced by the progress of the
-        // agent: at most UPLOAD_WINDOW bytes may be sent but not yet
-        // received by the writer (see onProgress()). When the window is
-        // full, wait until the next WRITING event or finish() wakes us up.
-        // No timers are used, so this keeps going in background tabs.
-        async send() {
-          try {
-            let offset = 0;
-            while (offset < this.size) {
-              if (this.stopped) {
-                return;
-              }
-              if (!this.socketOpen()) {
-                return this.finish('failed', 'connection lost');
-              }
-              if (this.sent - this.acked >= UPLOAD_WINDOW) {
-                await new Promise((resolve) => { this.waiter = resolve; });
-                this.waiter = null;
-                continue;
-              }
-              const data = await this.file.slice(offset, offset + CHUNK_SIZE).arrayBuffer();
-              if (this.stopped) {
-                return;
-              }
-              if (!this.socketOpen()) {
-                return this.finish('failed', 'connection lost');
-              }
-              this.ws.send(data);
-              offset += data.byteLength;
-              this.sent = offset;
-            }
-            if (this.stopped) {
-              return;
-            }
-            if (!this.socketOpen()) {
-              return this.finish('failed', 'connection lost');
-            }
-            this.ws.send(new ArrayBuffer(0));
-            this.state = 'finishing';
-            this.setStatus('Finishing…');
-          } catch (err) {
-            this.finish('failed', String((err && err.message) || err));
-          }
-        }
-
-        // STORAGE <name> WRITING <received> <size> <speed> ... of our storage
-        onProgress(received, speed) {
-          if (this.finished) {
-            return;
-          }
-          if (!isNaN(received)) {
-            this.acked = Math.max(this.acked, received);
-          }
-          let percent = 0;
-          if (this.size) {
-            percent = Math.min(100, Math.round((this.acked * 100) / this.size));
-          }
-          this.setPercent(percent);
-          if (this.state === 'sending') {
-            this.setStatus(`Writing ${formatGB(this.acked)} / ${formatGB(this.size)} GB`);
-          }
-          if (this.series && !isNaN(speed)) {
-            this.series.append(Date.now(), speed / 1024 / 1024);
-          }
-          this.wake();
-          renderStorageList();
-        }
-
-        // INITIALIZED (ok) or CORRUPTED of our storage
-        onEnd(ok, reason) {
-          if (ok) {
-            this.finish('done');
-          } else {
-            this.finish('failed', reason || 'write failed on the agent');
-          }
-        }
-
-        cancel() {
-          return this.finish('cancelled');
-        }
-
-        // Ask the server to release the storage ({"close": true}) and wait
-        // for {"closed": true} or the socket to close (at most
-        // CLOSE_TIMEOUT), then close the socket. If the socket is no
-        // longer open, the server already released the storage when it
-        // got closed.
-        async closeStorage() {
-          const ws = this.ws;
-          if (!ws) {
-            return;
-          }
-          try {
-            if (ws.readyState === WebSocket.OPEN) {
-              let timer = null;
-              await new Promise((resolve) => {
-                this.closeWaiter = resolve;
-                timer = setTimeout(() => {
-                  console.error('storage-write: no reply to close, closing the socket');
-                  this.wakeClose();
-                }, CLOSE_TIMEOUT);
-                ws.send(JSON.stringify({close: true}));
-              });
-              clearTimeout(timer);
-            }
-          } catch (err) {
-            // a close error must not hide the result of the write
-            console.error('storage-write close failed:', err);
-          } finally {
-            this.closeWaiter = null;
-            ws.close();
-            this.released = true;
-          }
-        }
-
-        async finish(result, reason) {
-          if (this.finished) {
-            return;
-          }
-          this.finished = true;
-          this.stopped = true;
-          this.wake();
-          if (this.chart) {
-            this.chart.stop();
-            this.chart = null;
-          }
-          if (this.opened) {
-            this.setStatus('Closing…');
-            renderStorageList();
-            await this.closeStorage();
-          } else if (this.ws) {
-            // still opening: the server releases the storage if it gets
-            // opened after all (see onSocketClose() for start())
-            this.ws.close();
-          }
-          this.state = result;
-          if (!anyRunningJob()) {
-            window.removeEventListener('beforeunload', uploadBeforeUnload);
-          }
-
-          let text;
-          if (result === 'done') {
-            text = `Written ${this.file.name} to ${this.storage}`;
-          } else if (result === 'cancelled') {
-            text = 'Cancelled';
-          } else {
-            text = 'Failed: ' + (reason || 'unknown error');
-          }
-          this.win.el('upload-result-text').textContent = text;
-          this.win.showView('result');
-          renderStorageList();
-        }
+          };
+          addEventListener('mousemove', move);
+          addEventListener('mouseup', up);
+        });
+        g.addEventListener('dblclick', () => {
+          const avg = (node.sizes[a] + node.sizes[b]) / 2;
+          node.sizes[a] = node.sizes[b] = avg;
+          preset = -1;
+          saveLayout();
+          render();
+        });
+        return g;
       }
 
-      function console_list(data) {
-        data.consoles.forEach((name) => create_console(name));
-      }
-
-      function console_output(data) {
-        if (data.name && data.output != null) {
-          const con = create_console(data.name);
-          if (con.window.hidden) {
-            con.window.show();
-            con.window.minimize();
+      // map the leaves of <n> with <fn>; leaves mapped to null are removed
+      function mapTree(n, fn) {
+        if (n === null) return null;
+        if (typeof n === 'string') return fn(n);
+        const kids = [], sizes = [];
+        n.children.forEach((c, i) => {
+          const r = mapTree(c, fn);
+          if (r) {
+            kids.push(r);
+            sizes.push(n.sizes[i]);
           }
-          const bytes = Uint8Array.from(
-              atob(data.output), (character) => character.charCodeAt(0));
-          con.term.write(bytes);
+        });
+        if (!kids.length) return null;
+        if (kids.length === 1) return kids[0];
+        return { dir: n.dir, sizes, children: kids };
+      }
+
+      function applyPreset(i) {
+        const names = Object.keys(consoles);
+        preset = i;
+        tree = mapTree(PRESETS[i].tree(), id => {
+          if (!id.startsWith('$c')) return id;
+          const name = names[Number(id.slice(2))];
+          return name === undefined ? null : 'console:' + name;
+        });
+        saveLayout();
+        render();
+      }
+
+      function swapTiles(a, b) {
+        tree = mapTree(tree, id => id === a ? b : id === b ? a : id);
+        preset = -1;
+        saveLayout();
+        render();
+      }
+
+      function hideTile(id) {
+        tree = mapTree(tree, x => x === id ? null : x);
+        preset = -1;
+        saveLayout();
+        render();
+      }
+
+      function showTile(id) {
+        const shown = shownTiles();
+        const target = shown.includes(focused) ? focused : shown[0];
+        if (tree === null) {
+          tree = id;
+        } else if (!target) {
+          tree = { dir: 'row', sizes: [1, 1], children: [tree, id] };
+        } else {
+          const r = tiles[target].el.getBoundingClientRect();
+          const dir = r.width >= r.height ? 'row' : 'col';
+          tree = mapTree(tree, x => x === target ? { dir, sizes: [1, 1], children: [target, id] } : x);
         }
+        preset = -1;
+        focused = id;
+        saveLayout();
+        render();
+        flash(tiles[id].el.querySelector('.th'));
       }
 
-      function mtda_version(data) {
-        version.textContent = 'Version ' + data.version
+      function toggleMax(id) {
+        const el = tiles[id].el;
+        const on = !el.classList.contains('max');
+        restoreMax();
+        el.classList.toggle('max', on);
+        el.querySelector('.mx i').textContent = on ? 'close_fullscreen' : 'open_in_full';
+        setFocus(id);
       }
 
-      import { vnc_load, vnc_suspend, vnc_view_only } from './assets/vnc.js'
+      function setFocus(id) {
+        focused = id;
+        Object.values(tiles).forEach(t => t.el.classList.toggle('focused', t.id === id));
+      }
+
+      function reveal(id) {
+        if (!shownTiles().includes(id)) {
+          showTile(id);
+        } else {
+          flash(tiles[id].el.querySelector('.th'));
+        }
+        setFocus(id);
+      }
+
+      PRESETS.forEach((p, i) => {
+        const b = document.createElement('button');
+        b.className = 'ibtn';
+        b.title = `${p.name} (Alt+${i + 1})`;
+        b.innerHTML = `<i class="material-icons">${p.icon}</i>`;
+        b.onclick = () => applyPreset(i);
+        $('presets').appendChild(b);
+      });
+
+      // while the video is focused, every key goes to the target (below)
+      addEventListener('keydown', e => {
+        if (focused === 'video') return;
+        if (e.target.closest && e.target.closest('input, textarea, .xterm')) return;
+        if (e.altKey && e.key >= '1' && e.key <= String(PRESETS.length)) {
+          e.preventDefault();
+          // the new layout may focus the video: do not send the key to it
+          e.stopImmediatePropagation();
+          applyPreset(Number(e.key) - 1);
+        } else if (e.key === 'Escape') {
+          restoreMax();
+        }
+      });
+
+      /* ---------------- video ---------------- */
+      const ttyCtl = '<div class="tty">' + Array.from({ length: 8 }, (_, i) =>
+        `<button data-tty="${i + 1}" title="Switch target to tty${i + 1} (Ctrl+Alt+F${i + 1})">${i + 1}</button>`).join('') + '</div>';
+      const videoTile = makeTile('video', 'Video', 'tv', { ctl: ttyCtl, bodyClass: 'black' });
+      videoTile.body.innerHTML = '<div id="video"></div>';
+      videoTile.el.querySelectorAll('[data-tty]').forEach(b => b.onclick = async () => {
+        if (!guard()) return;
+        flash(b);
+        try {
+          const resp = await sendKey(`<f${b.dataset.tty}>`, { ctrl: true, alt: true });
+          if (resp.ok) {
+            videoTile.el.querySelectorAll('[data-tty]').forEach(o => o.classList.toggle('active', o === b));
+          }
+        } catch (err) {
+          toast('keyboard-input request failed: ' + err);
+        }
+      });
+      $('video').addEventListener('pointerdown', () => {
+        if (isInputBlocked()) {
+          showInputLockedNotice();
+        }
+      });
+
+      const specialKeys = {
+        'Escape': '<esc>',
+        'F1': '<f1>', 'F2': '<f2>', 'F3': '<f3>', 'F4': '<f4>',
+        'F5': '<f5>', 'F6': '<f6>', 'F7': '<f7>', 'F8': '<f8>',
+        'F9': '<f9>', 'F10': '<f10>', 'F11': '<f11>', 'F12': '<f12>',
+        'Backspace': '<backspace>',
+        'Tab': '<tab>',
+        'CapsLock': '<capslock>',
+        'Enter': '<enter>',
+        ' ': '<space>',
+        'ArrowLeft': '<left>', 'ArrowRight': '<right>',
+        'ArrowUp': '<up>', 'ArrowDown': '<down>'
+      };
+
+      addEventListener('keydown', e => {
+        if (focused !== 'video') return;
+        if (e.target.closest && e.target.closest('input, textarea')) return;
+        if (!guard()) return;
+        const key = keysight(e);
+        if (specialKeys[e.key]) {
+          key.char = specialKeys[e.key];
+        }
+        sendKey(key.char, { ctrl: key.ctrl, shift: key.shift, alt: key.alt, meta: key.cmd })
+          .catch(err => console.error('keyboard-input failed', err));
+      });
 
       // VNC and MJPEG video are both served over RFB (see vnc.js); while
       // the target is locked by another key, vnc.js remembers the stream
       // and only connects once the video is resumed
       function video_info(info) {
-        if (videoWindow.hidden) {
-          videoWindow.show();
-          videoWindow.minimize();
-        }
         if (info.format) {
-          vnc_load()
+          vnc_load();
         }
+      }
+
+      /* ---------------- consoles ---------------- */
+      // one tile and terminal per console of the agent, by name (in the
+      // order reported by the agent)
+      const consoles = {};
+
+      function create_console(name) {
+        if (consoles[name]) {
+          return null;
+        }
+        const t = makeTile('console:' + name, 'Console: ' + name, 'terminal', {
+          ctl: '<button class="clr" title="Clear"><i class="material-icons">delete_sweep</i></button>',
+          bodyClass: 'black'
+        });
+        t.body.innerHTML = '<div class="mtda-terminal"></div>';
+        const term = new Terminal({
+          cursorBlink: true,
+          macOptionIsMeta: true,
+          scrollback: 10000,
+        });
+        const fit = new FitAddon.FitAddon();
+        term.loadAddon(fit);
+        fitTerminal(term, fit, t.body.firstElementChild);
+        term.onData((data) => {
+          if (!guard()) return;
+          if (!socket || socket.readyState !== WebSocket.OPEN) {
+            return;
+          }
+          socket.send(JSON.stringify({
+            'console-input': { name: name, input: data }
+          }));
+        });
+        t.el.querySelector('.clr').onclick = () => term.clear();
+        t.el.addEventListener('mousedown', () => setTimeout(() => term.focus()));
+        consoles[name] = { tile: t, term: term, fit: fit };
+        return consoles[name];
+      }
+
+      // a preset not changed by the user picks up new consoles
+      function consoles_changed() {
+        if (preset >= 0) {
+          applyPreset(preset);
+        } else {
+          render();
+        }
+      }
+
+      function console_list(data) {
+        let added = false;
+        data.consoles.forEach((name) => { added = !!create_console(name) || added; });
+        if (added) {
+          consoles_changed();
+        }
+      }
+
+      function console_output(data) {
+        if (data.name && data.output != null) {
+          if (create_console(data.name)) {
+            consoles_changed();
+          }
+          const bytes = Uint8Array.from(
+              atob(data.output), (character) => character.charCodeAt(0));
+          consoles[data.name].term.write(bytes);
+        }
+      }
+
+      /* ---------------- power & lock ---------------- */
+      const control = makeTile('control', 'Power & lock', 'power_settings_new', { bodyClass: 'pad' });
+      control.body.innerHTML = `
+        <div class="power">
+          <button id="p-btn"><i class="material-icons">help</i></button>
+          <div class="meta"><b id="p-label">Power unknown</b><br><span id="p-since">—</span></div>
+        </div>
+        <div class="mk-lock">
+          <div class="mk-lock-status">
+            <i class="material-icons" id="lock-state-icon">lock_open</i>
+            <span id="lock-state-text">Unlocked</span>
+          </div>
+          <label for="lock-key-input">Session key</label>
+          <input type="text" id="lock-key-input" placeholder="Key required to lock">
+          <label for="lock-duration-input">Duration (min, 1-240)</label>
+          <input type="number" id="lock-duration-input" placeholder="Default" min="1" max="240">
+          <label for="lock-reason-input">Reason (optional)</label>
+          <input type="text" id="lock-reason-input" placeholder="e.g. firmware flash">
+          <div class="row">
+            <button type="button" class="mk-btn primary" id="lock-action-btn" title="Lock the target (renews a lock of this key)">Lock</button>
+            <button type="button" class="mk-btn" id="unlock-action-btn" hidden>Unlock</button>
+            <button type="button" class="mk-btn success" id="join-action-btn" title="Use the key of the lock to work with the target" hidden>Join</button>
+          </div>
+        </div>`;
+
+      // power status of the target (TARGET event)
+      let powerStatus = null;
+      // a power toggle was requested: shown until the next TARGET event
+      let powerSwitching = false;
+      // when this page saw the target being switched on
+      let onSince = null;
+
+      function paintPower() {
+        let icon = 'help', color = '', label, title;
+        if (powerSwitching) {
+          icon = 'downloading';
+          color = COLOR.yellow;
+          label = 'Power switching…';
+          title = 'Switching power...';
+        } else if (powerStatus === 'ON') {
+          icon = 'power';
+          color = COLOR.green;
+          label = 'Power on';
+          title = 'Target is ON (click to power off)';
+        } else if (powerStatus === 'OFF') {
+          icon = 'power_off';
+          color = COLOR.red;
+          label = 'Power off';
+          title = 'Target is OFF (click to power on)';
+        } else if (powerStatus === null) {
+          label = 'Power unknown';
+          title = 'Power state unknown';
+        } else {
+          label = 'Power: ' + powerStatus;
+          title = 'Power state: ' + powerStatus;
+        }
+        const barIcon = $('power-status-icon');
+        barIcon.textContent = icon;
+        barIcon.style.color = color;
+        $('s-power').title = title;
+        $('p-btn').querySelector('i').textContent = icon;
+        $('p-btn').style.color = color || COLOR.muted;
+        $('p-btn').title = title;
+        $('p-label').textContent = label;
+        $('p-since').textContent = (powerStatus === 'ON' && onSince)
+          ? 'On since ' + onSince.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          : '—';
+      }
+
+      async function togglePower() {
+        if (!guard()) return;
+        powerSwitching = true;
+        paintPower();
+        try {
+          const resp = await request('power-toggle', { session: sessionId() });
+          if (!resp.ok) {
+            powerSwitching = false;
+            paintPower();
+            toast(errorText(await responseResult(resp), 'Power toggle failed'));
+          }
+        } catch (err) {
+          powerSwitching = false;
+          paintPower();
+          toast('power-toggle request failed: ' + err);
+        }
+      }
+      $('p-btn').onclick = $('s-power').onclick = togglePower;
+
+      function target_event(data) {
+        // TARGET <status>: power of the target (POWER <name> <status>
+        // events of the power outlets are not shown)
+        const status = data.event.split(' ')[0];
+        if (status !== powerStatus) {
+          if (status === 'ON' && powerStatus !== null) {
+            onSince = new Date();
+          } else if (status === 'OFF') {
+            onSince = null;
+          }
+          powerStatus = status;
+        }
+        powerSwitching = false;
+        paintPower();
+      }
+
+      let defaultSessionKey = 'default';
+      // a join of the lock waits for the lock state of the new key
+      let pendingJoin = false;
+      // outcome of the last join shown in the lock status ({mine, text, color})
+      let joinStatus = null;
+      let joinStatusTimer = null;
+      const lockKeyInput = $('lock-key-input');
+
+      function update_lock_ui(locked, owner, reason, mine) {
+        targetLocked = !!locked;
+        targetLockedOwner = owner || null;
+        targetLockedReason = reason || null;
+        // held by the key of this browser (told by the agent: the owner is
+        // not necessarily named after this browser)
+        targetLockedByUs = targetLocked && !!mine;
+        vnc_view_only(targetLocked && !targetLockedByUs);
+        // the video is denied to other keys: stop retrying until unlocked
+        vnc_suspend(targetLocked && !targetLockedByUs);
+        if (!isInputBlocked()) {
+          hideInputLockedNotice();
+        }
+
+        let text, color, icon = targetLocked ? 'lock' : 'lock_open';
+        if (!targetLocked) {
+          text = 'Unlocked';
+          color = COLOR.muted;
+        } else {
+          const reasonText = targetLockedReason ? (' (' + targetLockedReason + ')') : '';
+          if (targetLockedByUs) {
+            text = 'Locked by this session' + reasonText;
+            color = COLOR.blue;
+          } else {
+            text = 'Locked by ' + targetLockedOwner + reasonText;
+            color = COLOR.red;
+          }
+        }
+        // the outcome of a join is shown as long as it still applies
+        if (pendingJoin) {
+          text = 'Joining...';
+          color = COLOR.muted;
+        } else if (joinStatus && joinStatus.mine === targetLockedByUs && targetLocked) {
+          text = joinStatus.text;
+          color = joinStatus.color;
+        } else {
+          joinStatus = null;
+        }
+        $('lock-state-text').textContent = text;
+        $('lock-state-text').style.color = color;
+        $('lock-state-icon').textContent = icon;
+        $('lock-state-icon').style.color = color;
+
+        // locked by another key: the target may only be joined with its key
+        const lockedByOther = targetLocked && !targetLockedByUs;
+        $('lock-action-btn').hidden = lockedByOther;
+        $('unlock-action-btn').hidden = !targetLockedByUs;
+        $('join-action-btn').hidden = !lockedByOther;
+
+        const lockIcon = $('lock-status-icon');
+        const lockBtn = $('s-lock');
+        lockIcon.textContent = icon;
+        if (!targetLocked) {
+          lockIcon.style.color = '';
+          lockBtn.title = 'Target is unlocked (click for lock options)';
+        } else {
+          const reasonText = targetLockedReason ? (' [' + targetLockedReason + ']') : '';
+          if (targetLockedByUs) {
+            lockIcon.style.color = COLOR.blue;
+            lockBtn.title = 'Target is locked by this browser session' + reasonText + ' (click for lock options)';
+          } else {
+            lockIcon.style.color = COLOR.red;
+            lockBtn.title = 'Target is locked by ' + targetLockedOwner + reasonText + ' (click for lock options)';
+          }
+        }
+      }
+
+      function session_event(data) {
+        // SESSION LOCKED / UNLOCKED events are sent as target-lock
+        // messages by the web server (see target_lock_event())
+      }
+
+      function target_lock_event(data) {
+        if (pendingJoin) {
+          pendingJoin = false;
+          clearTimeout(joinStatusTimer);
+          if (!data.locked) {
+            joinStatus = null;
+          } else if (data.mine) {
+            joinStatus = { mine: true, text: 'Joined', color: COLOR.green };
+            // only shown for a short time
+            joinStatusTimer = setTimeout(() => {
+              joinStatus = null;
+              update_lock_ui(targetLocked, targetLockedOwner, targetLockedReason,
+                             targetLockedByUs);
+            }, 3000);
+          } else {
+            joinStatus = { mine: false, text: 'Key does not match the lock',
+                           color: COLOR.red };
+          }
+        }
+        update_lock_ui(data.locked, data.owner, data.reason, data.mine);
+      }
+
+      function session_set_id(data) {
+        if (data.default_key) {
+          defaultSessionKey = data.default_key;
+        }
+        lockKeyInput.placeholder = (defaultSessionKey && defaultSessionKey !== 'default')
+          ? defaultSessionKey : 'Key required to lock';
+        const savedKey = localStorage.getItem('session_key');
+        lockKeyInput.value = savedKey || '';
+        let sid = data.id;
+        if (savedKey) {
+          const base = sid.split('#')[0];
+          sid = base + '#' + savedKey;
+        }
+        localStorage.setItem('session', sid);
+        const currentServerKey = (data.id || '').split('#')[1] || '';
+        if (savedKey && currentServerKey !== savedKey && socket && socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ 'session-key': savedKey }));
+        }
+        // the web server sends the lock again once the key changed
+        update_lock_ui(targetLocked, targetLockedOwner, targetLockedReason,
+                       targetLockedByUs);
+      }
+
+      // Store the key of this browser (used by the next connections)
+      function store_session_key(newKey) {
+        localStorage.setItem('session_key', newKey);
+        const sid = localStorage.getItem('session') || '';
+        const base = sid.split('#')[0] || ('web@' + window.location.hostname);
+        const finalKey = newKey || defaultSessionKey;
+        const newSid = base + '#' + finalKey;
+        localStorage.setItem('session', newSid);
+        return finalKey;
+      }
+
+      function update_session_key(newKey) {
+        const finalKey = store_session_key(newKey);
+        if (socket && socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ 'session-key': finalKey }));
+        }
+        return localStorage.getItem('session');
+      }
+
+      // the key typed in the lock form becomes the key of this browser
+      function apply_typed_key() {
+        const currentInputKey = lockKeyInput.value.trim();
+        if (currentInputKey !== (localStorage.getItem('session_key') || '')) {
+          update_session_key(currentInputKey);
+        }
+      }
+
+      // Join the lock held by another key: connect again with its key so
+      // the whole state is loaded for it (the lock itself is not renewed)
+      function join_lock() {
+        const key = lockKeyInput.value.trim();
+        if (!key) {
+          toast('Enter the key of the lock to join it', false, 'vpn_key');
+          lockKeyInput.focus();
+          return;
+        }
+        store_session_key(key);
+        clearTimeout(joinStatusTimer);
+        joinStatus = null;
+        pendingJoin = true;
+        update_lock_ui(targetLocked, targetLockedOwner, targetLockedReason,
+                       targetLockedByUs);
+        reconnect_with_key();
+      }
+
+      lockKeyInput.addEventListener('change', function() {
+        // locked by another key: the key is used once joined
+        if (targetLocked && !targetLockedByUs) {
+          return;
+        }
+        update_session_key(lockKeyInput.value.trim());
+      });
+      lockKeyInput.addEventListener('keydown', function(e) {
+        if (e.key === 'Enter' && targetLocked && !targetLockedByUs) {
+          e.preventDefault();
+          join_lock();
+        }
+      });
+
+      $('join-action-btn').addEventListener('click', function(e) {
+        e.preventDefault();
+        join_lock();
+      });
+
+      $('lock-action-btn').addEventListener('click', async function(e) {
+        e.preventDefault();
+        apply_typed_key();
+        const savedKey = localStorage.getItem('session_key') || '';
+        const activeKey = savedKey || defaultSessionKey;
+        if (!activeKey || activeKey === 'default') {
+          toast('A session key is required to lock the target', false, 'vpn_key');
+          lockKeyInput.focus();
+          return;
+        }
+        const sid = sessionId();
+        const params = { session: sid };
+        const durationVal = $('lock-duration-input').value.trim();
+        const reason = $('lock-reason-input').value.trim();
+        if (durationVal) {
+          params.duration = durationVal;
+        }
+        if (reason) {
+          params.reason = reason;
+        }
+        try {
+          let resp = await request('target-lock', params);
+          let res = await responseResult(resp);
+          if (resp.status === 409 && res.in_use) {
+            if (!confirm(res.error + '\n\nLock anyway?')) {
+              return;
+            }
+            resp = await request('target-lock', { ...params, force: 1 });
+            res = await responseResult(resp);
+          }
+          if (!resp.ok) {
+            toast(errorText(res, 'Lock failed'));
+          } else {
+            const ourIdentity = (sid || '').split('#')[0];
+            update_lock_ui(true, ourIdentity, reason || null, true);
+            toast('Target locked', true, 'lock');
+          }
+        } catch (err) {
+          toast('target-lock request failed: ' + err);
+        }
+      });
+
+      $('unlock-action-btn').addEventListener('click', async function(e) {
+        e.preventDefault();
+        apply_typed_key();
+        try {
+          const resp = await request('target-unlock', { session: sessionId() });
+          const res = await responseResult(resp);
+          if (!resp.ok) {
+            toast(errorText(res, 'Unlock failed'));
+          } else {
+            update_lock_ui(false, null, null);
+            toast('Target unlocked', true, 'lock_open');
+          }
+        } catch (err) {
+          toast('target-unlock request failed: ' + err);
+        }
+      });
+
+      /* ---------------- system load ---------------- */
+      const loadTile = makeTile('load', 'System load', 'show_chart');
+      loadTile.body.innerHTML = `<div class="load"><canvas></canvas>
+        <div class="nums"><span>load <b id="l-now">—</b></span><span id="l-mem">mem <b>—</b></span></div></div>`;
+      const sysLoadSeries = new TimeSeries();
+      const sysLoadChart = new SmoothieChart({
+        responsive: true,
+        // keep the samples that do not fit into the chart for when it
+        // gets wider (system_event() drops old ones)
+        maxDataSetLength: Infinity,
+        millisPerPixel: 100,
+        maxValueScale: 1.2,
+        minValueScale: 1.2,
+        grid: { fillStyle: '#1f2329', strokeStyle: 'rgba(255, 255, 255, 0.06)',
+                verticalSections: 4, millisPerLine: 10000, borderVisible: false },
+        labels: { fillStyle: '#8b949e' },
+      });
+      sysLoadChart.addTimeSeries(sysLoadSeries, {
+        strokeStyle: '#3fdc5a', fillStyle: 'rgba(63, 220, 90, 0.08)', lineWidth: 2
+      });
+      sysLoadChart.streamTo(loadTile.body.querySelector('canvas'), 5000);
+
+      function formatGiB(bytes) {
+        return (bytes / 1024 / 1024 / 1024).toFixed(1);
+      }
+
+      function system_event(data) {
+        // SYSTEM <load> [<used> <total>]: memory in bytes
+        const [load, used, total] = data.event.split(' ');
+        const value = Number(load);
+        if (isFinite(value)) {
+          sysLoadSeries.append(Date.now(), value);
+          sysLoadSeries.dropOldData(Date.now() - 600000, 2);
+          $('l-now').textContent = value.toFixed(2);
+        }
+        const u = Number(used), t = Number(total);
+        $('l-mem').innerHTML = (used !== undefined && total !== undefined && isFinite(u) && isFinite(t) && t > 0)
+          ? `mem <b>${formatGiB(u)}</b> / ${formatGiB(t)} GiB`
+          : 'mem <b>—</b>';
+      }
+
+      /* ---------------- bar buttons ---------------- */
+      $('s-lock').onclick = () => reveal('control');
+      $('s-kbd').onclick = () => {
+        if (!guard()) return;
+        Keyboard.open('', function(data) {
+          if (!guard()) return;
+          sendKey(data).catch(err => console.error('keyboard-input failed', err));
+        }, '');
+      };
+      $('s-api').onclick = () => window.open(window.MTDA_BASE + 'api/swagger', '_blank');
+
+      /* ---------------- connection ---------------- */
+      function mtda_version(data) {
+        $('mtda_version').textContent = 'v' + data.version;
+      }
+
+      function set_status(text, color) {
+        $('mtda_status').innerHTML = `<span style="color: ${color};"><b>${text}</b></span>`;
       }
 
       // Build the WebSocket URL relative to this page's own path (not the
@@ -2013,7 +1222,7 @@ SPDX-License-Identifier: MIT
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
         if (connectedOnce) {
-          status.innerHTML = '<span style="color: #FEBC2E;"><b>Reconnecting...</b></span>';
+          set_status('Reconnecting...', COLOR.yellow);
         }
         let url = wsUrl;
         const savedKey = localStorage.getItem('session_key');
@@ -2021,9 +1230,9 @@ SPDX-License-Identifier: MIT
           url += '?key=' + encodeURIComponent(savedKey);
         }
         socket = new WebSocket(url);
-        socket.addEventListener("open", socket_open);
-        socket.addEventListener("close", socket_close);
-        socket.addEventListener("message", socket_message);
+        socket.addEventListener('open', socket_open);
+        socket.addEventListener('close', socket_close);
+        socket.addEventListener('message', socket_message);
       }
 
       function socket_open(event) {
@@ -2036,25 +1245,14 @@ SPDX-License-Identifier: MIT
           Object.values(consoles).forEach((con) => con.term.reset());
         }
         connectedOnce = true;
-        status.innerHTML = '<span style="color: green;"><b>Connected</b></span>';
-      }
-
-      // Without /mtda, the progress events of the writes no longer
-      // arrive (their pacing would stall): fail every running job
-      function failRunningJobs(reason) {
-        Object.values(uploadWindows).forEach((w) => {
-          if (w.job && !w.job.finished) {
-            w.job.finish('failed', reason);
-          }
-        });
+        set_status('Connected', COLOR.green);
       }
 
       function socket_close(event) {
         if (event.target !== socket) {
           return;
         }
-        status.innerHTML = '<span style="color: #ff8383;"><b>Disconnected</b></span>';
-        failRunningJobs('connection lost');
+        set_status('Disconnected', COLOR.red);
         reconnectTimer = setTimeout(connect, reconnectDelay);
         reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX);
       }
@@ -2063,7 +1261,6 @@ SPDX-License-Identifier: MIT
       // the whole state for that key (the events of the old socket are
       // ignored since it is no longer the current one)
       function reconnect_with_key() {
-        failRunningJobs('connection lost');
         const old = socket;
         socket = null;
         if (old) {
@@ -2088,14 +1285,8 @@ SPDX-License-Identifier: MIT
         }
       });
 
-      connect();
-
-      // Keep session alive while the browser tab is open
-      setInterval(() => {
-        if (socket && socket.readyState === WebSocket.OPEN) {
-          socket.send(JSON.stringify({"ping": true}));
-        }
-      }, 20000);
+      function ignore_message(data) {
+      }
 
       function socket_message(event) {
         if (event.target !== socket) {
@@ -2105,32 +1296,25 @@ SPDX-License-Identifier: MIT
           const data = JSON.parse(event.data);
           for (const key in data) {
             const message = data[key];
-            switch(key) {
+            switch (key) {
               case 'BOOT': ignore_message(message); break;
               case 'POWER': ignore_message(message); break;
               case 'SESSION': session_event(message); break;
-              case 'STORAGE': storage_event(message); break;
+              case 'STORAGE': ignore_message(message); break;
               case 'SYSTEM': system_event(message); break;
               case 'TARGET': target_event(message); break;
               case 'console-list': console_list(message); break;
               case 'console-output': console_output(message); break;
               case 'mtda-version': mtda_version(message); break;
               case 'session': session_set_id(message); break;
-              case 'storage-list': storage_list(message); break;
+              case 'storage-list': ignore_message(message); break;
+              case 'storage-default': ignore_message(message); break;
               case 'target-lock': target_lock_event(message); break;
               case 'target-lock-blocked':
                 // input was denied: the local lock state may be stale
                 update_lock_ui(true, (message && message.owner) || targetLockedOwner,
                                targetLockedReason, false);
                 showInputLockedNotice();
-                break;
-              case 'storage-default':
-                storageDefault = message.name;
-                window.storageDefault = storageDefault;
-                if (storages[storageDefault]) {
-                  storages[storageDefault].default = true;
-                }
-                renderStorageList();
                 break;
               case 'video-info': video_info(message); break;
               default:
@@ -2139,417 +1323,26 @@ SPDX-License-Identifier: MIT
             }
           }
         } catch (error) {
-          console.error("Failed to parse message:", event.data);
+          console.error('Failed to parse message:', event.data);
           console.error(error);
         }
       }
 
-      function ignore_message(data) {
+      /* ---------------- start ---------------- */
+      paintPower();
+      if (loadLayout()) {
+        render();
+      } else {
+        applyPreset(0);
       }
+      connect();
 
-      let defaultSessionKey = 'default';
-      let targetLockedReason = null;
-      // a join of the lock waits for the lock state of the new key
-      let pendingJoin = false;
-      // outcome of the last join shown in the lock flyout ({mine, text, color})
-      let joinStatus = null;
-      let joinStatusTimer = null;
-
-      function update_lock_ui(locked, owner, reason, mine) {
-        targetLocked = !!locked;
-        targetLockedOwner = owner || null;
-        targetLockedReason = reason || null;
-        // held by the key of this browser (told by the agent: the owner is
-        // not necessarily named after this browser)
-        targetLockedByUs = targetLocked && !!mine;
-        vnc_view_only(targetLocked && !targetLockedByUs);
-        // the video is denied to other keys: stop retrying until unlocked
-        vnc_suspend(targetLocked && !targetLockedByUs);
-        if (!isInputBlocked()) {
-          hideInputLockedNotice();
-        }
-
-        const lockFlyoutStatus = document.getElementById("lock-flyout-status");
-        if (lockFlyoutStatus) {
-          if (!targetLocked) {
-            lockFlyoutStatus.textContent = "Unlocked";
-            lockFlyoutStatus.style.color = "#666";
-          } else {
-            const reasonText = targetLockedReason ? (" (" + targetLockedReason + ")") : "";
-            if (targetLockedByUs) {
-              lockFlyoutStatus.textContent = "Locked by this session" + reasonText;
-              lockFlyoutStatus.style.color = "#007AFF";
-            } else {
-              lockFlyoutStatus.textContent = "Locked by " + targetLockedOwner + reasonText;
-              lockFlyoutStatus.style.color = "#FF5F57";
-            }
-          }
-          // the outcome of a join is shown as long as it still applies
-          if (pendingJoin) {
-            lockFlyoutStatus.textContent = "Joining...";
-            lockFlyoutStatus.style.color = "#666";
-          } else if (joinStatus && joinStatus.mine === targetLockedByUs && targetLocked) {
-            lockFlyoutStatus.textContent = joinStatus.text;
-            lockFlyoutStatus.style.color = joinStatus.color;
-          } else {
-            joinStatus = null;
-          }
-        }
-
-        // locked by another key: the target may only be joined with its key
-        const lockedByOther = targetLocked && !targetLockedByUs;
-        const lockActionBtn = document.getElementById("lock-action-btn");
-        if (lockActionBtn) {
-          lockActionBtn.style.display = lockedByOther ? "none" : "";
-        }
-        const unlockActionBtn = document.getElementById("unlock-action-btn");
-        if (unlockActionBtn) {
-          unlockActionBtn.style.display = targetLockedByUs ? "" : "none";
-        }
-        const joinActionBtn = document.getElementById("join-action-btn");
-        if (joinActionBtn) {
-          joinActionBtn.style.display = lockedByOther ? "" : "none";
-        }
-
-        const lockIcon = document.getElementById("lock-status-icon");
-        if (!lockIcon) return;
-
-        if (!targetLocked) {
-          lockIcon.innerHTML = "lock_open";
-          lockIcon.style.color = "";
-          lockIcon.title = "Target is unlocked (click for lock options)";
-        } else {
-          const reasonText = targetLockedReason ? (" [" + targetLockedReason + "]") : "";
-          if (targetLockedByUs) {
-            lockIcon.innerHTML = "lock";
-            lockIcon.style.color = "#007AFF";
-            lockIcon.title = "Target is locked by this browser session" + reasonText + " (click for lock options)";
-          } else {
-            lockIcon.innerHTML = "lock";
-            lockIcon.style.color = "#FF5F57";
-            lockIcon.title = "Target is locked by " + targetLockedOwner + reasonText;
-          }
-        }
-      }
-
-      function session_event(data) {
-        // SESSION LOCKED / UNLOCKED events are sent as target-lock
-        // messages by the web server (see target_lock_event())
-      }
-
-      function target_lock_event(data) {
-        if (pendingJoin) {
-          pendingJoin = false;
-          clearTimeout(joinStatusTimer);
-          if (!data.locked) {
-            joinStatus = null;
-          } else if (data.mine) {
-            joinStatus = { mine: true, text: "Joined", color: "#28C840" };
-            toggle_lock_flyout(false);
-            // only shown for a short time
-            joinStatusTimer = setTimeout(() => {
-              joinStatus = null;
-              update_lock_ui(targetLocked, targetLockedOwner, targetLockedReason,
-                             targetLockedByUs);
-            }, 3000);
-          } else {
-            joinStatus = { mine: false, text: "Key does not match the lock",
-                           color: "#FF5F57" };
-          }
-        }
-        update_lock_ui(data.locked, data.owner, data.reason, data.mine);
-      }
-
-      function session_set_id(data) {
-        if (data.default_key) {
-          defaultSessionKey = data.default_key;
-        }
-        const keyInput = document.getElementById("lock-key-input");
-        if (keyInput) {
-          keyInput.placeholder = (defaultSessionKey && defaultSessionKey !== 'default')
-            ? defaultSessionKey : "Key required to lock";
-          const savedKey = localStorage.getItem('session_key') || '';
-          keyInput.value = savedKey;
-        }
-        let sid = data.id;
-        const savedKey = localStorage.getItem('session_key');
-        if (savedKey) {
-          const base = sid.split('#')[0];
-          sid = base + '#' + savedKey;
-        }
-        localStorage.setItem('session', sid);
-        const currentServerKey = (data.id || '').split('#')[1] || '';
-        if (savedKey && currentServerKey !== savedKey && socket && socket.readyState === WebSocket.OPEN) {
-          socket.send(JSON.stringify({"session-key": savedKey}));
-        }
-        // the web server sends the lock again once the key changed
-        update_lock_ui(targetLocked, targetLockedOwner, targetLockedReason,
-                       targetLockedByUs);
-      }
-
-      function session_get_id(data) {
-        return localStorage.getItem('session');
-      }
-
-      function toggle_lock_flyout(show) {
-        const flyout = document.getElementById("lock-flyout");
-        if (!flyout) return;
-        if (show === undefined) {
-          show = flyout.style.display === "none";
-        }
-        flyout.style.display = show ? "block" : "none";
-      }
-
-      const targetLockLink = document.getElementById("target-lock");
-      if (targetLockLink) {
-        targetLockLink.addEventListener("click", function(e) {
-          e.preventDefault();
-          e.stopPropagation();
-          toggle_lock_flyout();
-        });
-      }
-
-      document.addEventListener("click", function(e) {
-        const lockItem = document.getElementById("lock-menu-item");
-        if (lockItem && !lockItem.contains(e.target)) {
-          toggle_lock_flyout(false);
-        }
-      });
-
-      // Store the key of this browser (used by the next connections)
-      function store_session_key(newKey) {
-        localStorage.setItem('session_key', newKey);
-        const sid = localStorage.getItem('session') || '';
-        const base = sid.split('#')[0] || ('web@' + window.location.hostname);
-        const finalKey = newKey || defaultSessionKey;
-        const newSid = base + '#' + finalKey;
-        localStorage.setItem('session', newSid);
-        return finalKey;
-      }
-
-      function update_session_key(newKey) {
-        const finalKey = store_session_key(newKey);
+      // Keep session alive while the browser tab is open
+      setInterval(() => {
         if (socket && socket.readyState === WebSocket.OPEN) {
-          socket.send(JSON.stringify({"session-key": finalKey}));
+          socket.send(JSON.stringify({ 'ping': true }));
         }
-        return localStorage.getItem('session');
-      }
-
-      // Join the lock held by another key: connect again with its key so
-      // the whole state is loaded for it (the lock itself is not renewed)
-      function join_lock() {
-        const key = lockKeyInput ? lockKeyInput.value.trim() : '';
-        if (!key) {
-          alert("Enter the key of the lock to join it");
-          if (lockKeyInput) {
-            lockKeyInput.focus();
-          }
-          return;
-        }
-        store_session_key(key);
-        clearTimeout(joinStatusTimer);
-        joinStatus = null;
-        pendingJoin = true;
-        update_lock_ui(targetLocked, targetLockedOwner, targetLockedReason,
-                       targetLockedByUs);
-        reconnect_with_key();
-      }
-
-      const lockKeyInput = document.getElementById("lock-key-input");
-      if (lockKeyInput) {
-        lockKeyInput.addEventListener("change", function() {
-          // locked by another key: the key is used once joined
-          if (targetLocked && !targetLockedByUs) {
-            return;
-          }
-          update_session_key(lockKeyInput.value.trim());
-        });
-        lockKeyInput.addEventListener("keydown", function(e) {
-          if (e.key === "Enter" && targetLocked && !targetLockedByUs) {
-            e.preventDefault();
-            join_lock();
-          }
-        });
-      }
-
-      const joinBtn = document.getElementById("join-action-btn");
-      if (joinBtn) {
-        joinBtn.addEventListener("click", function(e) {
-          e.preventDefault();
-          join_lock();
-        });
-      }
-
-      const lockBtn = document.getElementById("lock-action-btn");
-      if (lockBtn) {
-        lockBtn.addEventListener("click", async function(e) {
-          e.preventDefault();
-          if (lockKeyInput) {
-            const currentInputKey = lockKeyInput.value.trim();
-            if (currentInputKey !== (localStorage.getItem('session_key') || '')) {
-              update_session_key(currentInputKey);
-            }
-          }
-          const savedKey = localStorage.getItem('session_key') || '';
-          const activeKey = savedKey || defaultSessionKey;
-          if (!activeKey || activeKey === 'default') {
-            alert("A session key is required to lock the target");
-            if (lockKeyInput) {
-              lockKeyInput.focus();
-            }
-            return;
-          }
-          const sid = localStorage.getItem('session');
-          const durInput = document.getElementById("lock-duration-input");
-          const durationVal = durInput ? durInput.value.trim() : "";
-          const reasonInput = document.getElementById("lock-reason-input");
-          const reason = (reasonInput && reasonInput.value) ? reasonInput.value.trim() : "";
-          let url = './target-lock?session=' + encodeURIComponent(sid);
-          if (durationVal) {
-            url += '&duration=' + encodeURIComponent(durationVal);
-          }
-          if (reason) {
-            url += '&reason=' + encodeURIComponent(reason);
-          }
-          try {
-            let resp = await fetch(url);
-            let data = await resp.json().catch(() => ({}));
-            let res = (data && data.result) ? data.result : data;
-            if (resp.status === 409 && res.in_use &&
-                confirm(res.error + "\n\nLock anyway?")) {
-              resp = await fetch(url + '&force=1');
-              data = await resp.json().catch(() => ({}));
-              res = (data && data.result) ? data.result : data;
-            } else if (resp.status === 409 && res.in_use) {
-              return;
-            }
-            if (!resp.ok) {
-              alert(errorText(res, "Lock failed"));
-            } else {
-              const ourIdentity = (sid || '').split('#')[0];
-              update_lock_ui(true, ourIdentity, reason || null, true);
-            }
-          } catch (err) {
-            alert("target-lock request failed: " + err);
-          }
-        });
-      }
-
-      const unlockBtn = document.getElementById("unlock-action-btn");
-      if (unlockBtn) {
-        unlockBtn.addEventListener("click", async function(e) {
-          e.preventDefault();
-          if (lockKeyInput) {
-            const currentInputKey = lockKeyInput.value.trim();
-            if (currentInputKey !== (localStorage.getItem('session_key') || '')) {
-              update_session_key(currentInputKey);
-            }
-          }
-          const sid = localStorage.getItem('session');
-          try {
-            const resp = await fetch('./target-unlock?session=' + encodeURIComponent(sid));
-            const data = await resp.json().catch(() => ({}));
-            const res = (data && data.result) ? data.result : data;
-            if (!resp.ok) {
-              alert(errorText(res, "Unlock failed"));
-            } else {
-              update_lock_ui(false, null, null);
-            }
-          } catch (err) {
-            alert("target-unlock request failed: " + err);
-          }
-        });
-      }
-
-      function target_event(data) {
-        // TARGET <status>: power of the target (POWER <name> <status>
-        // events of the power outlets are not shown)
-        const status = data.event.split(" ")[0];
-        if (status !== powerStatus) {
-          powerStatus = status;
-          // storages that cannot be hotplugged are locked unless OFF
-          renderStorageList();
-        }
-        switch(status) {
-          case 'ON':
-            power_status.innerHTML = "power";
-            power_status.style.color = "#28C840";
-            power_status.title = "Target is ON (click to power off)";
-            break;
-          case 'OFF':
-            power_status.innerHTML = "power_off";
-            power_status.style.color = "#FF5F57";
-            power_status.title = "Target is OFF (click to power on)";
-            break;
-          default:
-            power_status.innerHTML = "help";
-            power_status.style.color = "";
-            power_status.title = "Power state: " + status;
-        }
-      }
-
-      function storage_event(data) {
-        // STORAGE <name> <status> [args...]: HOST and TARGET (location)
-        // describe the state of the storage, the others actions on it
-        // (OPENED, WRITING, INITIALIZED, CORRUPTED). Whether a storage is
-        // locked is derived from its hotplug flag and the power status
-        // (see storageLocked()).
-        // OPENED is informational only: the upload starts once our own
-        // /storage-write socket reports the storage opened (see
-        // UploadJob.start()), as the
-        // session published with OPENED carries the key_id and not the
-        // raw key, so it cannot be matched with our session.
-        // Write progress (WRITING) and the end of a write (INITIALIZED,
-        // CORRUPTED) go to the running UploadJob of that storage (several
-        // storages may be written at once); events of other browsers'
-        // writes and late events of finished jobs are ignored.
-        data = data.event.split(" ");
-        let name = data[0];
-        let event = data[1];
-        let args = data.slice(2);
-        let rest = args.join(" ");
-
-        if (!storages[name]) {
-          storages[name] = {
-            name: name,
-            driver: '',
-            default: (name === storageDefault),
-            status: event,
-            cow: false,
-            hotplug: false
-          };
-        }
-
-        switch(event) {
-          case 'HOST':
-          case 'TARGET':
-            // the location changed
-            storages[name].status = event;
-            renderStorageList();
-            break;
-          case 'OPENED':
-            break;
-          case 'WRITING':
-            // WRITING <received> <size> <speed> <written>
-            runningJob(name)?.onProgress(Number(args[0]), Number(args[2]));
-            break;
-          case 'CORRUPTED':
-          case 'INITIALIZED':
-            runningJob(name)?.onEnd(event === 'INITIALIZED', rest);
-            break;
-          default:
-            storages[name].status = event;
-            renderStorageList();
-            break;
-        }
-      }
-
-      function system_event(data) {
-        data = data.event.split(" ");
-        let loadavg = data[0];
-        sysLoadSeries.append(Date.now(), loadavg);
-        sysLoadSeries.dropOldData(Date.now() - 600000, 2);
-      }
+      }, 20000);
     </script>
   </body>
 </html>
