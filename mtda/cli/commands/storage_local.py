@@ -191,22 +191,14 @@ def storage_connect(ctx, ro, user, foreground, name):
     return run_connect(ctx, storage, ro, user)
 
 
-def release(ctx, name, force, verb):
+def unmount_local(ctx, storage, force):
     """Unmount or disconnect the storage mounted or connected on this
-    machine (released by the agent if it is not). force kills the local
-    mount process if it does not stop: only the holder of the storage may
-    release it on the agent."""
+    machine (force kills the local process if it does not stop). Returns
+    whether there was a local mount."""
     from mtda.tunnel import LocalMount
-    client = ctx.client
-    storage = client.storage_name(name)
-    released = False
-    if LocalMount.load(ctx.agent_id, storage) is not None:
-        released = LocalMount.unmount(ctx.agent_id, storage, force=force)
-    if released is False:
-        released = client.storage_release(name=storage)
-    if released is False:
-        raise CliError(f"storage '{storage}' is not {verb}")
-    return 0
+    if LocalMount.load(ctx.agent_id, storage) is None:
+        return False
+    return LocalMount.unmount(ctx.agent_id, storage, force=force)
 
 
 @storage_group.command('umount')
@@ -216,8 +208,15 @@ def release(ctx, name, force, verb):
 @storage_option
 @pass_context
 def storage_umount(ctx, force, name):
-    """Unmount the shared storage device mounted with 'storage mount'."""
-    return release(ctx, name, force, 'mounted')
+    """Unmount the shared storage device mounted with 'storage mount' (on
+    this machine, or on the agent for every session if it is not mounted
+    here)."""
+    storage = ctx.client.storage_name(name)
+    if unmount_local(ctx, storage, force):
+        return 0
+    if ctx.client.storage_unmount(name=storage):
+        return 0
+    raise CliError(f"storage '{storage}' is not mounted")
 
 
 @storage_group.command('disconnect')
@@ -229,4 +228,7 @@ def storage_umount(ctx, force, name):
 def storage_disconnect(ctx, force, name):
     """Disconnect the shared storage device connected with 'storage
     connect'."""
-    return release(ctx, name, force, 'connected')
+    storage = ctx.client.storage_name(name)
+    if not unmount_local(ctx, storage, force):
+        raise CliError(f"storage '{storage}' is not connected")
+    return 0

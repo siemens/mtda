@@ -395,12 +395,6 @@ class _GrpcImpl:
                    **kwargs)
         return None
 
-    def storage_release(self, name=None, **kwargs):
-        """Release the storage held by this session (its mounts, exports...,
-        only its holder may release it). Returns whether it held it."""
-        req = mtda_pb2.StorageReleaseRequest(name=name or '')
-        return self._call(self._stub.StorageRelease, req, **kwargs).value
-
     def storage_rollback(self, name=None, **kwargs):
         return self._storage_call(self._stub.StorageRollback, name,
                                   **kwargs).value
@@ -424,6 +418,12 @@ class _GrpcImpl:
     def storage_toggle(self, name=None, **kwargs):
         return self._storage_call(self._stub.StorageToggle, name,
                                   **kwargs).status
+
+    def storage_unmount(self, name=None, **kwargs):
+        """Unmount the storage mounted on the agent (storage_mount()), for
+        every session. Returns whether it was mounted."""
+        req = mtda_pb2.StorageUnmountRequest(name=name or '')
+        return self._call(self._stub.StorageUnmount, req, **kwargs).value
 
     # --- Power outlets ---
 

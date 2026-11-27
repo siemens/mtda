@@ -64,7 +64,7 @@ class FakeStub:
         'StorageMount': mtda_pb2.StorageMountResponse(
             mountpoints=['/media/mtda/storage/p1']),
         'StorageOpen': mtda_pb2.StorageOpenResponse(),
-        'StorageRelease': mtda_pb2.BoolResponse(value=True),
+        'StorageUnmount': mtda_pb2.BoolResponse(value=True),
         'StorageRollback': mtda_pb2.BoolResponse(value=True),
         'StorageStatus': mtda_pb2.StorageStatusResponse(
             status='HOST', writing=True, written=12),
@@ -173,7 +173,7 @@ CALLS = [
     ('storage_list', (), 'StorageList'),
     ('storage_mount', (), 'StorageMount'),
     ('storage_open', (10,), 'StorageOpen'),
-    ('storage_release', (), 'StorageRelease'),
+    ('storage_unmount', (), 'StorageUnmount'),
     ('storage_rollback', (), 'StorageRollback'),
     ('storage_status', (), 'StorageStatus'),
     ('storage_swap', (), 'StorageSwap'),
@@ -315,7 +315,7 @@ STORAGE_CALLS = [
     ('storage_layout', ()),
     ('storage_mount', ()),
     ('storage_open', (10,)),
-    ('storage_release', ()),
+    ('storage_unmount', ()),
     ('storage_rollback', ()),
     ('storage_status', ()),
     ('storage_swap', ()),
@@ -567,10 +567,10 @@ def test_storage_path_str():
     assert str(StoragePath(None, None, '/x')) == ':/x'
 
 
-def test_storage_release(impl, stub):
-    impl.storage_release()
+def test_storage_unmount(impl, stub):
+    impl.storage_unmount()
     assert stub.last[1].name == ''
-    impl.storage_release(name='data')
+    impl.storage_unmount(name='data')
     assert stub.last[1].name == 'data'
 
 

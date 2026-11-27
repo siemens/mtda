@@ -689,14 +689,6 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
         except Exception as e:
             _abort(context, e)
 
-    def StorageRelease(self, request, context):
-        try:
-            return _bool_response(
-                self._agent.storage_unmount(session=_session(context),
-                                            name=_name(request)))
-        except Exception as e:
-            _abort(context, e)
-
     def StorageRollback(self, request, context):
         try:
             return _bool_response(
@@ -745,6 +737,14 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
             result = self._agent.storage_toggle(session=_session(context),
                                                 name=_name(request))
             return mtda_pb2.StorageToggleResponse(status=str(result or ''))
+        except Exception as e:
+            _abort(context, e)
+
+    def StorageUnmount(self, request, context):
+        try:
+            return _bool_response(
+                self._agent.storage_unmount(session=_session(context),
+                                            name=_name(request)))
         except Exception as e:
             _abort(context, e)
 

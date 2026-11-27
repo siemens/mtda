@@ -271,9 +271,8 @@ message StorageMountResponse {
     repeated string mountpoints = 1;
 }
 
-// Release the storage held by the calling session (end its mounts,
-// exports...): only its holder may release it
-message StorageReleaseRequest {
+// Unmount the storage mounted on the agent (StorageMount), for every session
+message StorageUnmountRequest {
     string name = 1;
 }
 
@@ -571,13 +570,13 @@ service MtdaService {
     // Bidirectional streaming RPC: NBD tunnel to the storage (see NbdMessage)
     rpc StorageNbd         (stream NbdMessage)       returns (stream NbdMessage);
     rpc StorageOpen        (StorageOpenRequest)      returns (StorageOpenResponse);
-    rpc StorageRelease     (StorageReleaseRequest)   returns (BoolResponse);
     rpc StorageRollback    (StorageRequest)          returns (BoolResponse);
     rpc StorageStatus      (StorageRequest)          returns (StorageStatusResponse);
     rpc StorageSwap        (StorageRequest)          returns (StorageToggleResponse);
     rpc StorageToHost      (StorageRequest)          returns (BoolResponse);
     rpc StorageToTarget    (StorageRequest)          returns (BoolResponse);
     rpc StorageToggle      (StorageRequest)          returns (StorageToggleResponse);
+    rpc StorageUnmount     (StorageUnmountRequest)   returns (BoolResponse);
     // Client-streaming RPC: client sends image chunks, server writes to storage.
     // An empty StorageChunkRequest.data signals end-of-transfer.
     rpc StorageWrite       (stream StorageChunkRequest) returns (StorageWriteResponse);

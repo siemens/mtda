@@ -537,11 +537,11 @@ def test_servicer_storage_layout(server, fake_nbd):
         (1, 'vfat', 'BOOT'), (2, 'ext4', 'root')]
 
 
-def test_servicer_storage_release_unmounts(server, fake_nbd):
+def test_servicer_storage_unmount(server, fake_nbd):
     from mtda.grpc import mtda_pb2
     from mtda.grpc.servicer import MtdaServicer
     server.storage_mount(session=OWNER)
-    r = MtdaServicer(server).StorageRelease(mtda_pb2.StorageReleaseRequest(),
+    r = MtdaServicer(server).StorageUnmount(mtda_pb2.StorageUnmountRequest(),
                                             FakeContext())
     assert r.value is True
     assert server.storage_service._mount is None
