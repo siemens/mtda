@@ -14,7 +14,7 @@ import os
 import shutil
 import socket
 import subprocess
-import threading
+import time
 
 import grpc
 import pytest
@@ -24,11 +24,10 @@ from mtda.grpc import mtda_pb2
 from mtda.session_id import Session
 from mtda.storage.medium import Medium
 
-from conftest import (FakeTunnel, RelayContext, Requests, hold,
+from conftest import (FakeTunnel, RelayContext, Requests,
                       make_storage_server, run_with_timeout)
 
 OWNER = Session('owner')
-OTHER = Session('other')
 
 
 def open_msg(name='', readonly=False):
@@ -89,55 +88,40 @@ def test_export(server, tmp_path):
     assert export.medium.path == '/dev/fake-primary'
     assert export.path == str(tmp_path / 'run' / 'nbd' / 'storage.sock')
     assert s.storage_status()[0] == CONSTS.STORAGE.ON_HOST
-    assert s.storage_service.holder is OWNER
-    assert [use.session for use in s.storage_service.uses] == [OWNER]
-    assert s.storage_locked(session=OTHER) is True
-    with pytest.raises(RuntimeError, match=f'in use by {OWNER.name}'):
-        s.storage_mount(session=OTHER)
+    assert tunnel.socket is export.socket
+    assert not hasattr(tunnel, 'on_release')
     tunnel.close()
     assert export.stopped is True
-    assert s.storage_service.holder is None
-
-
-def test_export_conflicts_with_mount(server):
-    s = server
-    s.storage_mount(session=OTHER)
-    with pytest.raises(RuntimeError, match=f'in use by {OTHER.name}'):
-        s.storage_export(session=OWNER)
-    assert s.exports == []
 
 
 def test_export_kept_on_power_off(server):
     s = server
     assert s.target_on() is True
     tunnel = s.storage_export(session=OWNER)
-    requested = []
-    tunnel.on_release(requested.append)
     assert run_with_timeout(s.target_off) is True
     # the hotplugged storage stays exported
-    assert requested == []
-    assert s.storage_service.holder is OWNER
+    assert s.exports[0].stopped is False
     tunnel.close()
-    assert s.storage_service.holder is None
-
-
-def test_export_released_by_session(server):
-    s = server
-    tunnel = s.storage_export(session=OWNER)
-    tunnel.on_release(lambda reason: threading.Thread(
-        target=tunnel.close).start())
-    assert run_with_timeout(lambda: s.storage_release(session=OWNER)) is True
-    assert s.storage_service.holder is None
     assert s.exports[0].stopped is True
 
 
-def test_export_not_released_by_other_session(server):
-    from mtda.state import Denied
-    s = server
-    s.storage_export(session=OWNER)
-    with pytest.raises(Denied, match=f'in use by {OWNER.name}'):
-        s.storage_release(session=OTHER)
-    assert s.storage_service.holder is OWNER
+def test_relay_closes_export_tunnel(server):
+    """The relay of a tunnel without on_release() (the NBD tunnel) stops
+    the export once the stream of the client ended."""
+    from mtda.grpc.servicer import MtdaServicer
+    requests = Requests(open_msg())
+    responses = MtdaServicer(server).StorageNbd(requests, RelayContext())
+    msg = next(responses)
+    assert msg.control.type == mtda_pb2.NbdControl.READY
+    requests.end()
+    server.exports[0].peer.close()
+    assert run_with_timeout(lambda: list(responses)) == []
+    assert server.exports[0].stopped is True
+
+
+def test_nbd_control_has_no_release_request():
+    assert not hasattr(mtda_pb2.NbdControl, 'RELEASE_REQUESTED')
+    assert hasattr(mtda_pb2.VideoControl, 'RELEASE_REQUESTED')
 
 
 # -- end to end ----------------------------------------------------------------
@@ -192,7 +176,7 @@ def test_tunnel_end_to_end(agent, write_config, tmp_path):
     path = str(tmp_path / 'client' / 'nbd.sock')
     tunnel = client.storage_tunnel(path)
     try:
-        assert agent.storage_service.holder.name == OWNER.name
+        assert os.path.exists(agent.storage_service.socket_path)
         url = f'nbd+unix:///?socket={path}'
         # write through the tunnel: the qcow2 image receives the data
         subprocess.check_call(['qemu-io', '-f', 'raw', '-c',
@@ -203,10 +187,8 @@ def test_tunnel_end_to_end(agent, write_config, tmp_path):
         tunnel.close()
         client.stop()
     # the export ended with the connection of the client
-    for use in agent.storage_service.uses:
-        assert use.done.wait(5)
-    assert agent.storage_service.holder is None
-    assert not os.path.exists(agent.storage_service.socket_path)
+    assert wait_for(lambda: not os.path.exists(
+        agent.storage_service.socket_path))
     out = subprocess.check_output(['qemu-io', '-f', 'qcow2', '-c',
                                    'read -P 0xab 4096 4096', str(agent.cow)],
                                   text=True)
@@ -215,106 +197,47 @@ def test_tunnel_end_to_end(agent, write_config, tmp_path):
     assert agent.image.read_bytes() == b'\0' * 1024 * 1024
 
 
+def wait_for(predicate, timeout=10):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return predicate()
+
+
 @pytest.mark.slow
-def test_tunnel_refused(agent, write_config, tmp_path):
+def test_tunnel_refused_while_target_on(agent, write_config, tmp_path):
     from mtda.client import Client
-    hold(agent.storage_service, session=OTHER)
+    agent.storage_service.driver.hotplug = False
+    agent.state.set_power(status=CONSTS.POWER.ON)
     client = Client(f'127.0.0.1:{agent.port}', session=OWNER.name,
                     config_files=write_config(''))
     try:
-        with pytest.raises(RuntimeError, match=f'in use by {OTHER.name}'):
+        with pytest.raises(RuntimeError, match='while the target is on'):
             client.storage_tunnel(str(tmp_path / 'nbd.sock'))
     finally:
         client.stop()
 
 
 @pytest.mark.slow
-def test_tunnel_release_requested(agent, write_config, tmp_path):
+def test_tunnel_closed_by_target_lock(agent, write_config, tmp_path):
+    """Locking the target cancels the calls of the other sessions: their
+    exports are stopped."""
     from mtda.client import Client
     client = Client(f'127.0.0.1:{agent.port}', session=OWNER.name,
                     config_files=write_config(''))
     path = str(tmp_path / 'nbd.sock')
     tunnel = client.storage_tunnel(path)
-    released = []
-
-    def on_release(reason):
-        released.append(reason)
-        # the NBD client disconnects
-        conn.close()
-
-    tunnel.on_release = on_release
-    conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    conn.connect(path)
-    try:
-        # qemu-nbd greets its client through the tunnel
-        assert conn.recv(8) == b'NBDMAGIC'
-        # a single connection is served: no one else may connect
-        assert not os.path.exists(path)
-        assert run_with_timeout(
-            lambda: agent.storage_release(session=OWNER)) is True
-        assert released == [f'released by {OWNER}']
-        assert tunnel.closed.wait(10)
-        assert agent.storage_service.holder is None
-    finally:
-        conn.close()
-        tunnel.close()
-        client.stop()
-
-
-@pytest.mark.slow
-def test_agent_stop_releases_tunnel(agent, write_config, tmp_path):
-    """Before the agent stops, the clients are asked to release their
-    exports while their data may still be written."""
-    from mtda.client import Client
-    client = Client(f'127.0.0.1:{agent.port}', session=OWNER.name,
-                    config_files=write_config(''))
-    path = str(tmp_path / 'nbd.sock')
-    tunnel = client.storage_tunnel(path)
-    released = []
-
-    def on_release(reason):
-        released.append(reason)
-        conn.close()
-
-    tunnel.on_release = on_release
     conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     conn.connect(path)
     try:
         assert conn.recv(8) == b'NBDMAGIC'
-        run_with_timeout(agent.release_storage)
-        assert released == ['agent stopped']
+        assert agent.target_lock(session=Session('other', 'key-other'),
+                                 force=True) is True
         assert tunnel.closed.wait(10)
-        assert agent.storage_service.holder is None
-        with pytest.raises(RuntimeError, match='the agent is stopping'):
-            client.storage_tunnel(str(tmp_path / 'other.sock'))
-    finally:
-        conn.close()
-        tunnel.close()
-        client.stop()
-
-
-@pytest.mark.slow
-def test_tunnel_revoked(agent, write_config, tmp_path):
-    """The export of a session going inactive is stopped at once: its client
-    is told why before the tunnel closes."""
-    from mtda.client import Client
-    client = Client(f'127.0.0.1:{agent.port}', session=OWNER.name,
-                    config_files=write_config(''))
-    path = str(tmp_path / 'nbd.sock')
-    tunnel = client.storage_tunnel(path)
-    released = []
-    tunnel.on_release = lambda reason: released.append(
-        (reason, tunnel.closed.is_set()))
-    conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    conn.connect(path)
-    try:
-        assert conn.recv(8) == b'NBDMAGIC'
-        holder = agent.storage_service.holder
-        run_with_timeout(lambda: agent.storage_service.session_inactive(
-            holder))
-        assert tunnel.closed.wait(10)
-        assert released == [(f'session {holder} inactive', False)]
-        assert agent.storage_service.holder is None
+        assert wait_for(lambda: not os.path.exists(
+            agent.storage_service.socket_path))
     finally:
         conn.close()
         tunnel.close()
@@ -322,16 +245,16 @@ def test_tunnel_revoked(agent, write_config, tmp_path):
 
 
 def test_local_mount_reports_release_reason(monkeypatch):
-    """The reason given by the agent is reported, not the end of the
+    """The reason given to release() is reported, not the end of the
     tunnel following it."""
     from mtda.tunnel import LocalMount
     mount = LocalMount(None, 'agent', 'storage')
     mount.tunnel = FakeTunnel()
     monkeypatch.setattr(mount, 'stop', lambda: None)
-    mount._on_release(f'session {OWNER} inactive')
+    mount.release('interrupted')
     mount.tunnel.closed.set()
     mount.wait()
-    assert mount.reason == f'session {OWNER} inactive'
+    assert mount.reason == 'interrupted'
     lost = LocalMount(None, 'agent', 'storage')
     lost.tunnel = FakeTunnel()
     monkeypatch.setattr(lost, 'stop', lambda: None)

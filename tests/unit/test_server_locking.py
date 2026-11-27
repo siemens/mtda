@@ -62,30 +62,6 @@ def test_sessions_check_after_lock(running_server):
     assert s.target_locked(session=OTHER) is True
 
 
-def test_storage_released_on_lock_change(running_server):
-    s = running_server
-    storage = FakeStorage(s.driver_ctx)
-    storage.hotplug = True
-    storage.open = lambda: True
-    storage.close = lambda: True
-    attach_storage(s, storage)
-
-    # Attach storage to host
-    assert s.storage_to_host(session=OTHER) is True
-
-    # Bob opens the storage to write it
-    s.storage_open(1024, session=OTHER)
-    assert s.state.snapshot().storages['primary'].locked_by is not None
-
-    # Alice takes the lock by force -> Bob's write is aborted
-    s.target_lock(session=OWNER, force=True)
-    for _ in range(20):
-        if s.state.snapshot().storages['primary'].locked_by is None:
-            break
-        time.sleep(0.05)
-    assert s.state.snapshot().storages['primary'].locked_by is None
-
-
 def test_publish_reaches_subscribers(running_server):
     s = running_server
     q1 = s.subscribe(session=OWNER)
@@ -208,18 +184,6 @@ def test_session_ping_returns_bool(make_server):
 ANONYMOUS = Session('carol')
 
 
-def _open_storage(s, session):
-    """Let session open a fake storage to write it."""
-    storage = FakeStorage(s.driver_ctx)
-    storage.hotplug = True
-    storage.open = lambda: True
-    storage.close = lambda: True
-    attach_storage(s, storage)
-    assert s.storage_to_host(session=session) is True
-    s.storage_open(1024, session=session)
-    assert s.state.snapshot().storages['primary'].locked_by is not None
-
-
 def _idle(s, monkeypatch):
     """Let the session timeout elapse for the sessions seen so far."""
     import mtda.session
@@ -269,47 +233,6 @@ def test_lock_not_refused_by_own_key(running_server):
     assert s.target_lock(session=OWNER) is True
 
 
-def test_lock_refused_while_other_key_holds_storage(running_server,
-                                                    monkeypatch):
-    """A storage held by a session counts even once its session is idle
-    (until it is released)."""
-    s = running_server
-    _open_storage(s, OTHER)
-    _idle(s, monkeypatch)
-    with pytest.raises(TargetInUse) as exc:
-        s.target_lock(session=OWNER)
-    assert exc.value.users == [('bob', 'storage primary in use')]
-    assert s.target_locked() is False
-
-
-def test_lock_lists_activity_and_storage(running_server):
-    s = running_server
-    _open_storage(s, OTHER)
-    with pytest.raises(TargetInUse) as exc:
-        s.target_lock(session=OWNER)
-    assert exc.value.users == [('bob', 'active 0s ago'),
-                               ('bob', 'storage primary in use')]
-
-
-def test_lock_not_refused_by_own_storage(running_server):
-    s = running_server
-    _open_storage(s, OWNER)
-    assert s.target_lock(session=OWNER) is True
-    assert s.state.snapshot().storages['primary'].locked_by is not None
-
-
-def test_forced_lock_releases_storages_of_other_keys(running_server):
-    s = running_server
-    _open_storage(s, OTHER)
-    assert s.target_lock(session=OWNER, force=True) is True
-    for _ in range(20):
-        if s.state.snapshot().storages['primary'].locked_by is None:
-            break
-        time.sleep(0.05)
-    assert s.state.snapshot().storages['primary'].locked_by is None
-    assert s.state.owner_of() == 'alice'
-
-
 @pytest.mark.parametrize('force', [False, True])
 def test_lock_of_other_key_never_taken_over(running_server, force):
     s = running_server
@@ -330,6 +253,20 @@ def test_owner_renews_lock_while_others_active(running_server):
 def test_lock_granted_once_other_key_idle(running_server, monkeypatch):
     s = running_server
     s.session_ping(OTHER)
+    _idle(s, monkeypatch)
+    assert s.target_lock(session=OWNER) is True
+
+
+def test_lock_not_refused_by_storage_in_use(running_server, monkeypatch):
+    """Storages have no holder: a storage opened by an idle session does
+    not keep others from locking the target."""
+    s = running_server
+    storage = FakeStorage(s.driver_ctx)
+    storage.hotplug = True
+    storage.open = lambda: True
+    attach_storage(s, storage)
+    assert s.storage_to_host(session=OTHER) is True
+    s.storage_open(1024, session=OTHER)
     _idle(s, monkeypatch)
     assert s.target_lock(session=OWNER) is True
 
@@ -419,9 +356,9 @@ def test_lock_not_extended_by_activity_or_ping(running_server, monkeypatch,
 
 
 def test_stop_cancels_subscriptions(make_server):
-    """The server, the power of the machine and the storage services
-    subscribe to the sessions and lock changes when started and cancel
-    their subscriptions when stopped."""
+    """The server and the power of the machine subscribe to the sessions
+    and lock changes when started and cancel their subscriptions when
+    stopped (the storage services do not)."""
     s = make_server()
     fake_backend(s)
     attach_storage(s, FakeStorage(s.driver_ctx))
@@ -429,37 +366,10 @@ def test_stop_cancels_subscriptions(make_server):
     assert s.state._lock_listeners == []
     assert s.start() is True
     assert s.sessions.running is True
-    assert len(s.sessions._subscriptions) == 4
-    assert len(s.state._lock_listeners) == 2
+    assert len(s.sessions._subscriptions) == 3
+    assert len(s.state._lock_listeners) == 1
     s.stop()
     assert s.sessions.running is False
     assert s.sessions._subscriptions == []
     assert s.state._lock_listeners == []
     assert s.machine.power._status_timer is None
-
-
-def test_session_events_published_after_storages(make_server):
-    """Storages end the uses of inactive sessions before the session
-    event is published (they subscribe before the server)."""
-    s = make_server()
-    fake_backend(s)
-    storage = FakeStorage(s.driver_ctx)
-    storage.hotplug = True
-    storage.open = lambda: True
-    storage.close = lambda: True
-    attach_storage(s, storage)
-    assert s.start() is True
-    try:
-        assert s.storage_to_host(session=OTHER) is True
-        s.storage_open(1024, session=OTHER)
-        seen = []
-        s.notify = lambda what, info: seen.append(
-            (what, info, s.state.snapshot().storages['primary'].locked_by))
-        s.sessions._sessions[OTHER] = 0
-        s.sessions.check()
-        inactive = [holder for what, info, holder in seen
-                    if what == CONSTS.EVENTS.SESSION and
-                    info.startswith(CONSTS.SESSION.INACTIVE)]
-        assert inactive == [None]
-    finally:
-        s.stop()

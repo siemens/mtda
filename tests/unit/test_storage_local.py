@@ -27,7 +27,6 @@ class FakeTunnel:
         self.path = path
         self.name = name
         self.readonly = readonly
-        self.on_release = None
         self.closed = threading.Event()
         self.close_calls = 0
 
@@ -101,10 +100,10 @@ def test_local_mount(host):
     assert state['device'] == '/dev/nbd5'
     assert state['mountpoints'] == paths
 
-    # released when the agent asks for it
-    t.on_release('target powered off')
+    # released when the tunnel closes (e.g. its call was cancelled)
+    t.closed.set()
     mount.wait()
-    assert mount.reason == 'target powered off'
+    assert mount.reason == 'connection to the agent lost'
     assert host.mounted == []
     assert ['nbd-client', '-d', '/dev/nbd5'] in host.commands
     assert t.close_calls == 1

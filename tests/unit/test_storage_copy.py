@@ -221,6 +221,12 @@ def server(make_server, fake_nbd):
     s.stop()
 
 
+def released():
+    """Whether the media attached were all detached."""
+    return sorted(map(id, FakeAttachment.detached)) == \
+        sorted(map(id, FakeAttachment.attached))
+
+
 def fs(tmp_path, storage, part):
     """Directory holding the files of the part partition of storage."""
     return tmp_path / 'fs' / f'fake-{storage}{part}'
@@ -234,9 +240,9 @@ def test_copy_to(server, fake_nbd, tmp_path):
     assert (fs(tmp_path, 'primary', 'p1') / 'kernel').read_bytes() == b'abc'
     # attached to the host, released once copied
     assert s.storage_status()[0] == CONSTS.STORAGE.ON_HOST
-    assert s.storage_service.holder is None
+    assert released()
     assert fake_nbd == []
-    assert FakeAttachment.detached == FakeAttachment.attached
+    assert released()
 
 
 def test_copy_to_directory(server, tmp_path):
@@ -251,7 +257,7 @@ def test_copy_to_unpartitioned(server, tmp_path):
     s = server
     with pytest.raises(RuntimeError, match='select a partition'):
         s.storage_copy_to(None, '/x', iter([b'x']), session=OWNER)
-    assert s.storage_service.holder is None
+    assert released()
     FakeAttachment.LAYOUT = Layout(100, None, 'ext4')
     assert s.storage_copy_to(None, '/x', iter([b'x']), session=OWNER) == \
         ('/x', 1)
@@ -265,12 +271,10 @@ def test_copy_from(server, tmp_path):
     with s.storage_copy_from('p2', 'fstab', session=OWNER.name,
                              name='data') as source:
         assert source.size == 10
-        # used (locked) until the source is closed
-        assert s.storage_services['data'].holder == OWNER.name
-        assert [u.transient for u in s.storage_services['data'].uses] == \
-            [True]
+        # attached until the source is closed
+        assert FakeAttachment.detached == []
         assert b''.join(source) == b'0123456789'
-    assert s.storage_services['data'].holder is None
+    assert released()
     # read-only device when its file systems may be mounted from it
     assert [a.readonly for a in FakeAttachment.attached] == [True]
 
@@ -299,14 +303,14 @@ def test_copy_from_needing_recovery(server, tmp_path, monkeypatch):
         assert b''.join(source) == b'data'
     assert mounts == [(True, True), (False, True)]
     assert len(FakeAttachment.detached) == 2
-    assert s.storage_services['data'].holder is None
+    assert released()
 
 
 def test_copy_from_missing_file(server):
     s = server
     with pytest.raises(FileNotFoundError):
         s.storage_copy_from('p1', '/missing', session=OWNER)
-    assert s.storage_service.holder is None
+    assert released()
 
 
 def test_copy_between_partitions(server, tmp_path):
@@ -319,7 +323,7 @@ def test_copy_between_partitions(server, tmp_path):
     assert b.read_bytes() == b'data'
     assert stat.S_IMODE(os.stat(b).st_mode) == 0o600
     assert len(FakeAttachment.attached) == 1
-    assert s.storage_service.holder is None
+    assert released()
 
 
 def test_copy_to_same_file(server, tmp_path):
@@ -338,25 +342,18 @@ def test_copy_between_storages(server, tmp_path):
     assert s.storage_copy('p1', '/a', 'p2', '/', src_name='data',
                           session=OWNER) == ('/a', 4)
     assert (fs(tmp_path, 'primary', 'p2') / 'a').read_bytes() == b'data'
-    assert s.storage_services['data'].holder is None
-    assert s.storage_service.holder is None
+    assert released()
 
 
-def test_copy_refused_while_held(server):
+def test_copy_uses_the_mount(server, tmp_path):
     s = server
     s.storage_mount('p1', session=OTHER)
-    with pytest.raises(RuntimeError, match=f'in use by {OTHER.name}'):
-        s.storage_copy_to('p1', '/x', iter([b'x']), session=OWNER)
-
-
-def test_copy_uses_own_mount(server, tmp_path):
-    s = server
-    s.storage_mount('p1', session=OWNER)
     assert s.storage_copy_to('p2', '/x', iter([b'x']), session=OWNER) == \
         ('/x', 1)
     # the partition stays mounted with the storage
-    mount = s.storage_service._mount_use
-    assert s.storage_service.uses == (mount,)
+    mount = s.storage_service._mount
+    assert len(FakeAttachment.attached) == 1
+    assert FakeAttachment.detached == []
     assert sorted(mount.mounts.points) == [1, 2]
 
 
@@ -370,7 +367,7 @@ def test_copy_to_read_only_mount(server):
 def test_copy_refused_when_target_on(server):
     s = server
     assert s.target_on() is True
-    with pytest.raises(RuntimeError, match='in use by the target'):
+    with pytest.raises(RuntimeError, match='while the target is on'):
         s.storage_copy_to('p1', '/x', iter([b'x']), session=OWNER)
 
 
@@ -401,7 +398,7 @@ def test_servicer_copy_from(server, tmp_path):
         mtda_pb2.StorageFile(part='p2', path='/f'), FakeContext()))
     assert (chunks[0].has_size, chunks[0].size) == (True, 3)
     assert b''.join(c.data for c in chunks[1:]) == b'xyz'
-    assert server.storage_service.holder is None
+    assert released()
 
 
 def test_servicer_copy(server, tmp_path):
@@ -568,5 +565,4 @@ def test_copy_over_grpc(server, write_config, tmp_path):
     finally:
         client.stop()
         grpc_server.stop(grace=1)
-    assert server.storage_service.holder is None
-    assert server.storage_services['data'].holder is None
+    assert released()

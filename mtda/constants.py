@@ -158,19 +158,13 @@ class SESSION:
 class STORAGE:
     ON_HOST = "HOST"
     ON_TARGET = "TARGET"
-    LOCKED = "LOCKED"
-    UNLOCKED = "UNLOCKED"
     OPENED = "OPENED"
-    RELEASED = "RELEASED"
     WRITING = "WRITING"
     CORRUPTED = "CORRUPTED"
     INITIALIZED = "INITIALIZED"
     UNKNOWN = "???"
     RETRY_INTERVAL = 0.5
     TIMEOUT = 30
-    # longest wait for the holders of exports and copies to release them
-    # (agent stopping, release of a storage)
-    RELEASE_TIMEOUT = 60
     # seconds busy partitions mounted on the agent are retried before being
     # unmounted lazily
     BUSY_TIMEOUT = 10

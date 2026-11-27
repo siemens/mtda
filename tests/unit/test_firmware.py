@@ -14,7 +14,6 @@ import pytest
 import mtda.constants as CONSTS
 from conftest import FakeBackend as PoweredBackend
 from mtda.machine.power import TargetHooks
-from mtda.session_id import Session
 
 
 class FakeBackend(PoweredBackend):
@@ -130,17 +129,6 @@ def test_firmware_not_supported(make_server):
     with pytest.raises(NotImplementedError,
                        match='not supported for physical machines'):
         make_server().target_firmware()
-
-
-def test_firmware_not_refused_by_storages(firmware_server):
-    """The agent state does not refuse power operations because of the
-    storages: the storage services do (see test_storage_lock.py)."""
-    s, events = firmware_server
-    s.state.register_storage('storage')
-    s.state.set_storage('storage', locked_by=Session('alice'))
-    # the target is off: it is not powered on
-    assert s.target_firmware('legacy') == 'legacy'
-    assert s.machine.backend.mode == 'legacy'
 
 
 def test_firmware_without_lock_held(firmware_server):

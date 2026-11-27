@@ -27,7 +27,6 @@ from mtda.services.power import PowerService
 from mtda.services.storage import StorageService
 from mtda.services.video import VideoService
 from mtda.session import SessionManager
-from mtda.session_id import Session
 from mtda.state import AgentState
 from mtda.subsystem import (SUBSYSTEMS, DriverContext, default_instance,
                             is_subsystem_section)
@@ -498,9 +497,6 @@ class Server:
                  bool(self.storage_services[name].driver.has_cow()))
                 for name, driver, default in storages]
 
-    def storage_locked(self, session=None, name=None):
-        return self._storage_service(name).locked(session)
-
     def storage_mount(self, part=None, readonly=False, session=None,
                       name=None, **kwargs):
         """Mount the part partition of the storage on the agent (all its
@@ -517,10 +513,10 @@ class Server:
                      **kwargs):
         return self._storage_service(name).open(size, stream, session)
 
-    def storage_release(self, session=None, name=None, **kwargs):
-        """End the uses of the storage by session (only its holder may
-        release it), returns whether there were."""
-        return self._storage_service(name).release(session)
+    def storage_unmount(self, session=None, name=None, **kwargs):
+        """Unmount the storage mounted on the agent (for all the sessions),
+        returns whether it was mounted."""
+        return self._storage_service(name).unmount(session)
 
     def storage_rollback(self, session=None, name=None, **kwargs):
         return self._storage_service(name).rollback(session)
@@ -619,19 +615,13 @@ class Server:
 
     def _users(self, session):
         """(name, why) of the sessions of other owners than session using
-        the target: active within the session timeout or holding a
-        storage."""
+        the target: active within the session timeout."""
         users = []
         seen_active = set()
         for s, idle in self.sessions.active_sessions(exclude=session):
             if s.name not in seen_active:
                 seen_active.add(s.name)
                 users.append((s.name, f"active {_idle_str(idle)} ago"))
-        for name, holder in self.state.storage_holders():
-            # the target and the agent are not sessions
-            if isinstance(holder, Session) and \
-                    not session.same_owner(holder):
-                users.append((holder.name, f"storage {name} in use"))
         # each (name, why) once, in order
         return list(dict.fromkeys(users))
 
@@ -640,8 +630,8 @@ class Server:
         """Lock the target for session. Anonymous sessions may not lock it
         (KeyRequired). The lock is refused (TargetInUse) while sessions of
         other keys use the target (see _users()), unless force is set: the
-        lock then ends their calls and their uses of the storages. A lock held by another key
-        is never taken over (False), renewing one's own lock is always
+        lock then ends their calls (their storage exports included). A lock
+        held by another key is never taken over (False), renewing one's own lock is always
         allowed."""
         from mtda.access import KeyRequired, TargetInUse
 
@@ -714,8 +704,7 @@ class Server:
         """Publish the change of the owner of the target lock (SESSION
         UNLOCKED / LOCKED, if its name changed) and end the calls of the
         other owners than the one that locked the target (once their lock
-        is taken; the storage services end their uses of the storages
-        themselves)."""
+        is taken), their storage exports included."""
         old_name = old_owner.name if old_owner is not None else None
         new_name = new_owner.name if new_owner is not None else None
         if old_name != new_name:
@@ -947,24 +936,11 @@ class Server:
         for subscription in subscriptions:
             subscription.cancel()
 
-    def release_storage(self, reason='agent stopped'):
-        """Release the mounts, exports and copies of the storages and
-        refuse new ones: called before the agent stops, while the clients
-        may still release their exports through the gRPC server."""
-        self.state.set_stopping()
-        threads = [threading.Thread(target=service.shutdown, args=(reason,),
-                                    name=f'release-{service.name}')
-                   for service in self.storage_services.values()]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-
     def stop(self):
         self.debug(3, "server.stop()")
 
         self.sessions.stop()
-        self.release_storage()
+        self.state.set_stopping()
         self.machine.stop()
         for service in reversed(self.services):
             service.stop()

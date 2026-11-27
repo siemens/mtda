@@ -1,0 +1,762 @@
+# ---------------------------------------------------------------------------
+# Unit tests for the use of the shared storages on the agent
+# ---------------------------------------------------------------------------
+#
+# This software is a part of MTDA.
+# Copyright (C) 2026 Siemens AG
+#
+# ---------------------------------------------------------------------------
+# SPDX-License-Identifier: MIT
+# ---------------------------------------------------------------------------
+
+import socket
+import threading
+
+import pytest
+
+import mtda.constants as CONSTS
+
+from mtda.session_id import Session
+
+from conftest import (FakeAttachment, FakeContext, make_storage_server,
+                      run_with_timeout)
+
+OWNER = Session('owner')
+OTHER = Session('other')
+
+POWERED = 'shared storage cannot be used while the target is on'
+
+
+@pytest.fixture
+def server(make_server, fake_nbd):
+    """A started server with fake power and a storage that cannot be
+    hotplugged (the target is off)."""
+    s = make_storage_server(make_server)
+    assert run_with_timeout(s.start) is True
+    yield s
+    s.stop()
+
+
+@pytest.fixture
+def hotplug(make_server, fake_nbd):
+    """A started server with fake power and a hotplugged storage."""
+    s = make_storage_server(make_server)
+    s.storage_service.driver.hotplug = True
+    assert run_with_timeout(s.start) is True
+    yield s
+    s.stop()
+
+
+def mountpoints(fake_nbd):
+    return [m[1].split('/')[-1] for m in fake_nbd]
+
+
+def storage_state(s, name='primary'):
+    return s.state.snapshot().storages[name]
+
+
+def storage_events(s):
+    """STORAGE events published by s from now on (without the progress of
+    the writes)."""
+    events = []
+
+    def notify(what, info):
+        if what == CONSTS.EVENTS.STORAGE:
+            events.append(info.replace(' WRITING ', ' WRITING:', 1)
+                          .split(':')[0])
+    s.notify = notify
+    return events
+
+
+class FakeExport:
+    """NbdExport replacement connected to a socket pair."""
+
+    instances = []
+
+    def __init__(self, medium, path, readonly=None):
+        self.medium = medium
+        self.readonly = readonly
+        self.started = False
+        self.stopped = 0
+        FakeExport.instances.append(self)
+
+    def start(self):
+        self.started = True
+
+    def connect(self):
+        self.socket, self.peer = socket.socketpair()
+        return self.socket
+
+    def stop(self):
+        self.stopped += 1
+
+
+@pytest.fixture
+def fake_export(monkeypatch):
+    import mtda.services.storage
+    FakeExport.instances = []
+    monkeypatch.setattr(mtda.services.storage, 'NbdExport', FakeExport)
+    return FakeExport.instances
+
+
+def writable(s, monkeypatch, write=None):
+    """Let the storage of s be opened and written (with write(data) if
+    given), returns the data written."""
+    driver = s.storage_service.driver
+    written = []
+
+    def record(data):
+        written.append(data)
+        return len(data)
+    monkeypatch.setattr(driver, 'open', lambda: True, raising=False)
+    monkeypatch.setattr(driver, 'write', write or record, raising=False)
+    monkeypatch.setattr(driver, 'commit', lambda: True, raising=False)
+    monkeypatch.setattr(driver, 'rollback', lambda: True, raising=False)
+    return written
+
+
+def operations(s):
+    """(name, call) of the operations on the storage of s restricted by
+    the power of the target."""
+    return [
+        ('to_host', lambda: s.storage_to_host(session=OWNER)),
+        ('to_target', lambda: s.storage_to_target(session=OWNER)),
+        ('toggle', lambda: s.storage_toggle(session=OWNER)),
+        ('swap', lambda: s.storage_swap(session=OWNER)),
+        ('open', lambda: s.storage_open(4, session=OWNER)),
+        ('mount', lambda: s.storage_mount(session=OWNER)),
+        ('export', lambda: s.storage_export(session=OWNER)),
+        ('copy_to', lambda: s.storage_copy_to('p1', '/x', iter([b'x']),
+                                              session=OWNER)),
+        ('copy_from', lambda: s.storage_copy_from('p1', '/x',
+                                                  session=OWNER)),
+        ('copy', lambda: s.storage_copy('p1', '/x', 'p2', '/y',
+                                        session=OWNER)),
+        ('layout', lambda: s.storage_layout(session=OWNER)),
+        ('commit', lambda: s.storage_commit(session=OWNER)),
+        ('rollback', lambda: s.storage_rollback(session=OWNER)),
+    ]
+
+
+# -- power rule ---------------------------------------------------------------
+
+@pytest.mark.parametrize('status', [CONSTS.POWER.ON, CONSTS.POWER.UNSURE])
+def test_operations_refused_while_target_not_off(server, fake_export,
+                                                 monkeypatch, status):
+    s = server
+    writable(s, monkeypatch)
+    s.storage_to_target()
+    s.state.set_power(status=status)
+    calls = list(s.storage_service.driver.calls)
+    for name, call in operations(s):
+        with pytest.raises(RuntimeError, match=POWERED):
+            call()
+    # nothing was done
+    assert s.storage_service.driver.calls == calls
+    assert FakeAttachment.attached == []
+    assert fake_export == []
+
+
+def test_operations_allowed_while_target_off(server, fake_nbd, fake_export,
+                                             monkeypatch, tmp_path):
+    s = server
+    writable(s, monkeypatch)
+    (tmp_path / 'fs' / 'fake-primaryp1').mkdir(parents=True)
+    (tmp_path / 'fs' / 'fake-primaryp1' / 'x').write_bytes(b'x')
+    assert s.state.snapshot().power.status == CONSTS.POWER.OFF
+    for name, call in operations(s):
+        result = call()
+        if name == 'open':
+            s.storage_close(session=OWNER)
+        elif name == 'mount':
+            assert s.storage_service.unmount() is True
+        elif name == 'export':
+            result.close()
+        elif name == 'copy_from':
+            result.close()
+
+
+def test_hotplug_storage_always_usable(hotplug, fake_nbd, fake_export,
+                                       monkeypatch, tmp_path):
+    s = hotplug
+    writable(s, monkeypatch)
+    (tmp_path / 'fs' / 'fake-primaryp1').mkdir(parents=True)
+    (tmp_path / 'fs' / 'fake-primaryp1' / 'x').write_bytes(b'x')
+    assert s.target_on() is True
+    for status in (CONSTS.POWER.ON, CONSTS.POWER.UNSURE):
+        s.state.set_power(status=status)
+        for name, call in operations(s):
+            result = call()
+            if name == 'open':
+                s.storage_close(session=OWNER)
+            elif name == 'mount':
+                assert s.storage_service.unmount() is True
+            elif name in ('export', 'copy_from'):
+                result.close()
+
+
+def test_power_rule_without_storage_device(make_server):
+    from mtda.services.storage import StorageService
+    service = StorageService(make_server(), 'primary')
+    with pytest.raises(RuntimeError, match='no shared storage device'):
+        service.mount()
+
+
+# -- mount --------------------------------------------------------------------
+
+def test_mount_attaches_to_host(server, fake_nbd):
+    s = server
+    service = s.storage_service
+    paths = s.storage_mount(session=OWNER)
+    assert service.driver.calls == ['to_host']
+    assert s.storage_status()[0] == CONSTS.STORAGE.ON_HOST
+    assert [p.split('/')[-2:] for p in paths] == [['storage', 'p1'],
+                                                  ['storage', 'p2']]
+    assert fake_nbd == [('/dev/nbd0p1', paths[0], False),
+                        ('/dev/nbd0p2', paths[1], False)]
+    assert FakeAttachment.attached[0].medium.path == '/dev/fake-primary'
+
+
+def test_mount_twice_reuses_attachment(server, fake_nbd):
+    """The mount of the agent is shared by all the sessions."""
+    s = server
+    assert s.storage_mount('p2', session=OWNER)[0].endswith('/p2')
+    assert mountpoints(fake_nbd) == ['p2']
+    assert s.storage_mount('1', session=OTHER)[0].endswith('/p1')
+    assert mountpoints(fake_nbd) == ['p2', 'p1']
+    assert len(FakeAttachment.attached) == 1
+
+
+def test_mount_read_only(server, fake_nbd):
+    s = server
+    s.storage_mount('p1', readonly=True, session=OWNER)
+    assert FakeAttachment.attached[0].readonly is True
+    assert fake_nbd[0][2] is True
+    with pytest.raises(RuntimeError, match='read-only'):
+        s.storage_mount('p2', session=OWNER)
+    # still mounted
+    assert s.storage_service._mount is not None
+
+
+def test_mount_unknown_partition(server, fake_nbd):
+    s = server
+    with pytest.raises(RuntimeError, match='partition 3 not found'):
+        s.storage_mount('p3', session=OWNER)
+    # the medium was detached
+    assert s.storage_service._mount is None
+    assert FakeAttachment.detached == FakeAttachment.attached
+
+
+def test_mount_without_medium(server, fake_nbd, monkeypatch):
+    s = server
+    monkeypatch.setattr(s.storage_service.driver, 'medium', lambda: None)
+    with pytest.raises(RuntimeError, match='cannot be accessed'):
+        s.storage_mount(session=OWNER)
+    assert s.storage_service._mount is None
+
+
+def test_concurrent_mounts_attach_once(server, fake_nbd):
+    s = server
+    threads = [threading.Thread(target=s.storage_mount,
+                                kwargs={'session': session})
+               for session in (OWNER, OTHER)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+    assert len(FakeAttachment.attached) == 1
+
+
+def test_unmount(server, fake_nbd):
+    s = server
+    assert s.storage_unmount(session=OWNER) is False
+    s.storage_mount(session=OWNER)
+    # anyone may unmount it
+    assert s.storage_unmount(session=OTHER) is True
+    assert s.storage_service._mount is None
+    assert fake_nbd == []
+    assert FakeAttachment.detached == FakeAttachment.attached
+    assert s.storage_unmount(session=OWNER) is False
+
+
+def test_mount_events(server, fake_nbd):
+    s = server
+    events = storage_events(s)
+    s.storage_mount('p1', session=OWNER)
+    s.storage_mount('p2', session=OWNER)
+    assert s.storage_unmount(session=OWNER) is True
+    assert events == ['primary HOST']
+
+
+def test_swaps_while_mounted(server, fake_nbd):
+    """Misuse is the fault of the sessions."""
+    s = server
+    s.storage_mount(session=OWNER)
+    assert s.storage_to_target(session=OTHER) is True
+    assert s.storage_status()[0] == CONSTS.STORAGE.ON_TARGET
+    assert s.storage_unmount(session=OWNER) is True
+    assert fake_nbd == []
+
+
+def test_busy_partitions_unmounted_lazily(server, fake_nbd, monkeypatch):
+    import mtda.blockdev
+    s = server
+    service = s.storage_service
+    monkeypatch.setattr(CONSTS.STORAGE, 'BUSY_TIMEOUT', 0.2)
+    s.storage_mount('p1', session=OWNER)
+    calls = []
+
+    def umount_safely(path, timeout=0, remove=True):
+        calls.append(timeout)
+        return True
+
+    monkeypatch.setattr(mtda.blockdev, 'umount_safely', umount_safely)
+    errors = []
+    s.error = errors.append
+    assert service.unmount() is True
+    assert calls and 0 < calls[0] <= 0.2
+    assert any('busy, unmounted lazily' in e for e in errors)
+    assert FakeAttachment.detached == FakeAttachment.attached
+
+
+def test_stop_unmounts(make_server, fake_nbd):
+    s = make_storage_server(make_server)
+    assert s.start() is True
+    s.storage_mount(session=OWNER)
+    s.stop()
+    assert s.storage_service._mount is None
+    assert fake_nbd == []
+
+
+def test_leftovers_released_at_start(make_server, fake_nbd, monkeypatch):
+    """NBD devices and exports of an agent that did not stop properly are
+    released (requires root)."""
+    import mtda.services.storage
+    import mtda.storage.nbd
+    from mtda.services.storage import StorageService
+    calls = []
+    monkeypatch.setattr(mtda.storage.nbd, 'cleanup',
+                        lambda: calls.append('cleanup') or ['/dev/nbd3'])
+    s = make_storage_server(make_server)
+    monkeypatch.setattr(mtda.services.storage.os, 'geteuid', lambda: 1000)
+    StorageService.cleanup_leftovers(s)
+    assert calls == []
+    monkeypatch.setattr(mtda.services.storage.os, 'geteuid', lambda: 0)
+    StorageService.cleanup_leftovers(s)
+    assert calls == ['cleanup']
+
+
+# -- copies -------------------------------------------------------------------
+
+def test_copies_attach_while_they_run(server, fake_nbd):
+    s = server
+    assert s.storage_copy_to('p1', '/x', iter([b'x']), session=OWNER) == \
+        ('/x', 1)
+    assert s.storage_layout(session=OWNER)['table'] == 'gpt'
+    assert len(FakeAttachment.attached) == 2
+    assert FakeAttachment.detached == FakeAttachment.attached
+    assert fake_nbd == []
+
+
+def test_copy_from_attached_until_closed(server, fake_nbd, tmp_path):
+    s = server
+    (tmp_path / 'fs' / 'fake-primaryp1').mkdir(parents=True)
+    (tmp_path / 'fs' / 'fake-primaryp1' / 'f').write_bytes(b'data')
+    source = s.storage_copy_from('p1', '/f', session=OWNER)
+    assert len(fake_nbd) == 1
+    assert b''.join(source) == b'data'
+    source.close()
+    assert fake_nbd == []
+    assert FakeAttachment.detached == FakeAttachment.attached
+
+
+def test_copies_use_the_mount(server, fake_nbd):
+    s = server
+    s.storage_mount('p1', session=OWNER)
+    assert s.storage_copy_to('p2', '/x', iter([b'x']), session=OTHER) == \
+        ('/x', 1)
+    assert s.storage_layout(session=OTHER)['table'] == 'gpt'
+    # the mount stays, the partition copied to was mounted in it
+    assert len(FakeAttachment.attached) == 1
+    assert FakeAttachment.detached == []
+    assert sorted(s.storage_service._mount.mounts.points) == [1, 2]
+
+
+# -- export -------------------------------------------------------------------
+
+def test_export(hotplug, fake_export):
+    s = hotplug
+    tunnel = s.storage_export(readonly=True, session=OWNER)
+    assert s.storage_status()[0] == CONSTS.STORAGE.ON_HOST
+    export, = fake_export
+    assert export.started and export.readonly is True
+    assert export.medium.path == '/dev/fake-primary'
+    assert tunnel.socket is export.socket
+    # the export is not tracked by the service
+    assert s.storage_to_host(session=OTHER) is True
+    tunnel.close()
+    assert export.stopped == 1
+
+
+def test_export_tunnel_close_is_idempotent():
+    from mtda.services.storage import ExportTunnel
+    export = FakeExport(None, None)
+    pings = []
+    tunnel = ExportTunnel(export, export.connect(), lambda: pings.append(1))
+    tunnel.ping()
+    assert pings == [1]
+    tunnel.close()
+    tunnel.close()
+    assert export.stopped == 1
+    assert export.socket.fileno() == -1
+
+
+def test_export_tunnel_pings_session(hotplug, fake_export, monkeypatch):
+    s = hotplug
+    pinged = []
+    monkeypatch.setattr(s, 'session_ping',
+                        lambda session=None: pinged.append(session) or True)
+    tunnel = s.storage_export(session=OWNER)
+    pinged.clear()
+    tunnel.ping()
+    assert pinged == [OWNER]
+    tunnel.close()
+
+
+def test_failed_export_is_stopped(hotplug, fake_export, monkeypatch):
+    s = hotplug
+
+    def refuse(self):
+        raise OSError('refused')
+    monkeypatch.setattr(FakeExport, 'connect', refuse)
+    with pytest.raises(OSError, match='refused'):
+        s.storage_export(session=OWNER)
+    assert fake_export[0].stopped == 1
+
+
+# -- target -------------------------------------------------------------------
+
+def test_power_on_unmounts_and_attaches_to_target(server, fake_nbd):
+    s = server
+    s.storage_mount(session=OWNER)
+    events = storage_events(s)
+    assert run_with_timeout(lambda: s.target_on(session=OTHER)) is True
+    assert s.storage_service._mount is None
+    assert fake_nbd == []
+    assert FakeAttachment.detached == FakeAttachment.attached
+    assert storage_state(s).location == CONSTS.STORAGE.ON_TARGET
+    assert events == ['primary TARGET']
+    with pytest.raises(RuntimeError, match=POWERED):
+        s.storage_mount(session=OWNER)
+    assert s.target_off() is True
+    assert s.storage_mount(session=OWNER)
+
+
+def test_before_target_start_closes_driver(server, fake_nbd, monkeypatch):
+    s = server
+    service = s.storage_service
+    writable(s, monkeypatch)
+    s.storage_open(4, session=OWNER)
+    s.storage_mount(session=OWNER)
+    service.before_target_start()
+    assert service._opened is False
+    assert service._mount is None
+    assert storage_state(s).location == CONSTS.STORAGE.ON_TARGET
+
+
+def test_power_on_refused_if_not_attached(server, fake_nbd, monkeypatch,
+                                          capsys):
+    s = server
+    s.storage_to_host()
+    monkeypatch.setattr(s.storage_service.driver, 'to_target', lambda: False)
+    assert s.target_on() is False
+    assert 'could not be attached to the target' in capsys.readouterr().err
+    assert s.target_status() == CONSTS.POWER.OFF
+
+
+def test_hotplug_storage_kept_on_power_on(hotplug, fake_nbd):
+    s = hotplug
+    s.storage_mount(session=OWNER)
+    assert s.target_on() is True
+    assert s.storage_service._mount is not None
+    assert storage_state(s).location == CONSTS.STORAGE.ON_HOST
+    assert run_with_timeout(s.target_off) is True
+
+
+def test_target_lock_keeps_mount(server, fake_nbd):
+    """The mount of the agent is not a call of a session: it is kept when
+    another session locks the target."""
+    s = server
+    s.storage_mount(session=Session('owner', 'key-owner'))
+    assert s.target_lock(session=Session('other', 'key-other'),
+                         force=True) is True
+    assert s.storage_service._mount is not None
+
+
+# -- other operations ---------------------------------------------------------
+
+def test_commit_and_rollback(server, fake_nbd, monkeypatch):
+    s = server
+    writable(s, monkeypatch)
+    s.storage_mount(session=OWNER)
+    assert s.storage_commit(session=OTHER) is True
+    assert s.storage_rollback(session=OTHER) is True
+
+
+def test_layout(server, fake_nbd):
+    s = server
+    with pytest.raises(RuntimeError, match='not attached to host'):
+        s.storage_layout()
+    s.storage_to_host()
+    layout = s.storage_layout()
+    assert layout == {
+        'format': 'raw', 'size': 1024, 'table': 'gpt', 'fstype': None,
+        'label': None, 'partitions': [
+            {'number': 1, 'size': 256, 'fstype': 'vfat', 'label': 'BOOT'},
+            {'number': 2, 'size': 768, 'fstype': 'ext4', 'label': 'root'}]}
+    # inspected read-only, then detached
+    assert FakeAttachment.attached[0].readonly is True
+    assert FakeAttachment.detached == FakeAttachment.attached
+
+
+def test_layout_of_mounted_storage(server, fake_nbd):
+    s = server
+    s.storage_mount('p1', session=OWNER)
+    assert s.storage_layout(session=OTHER)['table'] == 'gpt'
+    assert len(FakeAttachment.attached) == 1
+
+
+def test_servicer_storage_layout(server, fake_nbd):
+    from mtda.grpc import mtda_pb2
+    from mtda.grpc.servicer import MtdaServicer
+    server.storage_to_host()
+    r = MtdaServicer(server).StorageLayout(mtda_pb2.StorageRequest(),
+                                           FakeContext())
+    assert (r.format, r.size, r.table) == ('raw', 1024, 'gpt')
+    assert [(p.number, p.fstype, p.label) for p in r.partitions] == [
+        (1, 'vfat', 'BOOT'), (2, 'ext4', 'root')]
+
+
+def test_servicer_storage_release_unmounts(server, fake_nbd):
+    from mtda.grpc import mtda_pb2
+    from mtda.grpc.servicer import MtdaServicer
+    server.storage_mount(session=OWNER)
+    r = MtdaServicer(server).StorageRelease(mtda_pb2.StorageReleaseRequest(),
+                                            FakeContext())
+    assert r.value is True
+    assert server.storage_service._mount is None
+
+
+def test_no_lock_held_during_storage_operations(server, fake_nbd,
+                                                monkeypatch):
+    s = server
+    held = []
+    for call in ('to_host', 'to_target', 'medium', 'close'):
+        original = getattr(s.storage_service.driver, call)
+
+        def checked(original=original):
+            held.append(s.state.held())
+            return original()
+        monkeypatch.setattr(s.storage_service.driver, call, checked)
+    s.storage_mount(session=OWNER)
+    s.storage_layout(session=OWNER)
+    s.storage_unmount(session=OWNER)
+    s.storage_to_target()
+    s.target_on()
+    s.target_off()
+    s.storage_to_host()
+    assert len(held) > 4 and not any(held)
+
+
+def test_events_published_once(server, fake_nbd):
+    s = server
+    events = []
+    s.notify = lambda what, info: events.append(f'{what} {info}')
+    s.storage_mount(session=OWNER)
+    s.storage_unmount(session=OWNER)
+    s.storage_to_target(session=OWNER)
+    s.target_on(session=OWNER)
+    s.target_off(session=OWNER)
+    assert events == [
+        'STORAGE primary HOST',
+        'STORAGE primary TARGET',
+        'TARGET ON',
+        'TARGET OFF']
+
+
+# -- location -----------------------------------------------------------------
+
+def failing(log, what):
+    def switch():
+        log.append(what)
+        raise OSError(f'{what} failed')
+    return switch
+
+
+def test_raising_swap_records_unknown_location(server, fake_nbd,
+                                               monkeypatch, capsys):
+    """A driver raising while the storage is swapped leaves it at an
+    unknown location (the error is reported) until it is swapped
+    again."""
+    s = server
+    log = []
+    for what in ('to_target', 'to_host'):
+        assert s.storage_to_target() is True
+        with monkeypatch.context() as m:
+            m.setattr(s.storage_service.driver, what, failing(log, what))
+            with pytest.raises(OSError, match=f'{what} failed'):
+                getattr(s, f'storage_{what}')()
+        location = 'target' if what == 'to_target' else 'host'
+        assert storage_state(s).location == CONSTS.STORAGE.UNKNOWN
+        assert f'cannot switch storage to {location}: {what} failed' in \
+            capsys.readouterr().err
+        # attached again: the location is recorded
+        assert getattr(s, f'storage_{what}')() is True
+    assert log == ['to_target', 'to_host']
+    assert storage_state(s).location == CONSTS.STORAGE.ON_HOST
+
+
+def test_refused_swap_keeps_location(server, fake_nbd, monkeypatch):
+    s = server
+    assert s.storage_to_host() is True
+    monkeypatch.setattr(s.storage_service.driver, 'to_target', lambda: False)
+    assert s.storage_to_target() is False
+    assert storage_state(s).location == CONSTS.STORAGE.ON_HOST
+
+
+def test_mount_after_raising_to_host(server, fake_nbd, monkeypatch):
+    s = server
+    assert s.storage_to_target() is True
+    with monkeypatch.context() as m:
+        m.setattr(s.storage_service.driver, 'to_host', failing([], 'to_host'))
+        with pytest.raises(OSError, match='to_host failed'):
+            s.storage_mount(session=OWNER)
+    assert s.storage_service._mount is None
+    assert storage_state(s).location == CONSTS.STORAGE.UNKNOWN
+    assert fake_nbd == []
+    # the next mount attaches it to the host
+    s.storage_mount(session=OWNER)
+    assert storage_state(s).location == CONSTS.STORAGE.ON_HOST
+
+
+def test_unknown_storage_attached_on_power_on(server, fake_nbd, monkeypatch):
+    s = server
+    assert s.storage_to_target() is True
+    with monkeypatch.context() as m:
+        m.setattr(s.storage_service.driver, 'to_host', failing([], 'to_host'))
+        with pytest.raises(OSError):
+            s.storage_to_host()
+    s.storage_service.driver.calls.clear()
+    assert run_with_timeout(s.target_on) is True
+    assert s.storage_service.driver.calls == ['to_target']
+    assert storage_state(s).location == CONSTS.STORAGE.ON_TARGET
+
+
+def test_power_on_raising_to_target(server, fake_nbd, monkeypatch, capsys):
+    s = server
+    assert s.storage_to_host() is True
+    monkeypatch.setattr(s.storage_service.driver, 'to_target',
+                        failing([], 'to_target'))
+    # the start fails: the target is stopped again
+    assert s.target_on() is False
+    assert s.target_status() == CONSTS.POWER.OFF
+    assert storage_state(s).location == CONSTS.STORAGE.UNKNOWN
+    assert 'cannot switch storage to target: to_target failed' in \
+        capsys.readouterr().err
+
+
+# -- writes -------------------------------------------------------------------
+
+def end_of_write(s, data=b''):
+    """Let the writer of s write data and complete (empty chunk), wait for
+    it."""
+    writer = s.storage_service.writer
+    if data:
+        writer.enqueue(data)
+    writer.enqueue(b'')
+    return run_with_timeout(lambda: s.storage_flush(len(data),
+                                                    session=OWNER))
+
+
+def test_write_events(server, fake_nbd, monkeypatch):
+    s = server
+    written = writable(s, monkeypatch)
+    s.storage_to_host()
+    events = storage_events(s)
+    s.storage_open(4, session=OWNER)
+    assert s.storage_status()[:2] == (CONSTS.STORAGE.ON_HOST, True)
+    assert end_of_write(s, b'data') is True
+    assert written == [b'data']
+    assert s.storage_status()[1] is False
+    assert s.storage_close(session=OWNER) is True
+    assert s.storage_status()[1] is False
+    assert events == [
+        f'primary OPENED {OWNER}',
+        'primary WRITING',
+        'primary INITIALIZED']
+
+
+def test_failed_write(server, fake_nbd, monkeypatch):
+    s = server
+
+    def failing_write(data):
+        raise OSError('disk full')
+    writable(s, monkeypatch, failing_write)
+    s.storage_to_host()
+    events = storage_events(s)
+    s.storage_open(4, session=OWNER)
+    assert end_of_write(s, b'data') is False
+    assert s.storage_status()[1] is False
+    assert events[-2:] == ['primary WRITING', 'primary CORRUPTED disk full']
+    s.storage_close(session=OWNER)
+    assert events.count('primary CORRUPTED disk full') == 1
+
+
+def test_open_attaches_to_host(server, fake_nbd, monkeypatch):
+    s = server
+    writable(s, monkeypatch)
+    s.storage_to_target()
+    s.storage_open(4, session=OWNER)
+    assert storage_state(s).location == CONSTS.STORAGE.ON_HOST
+    assert s.storage_close(session=OWNER) is True
+
+
+def test_open_twice_refused(server, fake_nbd, monkeypatch):
+    s = server
+    writable(s, monkeypatch)
+    s.storage_to_host()
+    s.storage_open(4, session=OWNER)
+    for session in (OWNER, OTHER):
+        with pytest.raises(RuntimeError, match='already opened'):
+            s.storage_open(4, session=session)
+    # anyone may close it
+    assert s.storage_close(session=OTHER) is True
+    s.storage_open(4, session=OTHER)
+    assert s.storage_close(session=OTHER) is True
+
+
+def test_writer_ending_while_closed(server, fake_nbd, monkeypatch):
+    """The writer reports the end of the write while close() waits for
+    it: no deadlock."""
+    s = server
+    entered, go = threading.Event(), threading.Event()
+
+    def blocking_write(data):
+        entered.set()
+        go.wait(5)
+        return len(data)
+    writable(s, monkeypatch, blocking_write)
+    s.storage_to_host()
+    s.storage_open(4, session=OWNER)
+    events = storage_events(s)
+    s.storage_service.writer.enqueue(b'data')
+    assert entered.wait(5)
+    closing = threading.Thread(target=lambda: s.storage_close(session=OWNER),
+                               daemon=True)
+    closing.start()
+    closing.join(0.2)
+    assert closing.is_alive()
+    go.set()
+    closing.join(5)
+    assert not closing.is_alive(), 'deadlock'
+    assert events == ['primary WRITING', 'primary CORRUPTED']

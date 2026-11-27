@@ -11,7 +11,7 @@
 #
 # The state of the resources the agent arbitrates between sessions: the
 # power of the target (and its boot firmware), the power outlets, the
-# shared storages (their location and holder), the target lock, the idle
+# shared storages (their location), the target lock, the idle
 # power off and whether the agent is stopping. It is described by
 # immutable snapshots (State); describe_state() describes a snapshot for
 # consumers. The state only arbitrates and stores: it publishes no event.
@@ -23,13 +23,10 @@
 # commit their changes (Reservation.commit()).
 #
 # Why coordination is needed (invariants):
-# - power vs non-hotplug storage: such a storage may only be swapped while
-#   the target is off, and the target may only be powered on while no
-#   session holds such a storage. The storage service holds the invariant
-#   itself: the target locks the storage (holder TARGET, see
-#   mtda.services.storage) before it is powered on and as long as it is
-#   not known to be off, sessions may then not lock it and the target is
-#   not powered on while a session holds it;
+# - power vs non-hotplug storage: such a storage may only be used while
+#   the target is off. The storage service holds the invariant itself (see
+#   mtda.services.storage): it refuses its operations unless the target is
+#   off and attaches the storage to the target before it is powered on;
 # - one operation per resource: two power ons or two switches of an outlet
 #   must not interleave;
 # - the status poller must not overwrite a status while an operation is
@@ -64,46 +61,6 @@ from mtda.session_id import Session
 TARGET_LOCKED = 'target is locked'
 
 
-class Holder:
-    """A holder of a shared storage that is not a session (see TARGET and
-    AGENT): it is only the same owner as itself."""
-
-    def __init__(self, name, description):
-        self.name = name
-        self._description = description
-
-    def same_owner(self, other):
-        return other is self
-
-    def __str__(self):
-        return self._description
-
-    def __repr__(self):
-        return f'Holder({self.name!r})'
-
-
-# the target holds the shared storages that cannot be hotplugged while it
-# is not known to be off
-TARGET = Holder('target', 'the target')
-# the agent itself (operations without a session, e.g. from power scripts)
-AGENT = Holder('agent', 'the agent')
-
-
-def holder_of(session):
-    """Holder of a storage locked by session (AGENT if None)."""
-    return AGENT if session is None else session
-
-
-def holder_name(holder):
-    """How holder (a Session, TARGET or AGENT) is called in messages: the
-    name of a session, "the target" or "the agent"."""
-    if holder is None:
-        return None
-    if isinstance(holder, Session):
-        return holder.name
-    return str(holder)
-
-
 @dataclass(frozen=True)
 class PowerState:
     """Power of the target: its status, the operation in progress
@@ -131,11 +88,9 @@ class OutletState:
 
 @dataclass(frozen=True)
 class StorageState:
-    """A shared storage: where it is attached (location) and who holds it
-    (locked_by: a Session, TARGET or AGENT, None when it is free, see
+    """A shared storage: where it is attached (location, see
     mtda.services.storage)."""
     location: str = CONSTS.STORAGE.UNKNOWN
-    locked_by: Optional[object] = None
 
 
 @dataclass(frozen=True)
@@ -190,25 +145,12 @@ def what(name):
     return f"storage '{name}'"
 
 
-def same_owner(h1, h2):
-    """Whether holders h1 and h2 (sessions, TARGET or AGENT) belong to the
-    same owner (see Session.same_owner()), None only matching None. A
-    session and TARGET or AGENT never do."""
-    if h1 is None:
-        return h2 is None
-    return h1.same_owner(h2)
-
-
 def storage_status_text(state, name):
     """Status of the name storage as reported by the agent status: its
-    location followed by its holder if any, STORAGE.UNKNOWN if there is no
-    such storage."""
+    location, STORAGE.UNKNOWN if there is no such storage."""
     storage = state.storages.get(name)
     if storage is None:
         return CONSTS.STORAGE.UNKNOWN
-    if storage.locked_by is not None:
-        return f'{storage.location} (in use by ' \
-               f'{holder_name(storage.locked_by)})'
     return storage.location
 
 
@@ -303,7 +245,7 @@ def _remaining(deadline, now):
 def describe_state(state, now=None):
     """JSON-serializable description of state for consumers: the power of
     the target (uptime in seconds, None when off), the outlets, the
-    storages and their holders, the idle power off and the target lock
+    storages, the idle power off and the target lock
     (remaining seconds at now, time.time() if None). Sessions are given
     by their name only."""
     now = time.time() if now is None else now
@@ -311,8 +253,7 @@ def describe_state(state, now=None):
     uptime = None
     if power.on_since is not None:
         uptime = max(0.0, time.monotonic() - power.on_since)
-    storages = {name: {'location': storage.location,
-                       'locked_by': holder_name(storage.locked_by)}
+    storages = {name: {'location': storage.location}
                 for name, storage in state.storages.items()}
     return {
         'power': {'status': power.status,
@@ -338,7 +279,7 @@ def describe_state(state, now=None):
 # -- AgentState ---------------------------------------------------------------
 
 class Denied(RuntimeError):
-    """An operation was refused (e.g. a storage in use by another
+    """An operation was refused (e.g. the target is locked by another
     session)."""
 
     def __init__(self, reason):
@@ -493,10 +434,8 @@ class AgentState:
     resources again (e.g. a power script powering the target on) gets an
     error instead of deadlocking on itself.
 
-    The shared storages are never reserved: their services lock them for
-    the sessions using them and the target (see mtda.services.storage),
-    the state only records where they are and who holds them
-    (set_storage()).
+    The shared storages are never reserved: the state only records where
+    they are (set_storage(), see mtda.services.storage).
 
     The state publishes no event: the owner of a change publishes it
     (the setters return whether they changed the state, see
@@ -547,13 +486,6 @@ class AgentState:
         """Current State (snapshots are never changed)."""
         with self._cond:
             return self._state
-
-    def storage_holders(self):
-        """(storage name, holder) of the locked storages of the current
-        snapshot, in storage order (see StorageState.locked_by)."""
-        return [(name, storage.locked_by)
-                for name, storage in self.snapshot().storages.items()
-                if storage.locked_by is not None]
 
     def held(self):
         """Whether the calling thread holds the lock of the state."""
@@ -653,7 +585,7 @@ class AgentState:
         return self._set(outlet_key(name), changes)
 
     def set_storage(self, name, **changes):
-        """Change the name storage (location, locked_by), never waits.
+        """Change the name storage (location), never waits.
         Returns whether it was changed."""
         changed = []
 
@@ -698,7 +630,7 @@ class AgentState:
                              if name in names}))
 
     def set_stopping(self, stopping=True):
-        """Refuse new locks of the storages (the agent is stopping)."""
+        """Record that the agent is stopping."""
         self.update(lambda state: dataclasses.replace(state,
                                                       stopping=stopping))
 

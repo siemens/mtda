@@ -18,8 +18,6 @@ from cli_fakes import FakeClient, invoke
 from conftest import FakeStorage, attach_storage
 from mtda.client import _GrpcImpl
 from mtda.grpc import mtda_pb2
-from mtda.session_id import Session
-from mtda.state import TARGET
 
 
 @pytest.fixture
@@ -61,16 +59,13 @@ def test_outlets_listed(make_server, fake_powers):
     s.stop()
 
 
-def test_storage_holder_in_state(server):
+def test_storage_location_in_state(server):
     def state():
         return _components(server)[('storage', 'primary')]['state']
 
-    server.state.set_storage('primary', locked_by=Session('alice'))
-    assert state() == 'HOST (in use by alice)'
-    server.state.set_storage('primary', locked_by=TARGET)
-    assert state() == 'HOST (in use by the target)'
-    server.state.set_storage('primary', locked_by=None)
     assert state() == 'HOST'
+    server.state.set_storage('primary', location='TARGET')
+    assert state() == 'TARGET'
 
 
 class FakeContext:
