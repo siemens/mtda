@@ -65,6 +65,38 @@ The container should be running. Hit return to get a shell prompt and run any
 shell commands available in the container selected in your ``MTDA_CONFIG``
 file.
 
+Agent state and operations
+--------------------------
+
+The agent runs operations of several clients concurrently (each RPC is
+served by its own thread, the status of the power is polled by a timer).
+Their state is shared as follows (see ``mtda/state.py``):
+
+* **Agent state** (``AgentState``): a thread-safe receiver of simple values,
+  the power status of the target (and since when it is on), whether a power
+  operation is in progress, its boot firmware, the target lock and the idle
+  power off (timeouts and deadline). The services set and read them as
+  properties protected by a single lock, held only while a value is read or
+  written: the state holds no logic, never waits and publishes no event.
+* **Operations** on a resource are serialized by the service owning it with
+  an ``OperationLock``: the power of the machine (``mtda/machine/power.py``)
+  for the power of the target, each power service
+  (``mtda/services/power.py``) for its outlet. An operation waits up to
+  ``STATE.WAIT_TIMEOUT`` for the lock (then fails as busy) and fails at once
+  when its thread holds the lock already (e.g. a power script powering the
+  target on). The status poller does not wait: it skips a resource while an
+  operation switches it. No lock is held while hooks or scripts run, other
+  than the operation lock of the resource being switched: power scripts may
+  read the status of the target and switch outlets.
+* **Per-name values** are held by their services: the status of an outlet
+  by its power service, the location (host or target) of a storage by its
+  storage service.
+* **Events** are published by the owner of a change, once it was made and
+  only if the value changed (see :ref:`events`).
+
+Reading a status (e.g. ``target status``) returns the value recorded so far
+without waiting for an operation in progress.
+
 Writing a USB function driver
 -----------------------------
 

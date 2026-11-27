@@ -234,7 +234,7 @@ def test_ping_announced_by_next_check(manager, recorder):
 
 def test_ping_does_not_check_sessions(manager, recorder, clock):
     """Only check() (the timer of the manager) reports inactive sessions:
-    operations pinging their session may have reserved resources."""
+    operations pinging their session may hold operation locks."""
     visit(manager, ALICE)
     clock.advance(SESSION_TIMEOUT + 1)
     recorder.events.clear()

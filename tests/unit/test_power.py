@@ -708,7 +708,7 @@ def test_failed_start_failing_stop_unsure(outlets, monkeypatch):
     assert _states(s)['probe'] == CONSTS.POWER.OFF
 
 
-# -- reservations of the agent state -----------------------------------------
+# -- operation locks and the agent state ------------------------------------
 
 def test_no_lock_held_during_driver_calls(outlets, monkeypatch):
     s = outlets
@@ -807,7 +807,7 @@ def test_busy_power(outlets, monkeypatch):
         assert powering.wait(5)
         with pytest.raises(Busy, match=r'power busy, gave up'):
             s.target_off()
-        # outlets are only reserved while they are switched
+        # outlets are only locked while they are switched
         assert s.power_on('lamp') is True
         assert s.power_status('hub') == CONSTS.POWER.ON
         # the status thread does not wait

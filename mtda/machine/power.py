@@ -10,7 +10,6 @@
 # ---------------------------------------------------------------------------
 
 # System imports
-import threading
 import time
 
 # Local imports
@@ -156,10 +155,6 @@ class MachinePower:
         # session subscription and status timer, set up by start()
         self._subscription = None
         self._status_timer = None
-        # last TARGET status published (see _report()) and the lock
-        # serializing the publications
-        self._reported = None
-        self._reporting = threading.Lock()
         # serializes the power operations of the target
         self._op = OperationLock('power')
 
@@ -330,19 +325,10 @@ class MachinePower:
         elif status == CONSTS.POWER.OFF:
             state.on_since = None
         state.power_status = status
-        self._report(status, force=True)
+        self.server.notify(CONSTS.EVENTS.TARGET, status)
         return True
 
-    def _report(self, status, force=False):
-        """Publish TARGET <status> unless it was the last status published
-        (force: the agent state changed to it)."""
-        with self._reporting:
-            if not force and status == self._reported:
-                return
-            self._reported = status
-            self.server.notify(CONSTS.EVENTS.TARGET, status)
-
-    def _run(self, action, session, act, timeout=None):
+    def _run(self, action, act, timeout=None):
         """Run act() (action, e.g. 'power on', describes it in messages)
         with the power busy, returns its result. Raises Busy if another
         operation holds it for too long and RuntimeError if the calling
@@ -364,7 +350,7 @@ class MachinePower:
             if refresh:
                 self._refresh_drivers()
             return self.stop_target()
-        return self._run('power off', None, act, timeout)
+        return self._run('power off', act, timeout)
 
     # -- life cycle ----------------------------------------------------------
 
@@ -644,7 +630,7 @@ class MachinePower:
         self.debug(3, "power.on()")
 
         self.server.session_ping(session)
-        result = self._run('power on', session,
+        result = self._run('power on',
                            lambda: self._switch(CONSTS.POWER.ON))
         if result is None:
             result = False
@@ -657,7 +643,7 @@ class MachinePower:
         self.debug(3, "power.off()")
 
         self.server.session_ping(session)
-        result = self._run('power off', session,
+        result = self._run('power off',
                            lambda: self._switch(CONSTS.POWER.OFF))
         if result is None:
             result = False
@@ -689,7 +675,7 @@ class MachinePower:
             return CONSTS.POWER.UNSURE
 
         self.server.session_ping(session)
-        result = self._run('toggle', session, toggle)
+        result = self._run('toggle', toggle)
         if result is None:
             result = CONSTS.POWER.LOCKED
 

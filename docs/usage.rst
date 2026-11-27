@@ -928,6 +928,8 @@ To enable shell completion manually:
 
       $ mtda-cli completion fish > ~/.config/fish/completions/mtda-cli.fish
 
+.. _events:
+
 Events
 ~~~~~~
 
