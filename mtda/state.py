@@ -46,6 +46,7 @@
 #   counters, no per-tick writes).
 
 # System imports
+import contextlib
 import dataclasses
 import enum
 import math
@@ -289,6 +290,85 @@ class Denied(RuntimeError):
 
 class Busy(TimeoutError):
     """A resource stayed in transition for too long."""
+
+
+class OperationLock:
+    """Serializes the operations on a resource (e.g. the power of the
+    target or a power outlet): a plain mutex owned by the service owning the
+    resource, remembering the thread holding it.
+
+    acquire() waits (up to a timeout, then raises Busy) and raises
+    RuntimeError at once when the calling thread already holds the lock
+    (e.g. a power script powering the target on from within a power
+    operation). try_acquire() never waits: the status poller uses it to
+    skip a round while an operation is switching the resource."""
+
+    def __init__(self, name):
+        self.name = name
+        self._lock = threading.Lock()
+        # the threading.Thread holding the lock (not its ident: idents
+        # are reused)
+        self._holder = None
+
+    def acquire(self, timeout=None, action=None):
+        """Acquire the lock, waiting up to timeout seconds
+        (STATE.WAIT_TIMEOUT if None, math.inf waits forever) before raising
+        Busy. Raises RuntimeError at once if the calling thread holds it
+        already; action (e.g. 'power on') describes the refused operation in
+        that message."""
+        if self.held_by_me():
+            action = action or 'run an operation'
+            raise RuntimeError(
+                f'cannot {action} while {self.name} is busy for the same '
+                'operation (e.g. from a power script or hook)')
+        if timeout is None:
+            timeout = CONSTS.STATE.WAIT_TIMEOUT
+        if timeout == math.inf:
+            acquired = self._lock.acquire()
+        else:
+            acquired = self._lock.acquire(timeout=max(timeout, 0))
+        if not acquired:
+            raise Busy(f'{self.name} busy, gave up after {timeout:g} s')
+        self._holder = threading.current_thread()
+
+    def try_acquire(self):
+        """Acquire the lock if free (held by nobody, the calling thread
+        included), without waiting. Returns whether it was acquired."""
+        if not self._lock.acquire(blocking=False):
+            return False
+        self._holder = threading.current_thread()
+        return True
+
+    def release(self):
+        """Release the lock (held by the calling thread)."""
+        self._holder = None
+        self._lock.release()
+
+    def held_by_me(self):
+        """Whether the calling thread holds the lock."""
+        return self._holder is threading.current_thread()
+
+    @property
+    def busy(self):
+        """Whether the lock is held (by any thread)."""
+        return self._lock.locked()
+
+    @contextlib.contextmanager
+    def hold(self, timeout=None, action=None):
+        """Context manager holding the lock (see acquire())."""
+        self.acquire(timeout, action)
+        try:
+            yield self
+        finally:
+            self.release()
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
+        return False
 
 
 # timeout of the reservations that may not fail
