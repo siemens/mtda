@@ -212,9 +212,8 @@ class Server:
         location...; None if not tracked), as reported by the services
         owning them (see Service.inventory())."""
         self.session_ping(session)
-        snapshot = self.state.snapshot()
         rows = [row for service in self.services
-                for row in service.inventory(snapshot)]
+                for row in service.inventory()]
         if self._assistant is not None:
             rows.append({'kind': 'assistant', 'name': None,
                          'driver': self._assistant.driver, 'state': None})
@@ -561,15 +560,11 @@ class Server:
         in configuration order, follow being True for the outlets switched
         with the target."""
         self.session_ping(session)
-        outlets = self.state.snapshot().outlets
         result = []
         for name, service in self.power_services.items():
             driver = service.driver
-            state = outlets.get(name)
             result.append((name, driver.driver if driver is not None else '',
-                           service.follow,
-                           CONSTS.POWER.UNSURE if state is None
-                           else state.status))
+                           service.follow, service.status))
         return result
 
     def power_off(self, name, session=None, **kwargs):
@@ -579,7 +574,9 @@ class Server:
         return self._power_service(name).on(session)
 
     def power_status(self, name, session=None, **kwargs):
-        return self._power_service(name).status(session)
+        # the status recorded so far, at once: an operation switching the
+        # outlet is not waited for
+        return self._power_service(name).status
 
     def power_toggle(self, name, session=None, **kwargs):
         return self._power_service(name).toggle(session)
@@ -774,8 +771,6 @@ class Server:
             self.load_environment(parser)
         for service in self.services:
             service.load_config(parser)
-        self.state.set_outlets({name: service.extern for name, service
-                                in self.power_services.items()})
         self.machine.power.load_config(parser)
 
         # web-based UI

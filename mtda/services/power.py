@@ -9,11 +9,14 @@
 # SPDX-License-Identifier: MIT
 # ---------------------------------------------------------------------------
 
+# System imports
+import threading
+
 # Local imports
 import mtda.constants as CONSTS
 from mtda.exceptions import PowerError
 from mtda.services import InstanceService
-from mtda.state import Busy, Denied, Op, outlet_key, outlet_status
+from mtda.state import Busy, Denied, OperationLock
 
 # attempts to switch an outlet (see "retries")
 DEFAULT_RETRIES = 3
@@ -33,41 +36,47 @@ def _reason(e):
 
 class PowerService(InstanceService):
     """A power outlet configured in [power.<name>]: switches its driver
-    (see mtda.power.controller.PowerController) and records its status in
-    the agent state (see mtda.state), whose changes are published as
-    events ("POWER <name> <status>").
+    (see mtda.power.controller.PowerController) and records its status
+    (the status property), whose changes are published as events ("POWER
+    <name> <status>").
 
     Unless their "follow" setting is disabled, outlets follow the target:
     they are switched on and off with it (see TargetHooks), a failure
     failing the start or stop of the target. Board outlets power the
     target (the power status of the target is derived from them, see
-    mtda.state.target_status()) and always follow it; extern outlets (see
+    MachinePower.outlet_changed()) and always follow it; extern outlets (see
     the "extern" setting) power other equipment. Outlets may always be
     switched on their own (e.g. one of the redundant power supplies of
     the target).
 
-    Switching it reserves it in the agent state: other operations on it
-    wait meanwhile, without any lock held while the driver is called.
+    Switching it holds its operation lock (see mtda.state.OperationLock):
+    other operations on it wait meanwhile, the status poller skips it.
     Sessions locked out of the target may not switch it."""
 
     kind = 'power'
     event_kind = CONSTS.EVENTS.POWER
-
-    # operations switching it (see mtda.state.Op)
-    OP_ON = Op.OUTLET_ON
-    OP_OFF = Op.OUTLET_OFF
-    OP_TOGGLE = Op.OUTLET_TOGGLE
 
     def __init__(self, server, name, driver=None):
         super().__init__(server, name, driver)
         self.follow = True
         self.extern = False
         self.retries = DEFAULT_RETRIES
+        # protects _status (read by any thread)
+        self._mutex = threading.Lock()
+        self._status = CONSTS.POWER.UNSURE
+        # serializes the operations switching the outlet
+        self._op = OperationLock(f"power outlet '{name}'")
 
     @property
-    def key(self):
-        """Key of the outlet in the agent state."""
-        return outlet_key(self.name)
+    def status(self):
+        """Recorded power status of the outlet (CONSTS.POWER.*)."""
+        with self._mutex:
+            return self._status
+
+    @status.setter
+    def status(self, status):
+        with self._mutex:
+            self._status = status
 
     def load_config(self, parser):
         section = self.section
@@ -77,18 +86,10 @@ class PowerService(InstanceService):
             raise ValueError(f"[{section}] follow = no requires extern = yes")
         self.retries = load_retries(parser, section)
 
-    # -- agent state ---------------------------------------------------------
+    # -- status --------------------------------------------------------------
 
-    def inventory_state(self, snapshot):
-        return outlet_status(snapshot, self.name)
-
-    def _state(self):
-        """State of the outlet in the agent state."""
-        return self.server.state.snapshot().outlets.get(self.name)
-
-    def _status(self):
-        state = self._state()
-        return CONSTS.POWER.UNSURE if state is None else state.status
+    def inventory_state(self):
+        return self.status
 
     def _driver_status(self):
         """Power status reported by the driver (UNSURE if it could not
@@ -102,17 +103,45 @@ class PowerService(InstanceService):
             self.debug(1, f"power.status(): {_reason(e)}")
             return CONSTS.POWER.UNSURE
 
-    def _record_status(self):
-        """Record the status reported by the driver, unless another thread
-        is switching the outlet (see mtda.state.AgentState.record()), and
-        publish it if it changed."""
-        read = []
+    def _set_status(self, status):
+        """Record status (with the operation lock held), returns whether
+        it changed."""
+        old = self.status
+        self.status = status
+        return old != status
 
-        def status():
-            read.append(self._driver_status())
-            return read[-1]
-        if self.server.state.record(self.key, 'status', status):
-            self.event(read[-1])
+    def _changed(self, status):
+        """The status of the outlet changed to status: publish it and, for
+        board outlets, have the power of the target derived again."""
+        self.event(status)
+        self._board_changed()
+
+    def _board_changed(self):
+        """A board outlet (not extern) changed: the power status of the
+        target may have changed (see MachinePower.outlet_changed())."""
+        if not self.extern:
+            self.server.machine.power.outlet_changed()
+
+    def _record_status_locked(self):
+        """Record the status reported by the driver (with the operation
+        lock held by the calling thread), publish it if it changed."""
+        status = self._driver_status()
+        if self._set_status(status):
+            self._changed(status)
+
+    def _record_status(self):
+        """Record the status reported by the driver and publish it if it
+        changed, unless an operation is switching the outlet (the poller
+        then skips it)."""
+        if not self._op.try_acquire():
+            return
+        try:
+            status = self._driver_status()
+            changed = self._set_status(status)
+        finally:
+            self._op.release()
+        if changed:
+            self._changed(status)
 
     def refresh_target(self):
         """Record the status reported by the driver (see
@@ -150,16 +179,16 @@ class PowerService(InstanceService):
                           f"failed (attempt {attempt}/{self.retries})"
                           + (f": {_reason(exception)}"
                              if exception is not None else ''))
-        if self.server.state.set_outlet(self.name, status=observed):
-            self.event(observed)
+        if self._set_status(observed):
+            self._changed(observed)
         return observed, exception
 
     def _switch(self, status):
-        """Switch the outlet to status (with the outlet reserved), unless
-        it already is. Returns whether it was and the exception raised by
-        the driver (None if none)."""
-        self._record_status()
-        if self._status() == status:
+        """Switch the outlet to status (with its operation lock held),
+        unless it already is. Returns whether it was and the exception
+        raised by the driver (None if none)."""
+        self._record_status_locked()
+        if self.status == status:
             return True, None
         if self.driver is None:
             return False, None
@@ -174,25 +203,23 @@ class PowerService(InstanceService):
             self.server.error(self._failed(status, exception))
         return result
 
-    def _reserve(self, op, session, transition):
-        """Reserve the outlet for op."""
-        return self.server.state.reserve(op, session, name=self.name,
-                                         transition=transition)
-
-    def _run(self, op, session, transition, act):
-        """Reserve the outlet for op and run act(), returns its result."""
-        r = self._reserve(op, session, transition)
-        with r:
-            result = act()
-            r.commit()
-        return result
+    def _run(self, action, act):
+        """Run act() (action, e.g. 'switch on', describes it in messages)
+        with the operation lock of the outlet held, returns its result.
+        Raises Busy if another operation holds it for too long and
+        RuntimeError if the calling thread holds it already."""
+        self._op.acquire(action=f"{action} power outlet '{self.name}'")
+        try:
+            return act()
+        finally:
+            self._op.release()
 
     def on(self, session=None):
         """Switch the outlet on for session."""
         self.debug(3, "power.on()")
 
         self.ping(session)
-        result = self._run(self.OP_ON, session, 'powering on',
+        result = self._run('switch on',
                            lambda: self._switch_reported(CONSTS.POWER.ON))
         if result is None:
             result = False
@@ -205,7 +232,7 @@ class PowerService(InstanceService):
         self.debug(3, "power.off()")
 
         self.ping(session)
-        result = self._run(self.OP_OFF, session, 'powering off',
+        result = self._run('switch off',
                            lambda: self._switch_reported(CONSTS.POWER.OFF))
         if result is None:
             result = False
@@ -213,23 +240,12 @@ class PowerService(InstanceService):
         self.debug(3, f"power.off(): {result}")
         return result
 
-    def status(self, session=None):
-        self.debug(3, "power.status()")
-
-        # the status recorded so far, at once: an operation switching it is
-        # not waited for (its transition is shown in the agent state)
-        state = self._state()
-        result = CONSTS.POWER.UNSURE if state is None else state.status
-
-        self.debug(3, f"power.status(): {result}")
-        return result
-
     def toggle(self, session=None):
         self.debug(3, "power.toggle()")
 
         def toggle():
-            self._record_status()
-            status = self._status()
+            self._record_status_locked()
+            status = self.status
             if status == CONSTS.POWER.OFF:
                 status = CONSTS.POWER.ON
             elif status == CONSTS.POWER.ON:
@@ -241,7 +257,7 @@ class PowerService(InstanceService):
             return CONSTS.POWER.UNSURE
 
         self.ping(session)
-        result = self._run(self.OP_TOGGLE, session, 'toggling', toggle)
+        result = self._run('toggle', toggle)
         if result is None:
             result = CONSTS.POWER.LOCKED
 
@@ -257,9 +273,8 @@ class PowerService(InstanceService):
             return
         self.debug(3, f"power.follow({status})")
 
-        op = self.OP_ON if status == CONSTS.POWER.ON else self.OP_OFF
         try:
-            result = self._run(op, None, 'following the target',
+            result = self._run(f'switch {status.lower()}',
                                lambda: self._switch(status))
         except (Busy, Denied) as e:
             self.debug(1, f"power.follow(): {e}")

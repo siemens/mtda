@@ -63,10 +63,9 @@ class Service(TargetHooks):
         agent), without the ones that are not configured."""
         return ()
 
-    def inventory(self, snapshot):
+    def inventory(self):
         """One row per driver owned by the service (see
-        Server.agent_status()) for the given snapshot of the agent
-        state."""
+        Server.agent_status())."""
         return [{'kind': driver.role, 'name': None, 'driver': driver.driver,
                  'state': None} for driver in self.drivers]
 
@@ -174,15 +173,15 @@ class InstanceService(Service):
     def drivers(self):
         return () if self.driver is None else (self.driver,)
 
-    def inventory_state(self, snapshot):
+    def inventory_state(self):
         """State of the instance reported by inventory() (None if not
         tracked)."""
         return None
 
-    def inventory(self, snapshot):
-        state = self.inventory_state(snapshot)
+    def inventory(self):
+        state = self.inventory_state()
         return [dict(row, name=self.name, state=state)
-                for row in super().inventory(snapshot)]
+                for row in super().inventory()]
 
     def event(self, status, *args):
         """Publish the event "<event_kind> <name> <status> [args...]"

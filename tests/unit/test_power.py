@@ -151,8 +151,6 @@ def test_outlets_loaded_in_config_order(outlets):
     # outlets take part in the lifecycle of the target
     listeners = s.machine.power.listeners
     assert [listeners.index(o) for o in services.values()] == [0, 1, 2]
-    assert [s.state.snapshot().outlets[n].extern for n in services] == \
-        [True, True, True]
 
 
 def test_outlet_retries_setting(make_server, fake_powers):
@@ -538,7 +536,8 @@ def test_redundant_power_supplies(psus):
                      f'video.target_changed({CONSTS.POWER.OFF})']
     assert s.machine.power.uptime() == 0
     events = [data for _, data in _events(q)]
-    assert events == [b'POWER psu2 OFF', b'TARGET OFF', b'POWER psu1 OFF']
+    # the outlet first, then the target it powers
+    assert events == [b'POWER psu2 OFF', b'POWER psu1 OFF', b'TARGET OFF']
 
 
 def test_board_outlet_switched_on_by_hand(psus):
@@ -824,15 +823,17 @@ def test_power_script_may_switch_outlets(outlets):
 
 def test_outlet_busy_fails_start(outlets, monkeypatch):
     """An outlet switched by another session is waited for, failing to
-    reserve it fails the start."""
+    acquire its operation lock fails the start."""
     import threading
     s = outlets
     monkeypatch.setattr(CONSTS.STATE, 'WAIT_TIMEOUT', 0.2)
+    op = s.power_services['hub']._op
     reserved = []
     thread = threading.Thread(target=lambda: reserved.append(
-        s.state.reserve(Op.OUTLET_ON, 'x', name='hub')), daemon=True)
+        op.try_acquire()), daemon=True)
     thread.start()
     thread.join(5)
+    assert reserved == [True]
     try:
         errors = []
         s.error = lambda msg: errors.append(msg)
@@ -843,8 +844,8 @@ def test_outlet_busy_fails_start(outlets, monkeypatch):
         # the hub may be on
         assert s.target_status() == CONSTS.POWER.UNSURE
     finally:
-        if reserved:
-            reserved[0].abort()
+        op._holder = None
+        op._lock.release()
 
 
 def test_power_script_may_not_power_target(outlets):
@@ -890,24 +891,77 @@ def test_refresh_skipped_while_powering(request, fixture_name, virtual):
 
 
 def test_refresh_does_not_record_stale_status(outlets, monkeypatch):
-    """An outlet switched while the status thread reads it keeps the status
-    it was switched to."""
+    """An outlet switched while the status thread reads it waits for the
+    status thread and keeps the status it was switched to."""
+    import threading
     s = outlets
     lamp = s.power_services['lamp'].driver
     status = lamp.status
     switched = []
+    threads = []
 
     def slow():
         result = status()
-        if not switched:
-            switched.append('lamp')
-            switched.append(s.power_on('lamp'))
+        if not threads:
+            thread = threading.Thread(target=lambda: switched.append(
+                s.power_on('lamp')), daemon=True)
+            threads.append(thread)
+            thread.start()
+            # waits for the status thread to release the outlet
+            thread.join(0.2)
+            assert thread.is_alive()
         return result
 
     monkeypatch.setattr(lamp, 'status', slow)
     s.machine.power._status_check()
-    assert switched == ['lamp', True]
+    threads[0].join(5)
+    assert switched == [True]
     assert s.power_status('lamp') == CONSTS.POWER.ON
+
+
+def test_refresh_skips_outlet_being_switched(psus):
+    """The status poller skips an outlet whose operation lock is held
+    (it is being switched): its status is learnt with the next refresh."""
+    import threading
+    s = psus
+    op = s.power_services['probe']._op
+    acquired = []
+    thread = threading.Thread(target=lambda: acquired.append(
+        op.try_acquire()), daemon=True)
+    thread.start()
+    thread.join(5)
+    assert acquired == [True]
+    probe = power_drivers(s)['probe']
+    probe.state = CONSTS.POWER.ON
+    try:
+        s.machine.power._status_check()
+        assert s.power_status('probe') == CONSTS.POWER.OFF
+    finally:
+        op._holder = None
+        op._lock.release()
+    s.machine.power._status_check()
+    assert s.power_status('probe') == CONSTS.POWER.ON
+
+
+def test_board_outlet_changed_outside_publishes_target(psus):
+    """A board outlet switched outside of the agent changes the status of
+    the target (TARGET published, listeners told), an extern one does
+    not."""
+    s = psus
+    attach_video(s, Hooks(s.log, 'video'))
+    q = s.subscribe()
+    powers = power_drivers(s)
+    powers['probe'].state = CONSTS.POWER.ON
+    s.machine.power._status_check()
+    assert [data for _, data in _events(q)] == [b'POWER probe ON']
+    assert s.target_status() == CONSTS.POWER.OFF
+    assert s.log == []
+    powers['psu1'].state = CONSTS.POWER.ON
+    s.machine.power._status_check()
+    events = [data for _, data in _events(q)]
+    assert events == [b'POWER psu1 ON', b'TARGET ON']
+    assert s.target_status() == CONSTS.POWER.ON
+    assert s.log == [f'video.target_changed({CONSTS.POWER.ON})']
 
 
 def test_refresh_skips_power_reserved_by_another_thread(outlets):
@@ -1079,12 +1133,12 @@ def test_power_state_recorded(outlets):
     assert state.power.status == CONSTS.POWER.ON
     assert state.power.backend == CONSTS.POWER.ON
     assert state.power.on_since is not None
-    assert state.outlets['hub'].status == CONSTS.POWER.ON
+    assert s.power_services['hub'].status == CONSTS.POWER.ON
     s.target_off()
     state = s.state.snapshot()
     assert state.power.on_since is None
     assert state.power.backend == CONSTS.POWER.OFF
-    assert state.outlets['probe'].status == CONSTS.POWER.OFF
+    assert s.power_services['probe'].status == CONSTS.POWER.OFF
 
 
 @pytest.mark.parametrize('error,code', [
@@ -1274,7 +1328,7 @@ def test_outlet_exception_recorded(outlets, monkeypatch, capsys):
 
     monkeypatch.setattr(hub, 'on', broken)
     assert s.power_on('hub') is False
-    assert s.state.snapshot().outlets['hub'].status == CONSTS.POWER.OFF
+    assert s.power_services['hub'].status == CONSTS.POWER.OFF
     failed = "power outlet 'hub' could not be switched on: relay gone"
     assert failed in capsys.readouterr().err
     # following the target: the start fails

@@ -16,8 +16,7 @@ import time
 # Local imports
 import mtda.constants as CONSTS
 from mtda.exceptions import PowerError
-from mtda.state import (Busy, Op, POWER_KEY, has_board_power,
-                        idle_deadline, target_status)
+from mtda.state import Busy, Op, POWER_KEY, idle_deadline, target_status
 
 # longest wait for a power operation in progress when the agent stops
 STOP_TIMEOUT = 30
@@ -128,9 +127,10 @@ class MachinePower:
     The backend of virtual machines (qemu, docker) switches the target.
     The listeners may power it as well (e.g. the power outlets of physical
     machines): the power status of the target is derived from the status
-    of the backend and of the board outlets recorded in the agent state
-    (see mtda.state.target_status()). A physical machine without board
-    outlets cannot be powered: it is assumed on.
+    of the backend and of the board outlets (power outlets that are not
+    extern, see _board_statuses() and mtda.state.target_status()). A
+    physical machine without board outlets cannot be powered: it is
+    assumed on.
 
     Power operations reserve the power of the target in the agent state
     (see mtda.state): other power operations wait meanwhile. The
@@ -202,10 +202,28 @@ class MachinePower:
         """Whether the backend switches the target."""
         return self.backend.supports_power is True
 
+    def _board_outlets(self):
+        """Services of the board outlets (power outlets that are not
+        extern): they power the target."""
+        services = getattr(self.server, 'power_services', {})
+        return [service for service in services.values()
+                if not service.extern]
+
+    def _board_statuses(self):
+        """Statuses the power status of the target is derived from (see
+        target_status()): the one reported by the backend (virtual
+        machines) and those of the board outlets."""
+        statuses = []
+        backend = self.server.state.snapshot().power.backend
+        if backend is not None:
+            statuses.append(backend)
+        statuses.extend(service.status for service in self._board_outlets())
+        return statuses
+
     @property
     def controllable(self):
         """Whether the agent controls the power of the target."""
-        return self.virtual or has_board_power(self.server.state.snapshot())
+        return self.virtual or bool(self._board_outlets())
 
     def _backend_status(self):
         """Power status reported by the backend (UNSURE if it could not
@@ -538,7 +556,7 @@ class MachinePower:
         switched = self._run_phase('on_target_stop', stop_on_failure=False)
         if self.virtual and not self._backend_switch(CONSTS.POWER.OFF):
             switched = False
-        status = target_status(self.server.state.snapshot())
+        status = target_status(self._board_statuses())
         if status is None:
             # nothing powers the target: assumed off
             status = CONSTS.POWER.OFF
@@ -564,9 +582,8 @@ class MachinePower:
         """Record the current status of the backend (virtual machines) and
         of the listeners (see TargetHooks.refresh_target()), skipping what
         another thread is switching (see mtda.state.AgentState.record()).
-        If the power is not in transition, the agent state derives the
-        power status of the target from it and calls the power observer
-        when it changed (see _observe())."""
+        If the power is not in transition, the power status of the target
+        is then derived from it (see outlet_changed())."""
         if self.virtual:
             self.server.state.record(self.key, 'backend',
                                      self._backend_status)
@@ -576,6 +593,9 @@ class MachinePower:
             except Exception as e:
                 self.debug(1, f"power: {type(listener).__name__}."
                               f"refresh_target() failed: {_reason(e)}")
+        # the backend and the board outlets together (also unchanged: a
+        # change skipped during a power operation is learnt now)
+        self.outlet_changed()
 
     def _status_check(self):
         """Record the power changes made outside of the agent (see
@@ -591,7 +611,7 @@ class MachinePower:
         reported first."""
         self.refresh()
         snapshot = self.server.state.snapshot()
-        status = target_status(snapshot)
+        status = target_status(self._board_statuses())
         if status is None:
             return snapshot.power.status
         if status != snapshot.power.status:
@@ -667,6 +687,20 @@ class MachinePower:
         return result
 
     # -- changes made outside of the agent -----------------------------------
+
+    def outlet_changed(self):
+        """A board outlet reported a changed status (see
+        mtda.services.power.PowerService): unless a power operation is in
+        progress (it sets the status itself), the power status of the
+        target is derived again (see _board_statuses()); a change is
+        recorded, published and the listeners learn it (see _observe())."""
+        if self.server.state.snapshot().power.transition is not None:
+            return
+        status = target_status(self._board_statuses())
+        if status is None or status == self._state().status:
+            return
+        if self.server.state.set_power(status=status):
+            self._observe(status)
 
     def _observe(self, status):
         """Power observer of the agent state (see
