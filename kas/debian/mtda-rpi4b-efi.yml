@@ -9,7 +9,7 @@
 # SPDX-License-Identifier: MIT
 # ---------------------------------------------------------------------------
 
-build_system: isar
+build_system: isar-rootless
 machine: rpi-arm64-v8-efi
 
 header:
