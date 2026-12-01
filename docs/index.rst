@@ -17,6 +17,7 @@ Welcome to MTDA's documentation!
    integration
    config
    hardening
+   migration
    build
    dev
    FAQ
