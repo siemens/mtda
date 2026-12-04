@@ -294,15 +294,16 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
             default_storage = None
             for name, driver, default, cow, hotplug in storages:
                 try:
-                    status, _, _ = mtda.storage_status(name=name, session=session)
+                    status, writing, _ = mtda.storage_status(name=name, session=session)
                 except Exception as e:
                     logger.debug(f"error getting status for storage {name}: {e}")
-                    status = CONSTS.STORAGE.UNKNOWN
+                    status, writing = CONSTS.STORAGE.UNKNOWN, False
                 storage_list.append({
                     "name": name,
                     "driver": driver,
                     "default": default,
                     "status": status,
+                    "writing": bool(writing),
                     "cow": bool(cow),
                     "hotplug": bool(hotplug),
                 })

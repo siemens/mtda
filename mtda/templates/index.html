@@ -178,6 +178,8 @@ SPDX-License-Identifier: MIT
       }
       .mk-st-driver { font-weight: 400; font-size: 11px; color: var(--mk-muted); }
       .mk-st-state { font-size: 11px; color: var(--mk-muted); margin-top: 2px; }
+      .mk-st-bar { height: 3px; margin-top: 4px; border-radius: 2px; background: var(--mk-border); overflow: hidden; }
+      .mk-st-bar > div { height: 100%; transition: width .3s; }
       .mk-st-actions { display: flex; gap: 4px; }
       .mk-st-empty { font-size: 12px; color: var(--mk-muted); padding: 6px 0; }
       .mk-btn-icon {
@@ -1273,7 +1275,16 @@ SPDX-License-Identifier: MIT
             d.job.finish('failed', reason);
           }
         });
+        // the storage list sent on reconnection tells which are written
+        Object.keys(remoteWrites).forEach(name => delete remoteWrites[name]);
+        renderStorageList();
       }
+
+      // The writes of other sessions (CLI, other browsers), by storage
+      // name: {read, total} as reported by their STORAGE ... WRITING
+      // events (total is 0 until the first one). Only shown in the
+      // Storages tile and the storage button.
+      const remoteWrites = {};
 
       function storage_list(data) {
         if (data.storages) {
@@ -1289,6 +1300,11 @@ SPDX-License-Identifier: MIT
             if (s.default) {
               storageDefault = s.name;
             }
+            if (s.writing && uploadStateLabel(s.name) === null) {
+              remoteWrites[s.name] = remoteWrites[s.name] || { read: 0, total: 0 };
+            } else if (!s.writing) {
+              delete remoteWrites[s.name];
+            }
           });
           renderStorageList();
         }
@@ -1298,6 +1314,23 @@ SPDX-License-Identifier: MIT
         storageDefault = data.name;
         Object.values(storages).forEach(st => { st.default = (st.name === storageDefault); });
         renderStorageList();
+      }
+
+      // Percentage written of the write running on <name> (ours or of
+      // another session), null if unknown
+      function writePercent(name) {
+        const job = runningJob(name);
+        if (job) {
+          if (job.state === 'opening' || job.state === 'new' || !(job.size > 0)) {
+            return null;
+          }
+          return Math.min(100, Math.floor((job.acked * 100) / job.size));
+        }
+        const remote = remoteWrites[name];
+        if (remote && remote.total > 0) {
+          return Math.min(100, Math.floor((remote.read * 100) / remote.total));
+        }
+        return null;
       }
 
       // Label of a storage written by one of our uploads, or null if the
@@ -1315,11 +1348,7 @@ SPDX-License-Identifier: MIT
         if (job.state === 'opening' || job.state === 'new') {
           return 'OPENING';
         }
-        let pct = 0;
-        if (job.size > 0) {
-          pct = Math.min(100, Math.floor((job.acked * 100) / job.size));
-        }
-        return `WRITING ${pct}%`;
+        return `WRITING ${writePercent(name) || 0}%`;
       }
 
       // icon, color and label of the state of <st>
@@ -1327,6 +1356,13 @@ SPDX-License-Identifier: MIT
         const upload = uploadStateLabel(st.name);
         if (upload) {
           return { icon: 'upload_file', color: COLOR.blue, label: upload, upload: true };
+        }
+        if (remoteWrites[st.name]) {
+          const pct = writePercent(st.name);
+          return {
+            icon: 'downloading', color: COLOR.yellow, upload: true, remote: true,
+            label: pct === null ? 'WRITING' : `WRITING ${pct}%`
+          };
         }
         if (storageLocked(st)) {
           // not hotpluggable and the target is not off: unusable
@@ -1381,7 +1417,7 @@ SPDX-License-Identifier: MIT
         if (busy) {
           btn.title = `Storage ${def.name}: switching...`;
         } else if (s.upload) {
-          btn.title = `Storage ${def.name}: ${s.label}`;
+          btn.title = `Storage ${def.name}: ${s.label}` + (s.remote ? ' (another session)' : '');
         } else if (s.locked) {
           btn.title = `Storage ${def.name} locked (target is on)`;
         } else if (def.status === 'HOST') {
@@ -1410,7 +1446,9 @@ SPDX-License-Identifier: MIT
               label = 'SWITCHING...';
             }
             let toggleTitle = 'Toggle storage';
-            if (s.upload) {
+            if (s.remote) {
+              toggleTitle = 'Storage is being written by another session';
+            } else if (s.upload) {
               toggleTitle = 'Storage is being written';
             } else if (s.locked) {
               toggleTitle = STORAGE_LOCKED_TITLE;
@@ -1420,13 +1458,19 @@ SPDX-License-Identifier: MIT
               toggleTitle = `Switch ${st.name} to host`;
             }
             // toggle, commit and rollback are refused while the storage
-            // is written or locked (the agent tells why otherwise)
+            // is written or locked (the agent tells why otherwise); a
+            // storage written by another session cannot be uploaded to
             const usable = !s.upload && !s.locked && !busy;
-            const changeTitle = s.upload ? 'Storage is being written' : STORAGE_LOCKED_TITLE;
-            const uploadTitle = runningJob(st.name) ? 'Show the running upload' : 'Upload image to ' + st.name;
+            const changeTitle = s.remote ? 'Storage is being written by another session' :
+              s.upload ? 'Storage is being written' : STORAGE_LOCKED_TITLE;
+            const uploadTitle = s.remote ? changeTitle :
+              runningJob(st.name) ? 'Show the running upload' : 'Upload image to ' + st.name;
             const rot = op => busy === op ? ' mk-rotating' : '';
             const button = (op, icon, title) =>
-              `<button type="button" class="mk-btn-icon" data-op="${op}" title="${esc(title)}" ${usable || op === 'upload' ? '' : 'disabled'}><i class="material-icons${rot(op)}">${icon}</i></button>`;
+              `<button type="button" class="mk-btn-icon" data-op="${op}" title="${esc(title)}" ${usable || (op === 'upload' && !s.remote) ? '' : 'disabled'}><i class="material-icons${rot(op)}">${icon}</i></button>`;
+            const pct = s.upload ? writePercent(st.name) : null;
+            const bar = pct === null ? '' :
+              `<div class="mk-st-bar"><div style="width: ${pct}%; background: ${s.color};"></div></div>`;
             return `
               <div class="mk-st-item" data-name="${esc(st.name)}">
                 <i class="material-icons${busy === 'toggle' ? ' mk-rotating' : ''}" style="color: ${color};">${icon}</i>
@@ -1434,6 +1478,7 @@ SPDX-License-Identifier: MIT
                   <div class="mk-st-name">${esc(st.name)}${st.default ? '<span class="mk-st-tag">default</span>' : ''}
                     <span class="mk-st-driver">${esc(st.driver || '')}</span></div>
                   <div class="mk-st-state">${esc(label)}${st.cow ? ' · COW' : ''}</div>
+                  ${bar}
                 </div>
                 <div class="mk-st-actions">
                   ${button('toggle', 'swap_horiz', toggleTitle)}
@@ -1480,7 +1525,7 @@ SPDX-License-Identifier: MIT
       $('s-storage').onclick = () => {
         const def = defaultStorage();
         if (!def || !guard() || storageBusy[def.name]) return;
-        if (uploadStateLabel(def.name)) {
+        if (uploadStateLabel(def.name) || remoteWrites[def.name]) {
           toast(`${def.name} is being written`, false, 'upload_file');
         } else if (storageLocked(def)) {
           toast(`${def.name} cannot be used while the target is on`, false, 'no_sim');
@@ -1502,8 +1547,9 @@ SPDX-License-Identifier: MIT
         // with our session.
         // Write progress (WRITING) and the end of a write (INITIALIZED,
         // CORRUPTED) go to the running UploadJob of that storage (several
-        // storages may be written at once); events of other browsers'
-        // writes and late events of finished jobs are ignored.
+        // storages may be written at once); without one, the write is
+        // of another session (CLI, other browser) and is tracked in
+        // remoteWrites to be shown in the Storages tile.
         const parts = data.event.split(' ');
         const name = parts[0];
         const event = parts[1];
@@ -1520,20 +1566,50 @@ SPDX-License-Identifier: MIT
           };
         }
 
+        // our upload, from opening until the storage is released (late
+        // events of it must not show as a write of another session)
+        const ours = uploadStateLabel(name) !== null;
+        const job = runningJob(name);
         switch (event) {
           case 'OPENED':
+            if (!ours) {
+              remoteWrites[name] = { read: 0, total: 0 };
+              renderStorageList();
+            }
             break;
           case 'WRITING':
             // WRITING <received> <size> <speed> <written>
-            runningJob(name)?.onProgress(Number(args[0]), Number(args[2]));
+            if (job) {
+              job.onProgress(Number(args[0]), Number(args[2]));
+            } else if (!ours) {
+              const read = Number(args[0]);
+              const total = Number(args[1]);
+              remoteWrites[name] = {
+                read: isNaN(read) ? 0 : read,
+                total: isNaN(total) ? 0 : total
+              };
+              renderStorageList();
+            }
             break;
           case 'CORRUPTED':
           case 'INITIALIZED':
-            runningJob(name)?.onEnd(event === 'INITIALIZED', args.join(' '));
+            if (job) {
+              job.onEnd(event === 'INITIALIZED', args.join(' '));
+            } else if (remoteWrites[name]) {
+              delete remoteWrites[name];
+              renderStorageList();
+              if (event === 'INITIALIZED') {
+                toast(`${name}: image written`, true);
+              } else {
+                toast(`${name}: write failed` + (args.length ? `: ${args.join(' ')}` : ''));
+              }
+            }
             break;
           default:
-            // HOST / TARGET: the location changed
+            // HOST / TARGET: the location changed (a storage is not
+            // switched while it is written)
             storages[name].status = event;
+            delete remoteWrites[name];
             renderStorageList();
             break;
         }
@@ -1696,7 +1772,7 @@ SPDX-License-Identifier: MIT
 
         startJob() {
           const upload = this.el('upload-start');
-          if (upload.disabled || !this.selectedFile || runningJob(this.name) || !guard()) {
+          if (upload.disabled || !this.selectedFile || runningJob(this.name) || remoteWrites[this.name] || !guard()) {
             return;
           }
           upload.disabled = true;
