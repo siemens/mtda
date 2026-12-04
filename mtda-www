@@ -194,7 +194,8 @@ class RemoteCallHandler(BaseHandler):
         try:
             logger.debug(f"Request: {self.__class__.__name__}")
             status, response = await self._handle_remote_request()
-            logger.debug(f"{self.__class__.__name__} status {status}, response {response}")
+            logger.debug(f"{self.__class__.__name__} status {status}, "
+                         f"response {json.dumps(response)}")
             self.set_status(status)
             # For 204 No Content, we just set status and finish, no body needed
             if response is not None:
@@ -326,7 +327,7 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
         try:
             messages = await self.blocking_call(query, self.session_id)
             for msg in messages:
-                logger.debug(f"www.ws.open: send {msg}")
+                logger.debug(f"www.ws.open: send {json.dumps(msg)}")
                 self._write(msg)
 
         except grpc.RpcError as e:
@@ -518,7 +519,6 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
         else:
             logger.debug(f"www.ws.on_message(message={message})")
             data = tornado.escape.json_decode(message)
-            logger.debug(f"www.ws.on_message(data={data})")
             if 'session-key' in data:
                 self._set_credentials(data['session-key'] or self._default_key)
                 self._write({"session": {"id": self.session_id, "default_key": self._default_key}})
