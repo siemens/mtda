@@ -455,6 +455,8 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
                             topic = topic.encode("utf-8")
                         if topic == CONSTS.CHANNEL.EVENTS:
                             data_str = msg.data.decode("utf-8") if isinstance(msg.data, bytes) else str(msg.data)
+                            logger.debug(f"www.ws: event {data_str} "
+                                         f"(session={self.credentials.name})")
                             info = data_str.split()
                             domain = info[0]
                             if domain == CONSTS.EVENTS.SESSION and \
