@@ -13,7 +13,6 @@
 from setuptools import setup, find_packages
 from setuptools.command.build_py import build_py
 from setuptools.command.sdist import sdist
-import os
 import re
 import subprocess
 import sys
@@ -27,13 +26,10 @@ def _generate_grpc_stubs():
     breaks when they live inside the ``mtda.grpc`` package.  We rewrite
     the import to an absolute package import after generation.
 
-    If the stubs already exist (e.g. in an unpacked sdist or Debian source
-    package) we skip protoc so that grpcio-tools is not required at build
-    time in environments that don't have it installed.
+    The stubs are always regenerated so that they never get out of sync
+    with mtda.proto.
     """
     grpc_stub = 'mtda/grpc/mtda_pb2_grpc.py'
-    if os.path.exists(grpc_stub):
-        return
     subprocess.check_call([
         sys.executable, '-m', 'grpc_tools.protoc',
         '-I', 'mtda/grpc',
@@ -60,12 +56,8 @@ class BuildPyWithProto(build_py):
 
 
 class SdistWithProto(sdist):
-    """Regenerate gRPC stubs before creating the source distribution.
-
-    This ensures the stubs are present in the sdist tarball so that the
-    package can be imported directly from an unpacked sdist (e.g. when
-    tox runs the test scripts against the source tree).
-    """
+    """Regenerate gRPC stubs from mtda/grpc/mtda.proto before creating
+    the source distribution."""
 
     def run(self):
         _generate_grpc_stubs()
