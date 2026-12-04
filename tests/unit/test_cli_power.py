@@ -126,7 +126,15 @@ def test_target_firmware(client, argv, mode):
 def test_outlet_info(client, capsys):
     client.results['power_list'] = [('psu1', 'gpio', True, 'ON')]
     interactive.InteractiveConsole(client, 'agent').outlet_info()
-    assert capsys.readouterr().out == 'Power psu1     : ON\r\n'
+    assert capsys.readouterr().out == 'power.psu1     : ON\r\n'
+
+
+def test_storage_info_labels(client, capsys):
+    client.results['storage_list'] = [('default', 'usbf', False)]
+    client.results['storage_status'] = ('HOST', False, 0)
+    interactive.InteractiveConsole(client, 'agent').storage_info('')
+    assert capsys.readouterr().out == ('storage.default: HOST  \r\n'
+                                       '  writes       : 0 KiB (IDLE)\r\n')
 
 
 def test_target_lock(client):
