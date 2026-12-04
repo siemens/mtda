@@ -215,7 +215,7 @@ class InteractiveConsole:
 
     def outlet_info(self):
         for name, _, _, status in self.client.power_list():
-            label = f"Power {name}"
+            label = f"power.{name}"
             print(f"{label:<15}: {status}\r")
 
     def storage_info(self, locked):
@@ -228,10 +228,8 @@ class InteractiveConsole:
             status, writing, written = client.storage_status(name=name)
             writing = "WRITING" if writing is True else "IDLE"
             written = human_bytes(written)
-            if len(storages) == 1:
-                label, writes = "Storage on", "Storage writes"
-            else:
-                label, writes = f"Storage {name}", "  writes"
+            label = "storage" if name is None else f"storage.{name}"
+            writes = "  writes"
             print("%-15s: %-6s%s\r" % (label, status, locked))
             print(f"{writes:<15}: {written} ({writing})\r")
 
