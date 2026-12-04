@@ -215,30 +215,112 @@ def test_interactive_lock_refused(client, owner_info, expected):
     assert printed[0].startswith(f'\r\n*** {expected}')
 
 
-def test_interactive_storage_swap(client):
+def _storage_console(client, storages, statuses=None):
     console = interactive.InteractiveConsole(client, 'agent')
     console.active = 'serial'
-    statuses = iter([('HOST', False, 0), ('TARGET', False, 0)])
-    client.results.update(storage_status=lambda *a, **kw: next(statuses))
+    statuses = iter(statuses or [('HOST', False, 0), ('TARGET', False, 0)])
+    client.results.update(storage_list=storages,
+                          storage_status=lambda *a, **kw: next(statuses))
+    return console
+
+
+@pytest.mark.parametrize('storages,name', [
+    ([('data', 'usbf', True), ('foo', 'usbf', False)], 'data'),
+    ([('foo', 'usbf', False)], 'foo'),
+])
+def test_interactive_storage_swap(client, storages, name):
+    console = _storage_console(client, storages)
     console.menu_key(b's')
-    assert ('storage_swap', (), {}) in client.calls
-    assert ('console_print',
-            ('\r\n*** Storage now connected to TARGET ***\r\n',),
-            {'name': 'serial'}) in client.calls
+    assert ('storage_swap', (), {'name': name}) in client.calls
+    assert 'console_getkey' not in [c[0] for c in client.calls]
+    assert _printed(client) == [
+        f'\r\n*** Storage {name} now connected to TARGET ***\r\n']
 
 
-def test_interactive_storage_swap_fails(client):
-    console = interactive.InteractiveConsole(client, 'agent')
-    console.active = 'serial'
-    client.results.update(
-        storage_status=('UNKNOWN', False, 0),
-        storage_swap=RuntimeError('no default storage, select one of: '
-                                  'data'))
+@pytest.mark.parametrize('key', [b'2', '2'])
+def test_interactive_storage_swap_choose(client, key):
+    console = _storage_console(client, [('foo', 'usbf', False),
+                                        ('bar', 'usbf', False)])
+    client.results.update(console_getkey=key)
+    console.menu_key(b's')
+    assert ('storage_swap', (), {'name': 'bar'}) in client.calls
+    assert _printed(client) == [
+        '\r\n*** Storage swap: 1) foo  2) bar  (other key: cancel) ***\r\n',
+        '\r\n*** Storage bar now connected to TARGET ***\r\n']
+
+
+@pytest.mark.parametrize('key', [b'3', b'0', b'\x1b', b'x'])
+def test_interactive_storage_swap_cancel(client, key):
+    console = _storage_console(client, [('foo', 'usbf', False),
+                                        ('bar', 'usbf', False)])
+    client.results.update(console_getkey=key)
+    console.menu_key(b's')
+    assert 'storage_swap' not in [c[0] for c in client.calls]
+    assert console.exiting is False
+    assert _printed(client)[-1] == '\r\n*** Storage swap cancelled ***\r\n'
+
+
+@pytest.mark.parametrize('storages,error,message', [
+    ([], None, 'no storage configured'),
+    ([('foo', 'usbf', False)], RuntimeError('storage busy'), 'storage busy'),
+])
+def test_interactive_storage_swap_fails(client, storages, error, message):
+    console = _storage_console(client, storages,
+                               [('HOST', False, 0)] * 2)
+    client.results.update(storage_swap=error)
     console.menu_key(b's')
     assert console.exiting is False
-    printed = [c[1][0] for c in client.calls if c[0] == 'console_print']
-    assert printed == ['\r\n*** no default storage, select one of: data '
-                       '***\r\n']
+    assert _printed(client) == [f'\r\n*** {message} ***\r\n']
+
+
+OUTLETS = [('default', 'anel', True, 'OFF'), ('hub', 'gpio', False, 'ON')]
+
+
+def _power_console(client, outlets):
+    console = interactive.InteractiveConsole(client, 'agent')
+    console.active = 'serial'
+    client.results.update(power_list=outlets, power_toggle='ON')
+    return console
+
+
+def test_interactive_power_toggle_single(client):
+    console = _power_console(client, OUTLETS[:1])
+    console.menu_key(b'o')
+    assert ('power_toggle', ('default',), {}) in client.calls
+    assert 'console_getkey' not in [c[0] for c in client.calls]
+    assert _printed(client) == ['\r\n*** Power default now ON ***\r\n']
+
+
+def test_interactive_power_toggle_choose(client):
+    console = _power_console(client, OUTLETS)
+    client.results.update(console_getkey=b'2', power_toggle='OFF')
+    console.menu_key(b'o')
+    assert ('power_toggle', ('hub',), {}) in client.calls
+    assert _printed(client) == [
+        '\r\n*** Power toggle: 1) default (OFF)  2) hub (ON)  '
+        '(other key: cancel) ***\r\n',
+        '\r\n*** Power hub now OFF ***\r\n']
+
+
+def test_interactive_power_toggle_cancel(client):
+    console = _power_console(client, OUTLETS)
+    client.results.update(console_getkey=b'q')
+    console.menu_key(b'o')
+    assert 'power_toggle' not in [c[0] for c in client.calls]
+    assert console.exiting is False
+    assert _printed(client)[-1] == '\r\n*** Power toggle cancelled ***\r\n'
+
+
+@pytest.mark.parametrize('outlets,error,message', [
+    ([], None, 'no power outlet configured'),
+    (OUTLETS[:1], RuntimeError('agent unreachable'), 'agent unreachable'),
+])
+def test_interactive_power_toggle_fails(client, outlets, error, message):
+    console = _power_console(client, outlets)
+    client.results.update(power_toggle=error)
+    console.menu_key(b'o')
+    assert console.exiting is False
+    assert _printed(client) == [f'\r\n*** {message} ***\r\n']
 
 
 def test_interactive_help(client):
