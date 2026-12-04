@@ -139,7 +139,7 @@ def test_manager_loads_configured_subsystems():
                        'port = /dev/ttyS1\n')
     manager = SubsystemManager(FakeDriverContext())
     manager.load(parser)
-    console, debug = manager.instances('console')['primary'], manager.instances('console')['debug']
+    console, debug = manager.instances('console')['default'], manager.instances('console')['debug']
     power = manager.instances('power')['psu']
     assert power.driver == 'shellcmd'
     assert (power.role, power.name) == ('power', 'psu')
@@ -149,11 +149,11 @@ def test_manager_loads_configured_subsystems():
     assert manager.get('console') is console
     assert type(console) is type(debug)
     assert (console.role, console.name, console.port) == \
-        ('console', 'primary', '/dev/ttyS0')
+        ('console', 'default', '/dev/ttyS0')
     assert (debug.role, debug.name, debug.port) == \
         ('console', 'debug', '/dev/ttyS1')
     assert [name for name, _ in manager.items()] == \
-        ['power.psu', 'console', 'console.debug']
+        ['power.psu', 'console.default', 'console.debug']
 
 
 def test_usbf_console_port_follows_order():
@@ -165,12 +165,12 @@ def test_usbf_console_port_follows_order():
     manager = SubsystemManager(agent)
     manager.load(parser)
     # the port is given by the gadget built from the declarations
-    assert manager.instances('console')['primary'].port is None
+    assert manager.instances('console')['default'].port is None
     gadget = build_gadget(agent, manager)
-    assert manager.instances('console')['primary'].port == '/dev/ttyGS0'
+    assert manager.instances('console')['default'].port == '/dev/ttyGS0'
     assert manager.instances('console')['debug'].port == '/dev/ttyGS1'
     functions = gadget.functions
-    assert functions['console:primary']['name'] == 'acm.GS0'
+    assert functions['console:default']['name'] == 'acm.GS0'
     assert functions['console:debug']['name'] == 'acm.GS1'
     assert not any(key.startswith('storage') for key in functions)
 
@@ -214,16 +214,15 @@ def test_storage_sections():
                      '[storage]\ndriver = fake\n'
                      '[storagex]\n[storage.b-2_x]\ndriver = fake\n')
     assert instance_sections(parser, 'storage') == [
-        ('data', 'storage.data'), ('primary', 'storage'),
+        ('data', 'storage.data'), ('default', 'storage'),
         ('b-2_x', 'storage.b-2_x')]
-    assert instance_section('storage', 'primary') == 'storage'
+    assert instance_section('storage', 'default') == 'storage.default'
     assert instance_section('storage', 'data') == 'storage.data'
     assert instance_section('console', 'debug') == 'console.debug'
 
 
 @pytest.mark.parametrize('section, match', [
-    ('storage.primary', r'use \[storage\] for the default storage'),
-    ('storage.storage', r'use \[storage\] for the default storage'),
+    ('storage.storage', r'use \[storage.default\] for the default storage'),
     ('storage.a b', 'names may only use letters'),
     ('storage.', 'names may only use letters'),
 ])
@@ -237,7 +236,7 @@ def test_invalid_storage_sections(section, match):
 
 def test_default_instance():
     assert default_instance('storage', []) is None
-    assert default_instance('storage', ['data', 'primary']) == 'primary'
+    assert default_instance('storage', ['data', 'default']) == 'default'
     # only the instance configured in [<kind>] is the default one
     assert default_instance('storage', ['data', 'other']) is None
     assert default_instance('console', ['debug']) is None
@@ -255,13 +254,13 @@ def test_manager_loads_storages(fake_storages):
                      '[storage]\ndriver = fake\n')
     manager = SubsystemManager(FakeDriverContext(), resolve=resolve)
     manager.load(parser)
-    assert list(manager.instances('storage')) == ['data', 'primary']
-    data, default = manager.instances('storage')['data'], manager.instances('storage')['primary']
+    assert list(manager.instances('storage')) == ['data', 'default']
+    data, default = manager.instances('storage')['data'], manager.instances('storage')['default']
     assert (data.role, data.name) == ('storage', 'data')
-    assert (default.role, default.name) == ('storage', 'primary')
-    assert ('storage', 'data') in calls and ('storage', 'primary') in calls
+    assert (default.role, default.name) == ('storage', 'default')
+    assert ('storage', 'data') in calls and ('storage', 'default') in calls
     assert [name for name, _ in manager.items()] == \
-        ['power.psu', 'storage.data', 'storage']
+        ['power.psu', 'storage.data', 'storage.default']
     # the default storage is the one configured in [storage]
     assert manager.get('storage') is default
 
@@ -274,14 +273,14 @@ def test_manager_without_default_storage(fake_storages):
     assert manager.get('storage') is None
     replacement = Recorder(FakeDriverContext())
     manager._set('storage', replacement)
-    assert manager.instances('storage')['primary'] is replacement
+    assert manager.instances('storage')['default'] is replacement
     assert manager.get('storage') is replacement
-    assert default_instance('storage', manager.instances('storage')) == 'primary'
+    assert default_instance('storage', manager.instances('storage')) == 'default'
     other = Recorder(FakeDriverContext())
     manager._set('storage', other, 'a')
     assert manager.instances('storage')['a'] is other
     # replaced drivers come last
-    assert list(manager.instances('storage')) == ['b', 'primary', 'a']
+    assert list(manager.instances('storage')) == ['b', 'default', 'a']
 
 
 def test_manager_set_instance_of_plain_subsystem():
@@ -453,7 +452,7 @@ def test_manager_probe_failure():
     manager = SubsystemManager(agent)
     manager._set('power', Recorder(agent, {'probe': 'no'}))
     assert manager.probe() is False
-    assert agent.errors == ['probe of the power (None) failed!']
+    assert agent.errors == ['probe of the power.default (None) failed!']
 
 
 def test_manager_load_reports_missing_command():
@@ -671,7 +670,7 @@ def test_serial_console_devices():
                          '[console.debug]\ndriver = serial\n'
                          'port = /dev/ttyS1\n'
                          '[console.usb]\ndriver = usbf\n'))
-    assert manager.instances('console')['primary'].devices() == ['/dev/ttyUSB0']
+    assert manager.instances('console')['default'].devices() == ['/dev/ttyUSB0']
     assert manager.instances('console')['debug'].devices() == ['/dev/ttyS1']
     # hotplugged consoles may show up at any time
     assert manager.instances('console')['usb'].devices() == []

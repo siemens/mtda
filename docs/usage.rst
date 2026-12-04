@@ -483,7 +483,7 @@ commands above use the default console; select another console by specifying
 List the consoles of the device (the default console is marked with ``*``)::
 
     $ mtda-cli console list
-    * primary  serial
+    * default  serial
       monitor  serial
 
 Storage commands
@@ -496,7 +496,7 @@ configurations, the target device must be OFF when swapping the shared
 device between the ``HOST`` (i.e. the system running the MTDA daemon) and
 the ``TARGET`` device: such a shared device is attached to the ``TARGET``
 automatically when the target is powered on (see the ``hotplug`` setting of
-the ``[storage]`` section). To attach the shared storage to the host, use::
+the ``[storage.default]`` section). To attach the shared storage to the host, use::
 
     $ mtda-cli storage host
 
@@ -529,7 +529,7 @@ The shared storage may be mounted on the machine running ``mtda-cli`` with the
 needed)::
 
     $ sudo mtda-cli storage mount        # mount all its file systems
-    storage 'primary' of agent attached to /dev/nbd0
+    storage 'default' of agent attached to /dev/nbd0
     mounted on /media/mtda/agent/storage/p1
     mounted on /media/mtda/agent/storage/p2
     $ sudo mtda-cli storage mount p2 /mnt  # mount the 2nd partition on /mnt
@@ -569,7 +569,7 @@ user until it is disconnected (note that ``udev`` may reset the ownership if
 the partition table is modified while connected)::
 
     $ sudo mtda-cli storage connect --user
-    storage 'primary' of agent connected to /dev/nbd0
+    storage 'default' of agent connected to /dev/nbd0
       /dev/nbd0p1      256 MiB  vfat     BOOT
       /dev/nbd0p2     7.75 GiB  ext4     root
     $ dd if=/dev/nbd0p1 of=boot.img bs=1M
@@ -663,7 +663,7 @@ storages are listed with ``storage list`` (the default one is marked with
 
     $ mtda-cli storage list
       NAME     DRIVER  ATTACHED  SIZE      PARTITIONS
-    * primary  usbf    host      8.00 GiB  2 (p1: 256 MiB, p2: 7.75 GiB)
+    * default  usbf    host      8.00 GiB  2 (p1: 256 MiB, p2: 7.75 GiB)
       data     usbf    target    -         -
 
 Video commands
@@ -833,7 +833,7 @@ Commands printing lists or status print their result as JSON with the global
       }
     ]
     $ mtda-cli --json storage list | jq -r '.[] | select(.default) | .name'
-    primary
+    default
 
 The JSON output holds the same data as the text output, without formatting:
 sizes are in bytes, durations in seconds and fields without value are

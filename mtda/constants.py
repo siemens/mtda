@@ -75,7 +75,7 @@ class MOUSE:
     MAX_Y = 32767
 
 
-DEFAULT_INSTANCE = "primary"
+DEFAULT_INSTANCE = "default"
 
 
 class POWER:
@@ -170,14 +170,16 @@ class STORAGE:
     BUSY_TIMEOUT = 10
     # runtime files (NBD sockets...)
     RUN_DIR = "/run/mtda"
-    # name of the storage configured in [storage]
+    # name of the storage configured in [storage.default]
     DEFAULT = DEFAULT_INSTANCE
 
 
 def storage_suffix(name):
     """Suffix of the host resources (NBD socket, mount point, QMP
     socket...) of the name storage: none for the default storage."""
-    return '' if name in (None, STORAGE.DEFAULT, 'primary', 'storage') else f'-{name}'
+    if name in (None, STORAGE.DEFAULT, 'storage'):
+        return ''
+    return f'-{name}'
 
 
 class USB:

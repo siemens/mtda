@@ -180,18 +180,17 @@ def test_follow_no_requires_extern(make_server, fake_powers):
     assert s.power_services['fan'].follow is True
 
 
-@pytest.mark.parametrize('section', ['power.power', 'power.primary',
-                                     'power.a b'])
+@pytest.mark.parametrize('section', ['power.power', 'power.a b'])
 def test_invalid_outlet_names_rejected(make_server, section):
     with pytest.raises(RuntimeError, match='invalid power section'):
         make_server(f'[{section}]\ndriver = shellcmd\n')
 
 
-def test_target_power_section_rejected(make_server, fake_powers):
-    with pytest.raises(RuntimeError, match=re.escape(
-            'invalid power section [power]: power outlets are configured in '
-            '[power.<name>]')):
-        make_server('[power]\ndriver = fake\n')
+def test_target_power_section_deprecated(make_server, fake_powers, capsys):
+    s = make_server('[power]\ndriver = fake\n')
+    assert list(s.power_services) == ['default']
+    assert 'warning: [power] is deprecated, use [power.default]' in \
+        capsys.readouterr().err
 
 
 def test_unknown_outlet(outlets):

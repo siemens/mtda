@@ -85,7 +85,7 @@ def test_export(server, tmp_path):
     tunnel = s.storage_export(True, session=OWNER)
     export = s.exports[0]
     assert export.readonly is True
-    assert export.medium.path == '/dev/fake-primary'
+    assert export.medium.path == '/dev/fake-default'
     assert export.path == str(tmp_path / 'run' / 'nbd' / 'storage.sock')
     assert s.storage_status()[0] == CONSTS.STORAGE.ON_HOST
     assert tunnel.socket is export.socket

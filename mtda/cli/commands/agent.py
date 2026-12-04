@@ -30,11 +30,13 @@ def agent_group():
 
 
 def component_label(component):
-    """Name of a component as in the configuration: <kind> for the default
-    instance, <kind>.<name> for the others."""
+    """Name of a component as in the configuration: <kind> for subsystems
+    without instances, <kind>.<name> for the others."""
     kind, name = component['kind'], component['name']
-    if name is None or name in (CONSTS.DEFAULT_INSTANCE, kind):
+    if name is None:
         return kind
+    if name in (CONSTS.DEFAULT_INSTANCE, kind):
+        name = CONSTS.DEFAULT_INSTANCE
     return f'{kind}.{name}'
 
 

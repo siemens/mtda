@@ -20,7 +20,7 @@ from mtda.services import InstanceService
 
 class ConsoleService(InstanceService):
     """A console of the target, named after its configuration section
-    ("console" for [console], "<name>" for [console.<name>]): logs the
+    ("<name>" for [console.<name>], "default" for the default console): logs the
     output of the console driver in a ConsoleLogger, which publishes it to
     subscribers on topic "CON:<name>", while the target is on, and lets
     sessions that are not locked out interact with the target."""

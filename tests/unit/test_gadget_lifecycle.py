@@ -330,7 +330,7 @@ def test_remove_pauses_usbf_console_before_removing_gadget(
     from mtda.console.usbf import UsbFunctionConsole
     s = make_server('[power.psu]\ndriver = fake\n'
                     '[console]\ndriver = usbf\n')
-    console = s.console_services['primary'].driver
+    console = s.console_services['default'].driver
     assert isinstance(console, UsbFunctionConsole)
     # the machine built the gadget and gave the console its port
     gadget = s.machine.usb_gadget
@@ -340,7 +340,7 @@ def test_remove_pauses_usbf_console_before_removing_gadget(
     events = []
     assert s.start() is True
     try:
-        logger = s.console_services['primary'].logger
+        logger = s.console_services['default'].logger
         logger.pause = lambda: events.append('pause') or True
         logger.resume = lambda: events.append('resume') or True
 
@@ -378,7 +378,7 @@ def _gadget_with_medium(server, tmp_path, monkeypatch, hotplug=True):
     storage = UsbStorage(server.driver_ctx, str(medium))
     storage.hotplug = hotplug
     attach_storage(server, storage)
-    server.storage_services['primary'].location = CONSTS.STORAGE.ON_TARGET
+    server.storage_services['default'].location = CONSTS.STORAGE.ON_TARGET
     attach_network(server, Function(server.driver_ctx, []))
     server.network_service.driver.setup()
     gadget = attach_gadget(server)
@@ -424,7 +424,7 @@ def test_power_on_with_medium(running_server, tmp_path, monkeypatch,
 
     monkeypatch.setattr(usb, 'write', write)
     assert storage.usb.set_medium(False) is True
-    s.storage_services['primary'].location = CONSTS.STORAGE.ON_HOST
+    s.storage_services['default'].location = CONSTS.STORAGE.ON_HOST
     if reverse:
         # the storage services follow the other services: the medium is
         # still chosen before the gadget is installed

@@ -18,6 +18,7 @@ import subprocess
 from dataclasses import dataclass
 
 # Local imports
+from mtda.constants import DEFAULT_INSTANCE
 from mtda.machine.power import TargetHooks
 from mtda.utils import wait_for_paths
 
@@ -153,13 +154,11 @@ def lookup(kind, driver):
 class Spec:
     """A subsystem of the agent: its name (configuration section, agent
     attribute and role given to the driver), the kind of driver it uses
-    (package the drivers are loaded from), whether it has named
-    instances and whether [<name>] configures a default instance."""
+    (package the drivers are loaded from) and whether it has named
+    instances (configured in [<name>.<instance>])."""
     name: str
     kind: str
     instances: bool = False
-    default: bool = True
-    label: str = None
 
 
 # Drivers are created, probed and activated in this order (after the backend
@@ -167,8 +166,7 @@ class Spec:
 # do not depend on each other: the endpoints of the drivers of virtual
 # targets are given to them by the machine.
 SUBSYSTEMS = (
-    Spec('power', 'power', instances=True, default=False,
-         label='power outlets'),
+    Spec('power', 'power', instances=True),
     Spec('console', 'console', instances=True),
     Spec('storage', 'storage', instances=True),
     Spec('network', 'network'),
@@ -180,7 +178,6 @@ SUBSYSTEMS = (
 
 _ORDER = {spec.name: index for index, spec in enumerate(SUBSYSTEMS)}
 
-DEFAULT_INSTANCE = 'primary'
 INSTANCE_NAME = re.compile(r'[A-Za-z0-9_-]+')
 DRIVER_NAME = re.compile(r'[a-z][a-z0-9_]*')
 
@@ -196,44 +193,84 @@ def is_subsystem_section(name):
     return False
 
 
+def is_default_instance(kind, name):
+    """Whether name selects the default instance of kind (its name or the
+    name of the kind)."""
+    return name in (DEFAULT_INSTANCE, kind)
+
+
 def instance_section(kind, name):
-    """Configuration section of the name instance of kind: [<kind>] for the
-    default instance (named 'primary'), [<kind>.<name>] for the others."""
-    return kind if name in (DEFAULT_INSTANCE, kind) else f'{kind}.{name}'
+    """Configuration section of the name instance of kind:
+    [<kind>.<name>], [<kind>.default] for the default instance."""
+    if is_default_instance(kind, name):
+        name = DEFAULT_INSTANCE
+    return f'{kind}.{name}'
 
 
-def instance_sections(parser, kind, default=True, label=None):
+def normalize_sections(parser, warn=None):
+    """Rename the deprecated [<kind>] sections of the subsystems having
+    instances to [<kind>.default] (keeping their position), calling
+    warn(msg) for each of them. Raises RuntimeError if both are
+    configured."""
+    renames = {}
+    for spec in SUBSYSTEMS:
+        if not spec.instances or not parser.has_section(spec.name):
+            continue
+        section = instance_section(spec.name, DEFAULT_INSTANCE)
+        if parser.has_section(section):
+            raise RuntimeError(f'[{spec.name}] and [{section}] both '
+                               f'configure the default {spec.name}')
+        renames[spec.name] = section
+    if not renames:
+        return
+    # configparser cannot rename sections: re-add the sections in order
+    # with their own (raw) options, not those inherited from [DEFAULT]
+    sections = []
+    for name in parser.sections():
+        options = dict(parser._sections[name])
+        sections.append((renames.get(name, name), options))
+        parser.remove_section(name)
+    for name, options in sections:
+        parser.add_section(name)
+        for key, value in options.items():
+            parser.set(name, key, value)
+    if warn is not None:
+        for old, new in renames.items():
+            warn(f'[{old}] is deprecated, use [{new}]')
+
+
+def instance_sections(parser, kind):
     """(name, section name) of the instances of kind configured in parser
-    ([<kind>] and [<kind>.<name>]), in configuration order. Raises
+    ([<kind>.<name>]), in configuration order. The deprecated [<kind>]
+    (see normalize_sections()) configures the default instance. Raises
     RuntimeError on invalid sections."""
     result = []
     for section in parser.sections():
         if section == kind:
-            if not default:
-                what = label or f'{kind} instances'
-                raise RuntimeError(
-                    f'invalid {kind} section [{section}]: {what} are '
-                    f'configured in [{kind}.<name>]')
-            result.append((DEFAULT_INSTANCE, section))
+            name = DEFAULT_INSTANCE
+            default = instance_section(kind, name)
+            if parser.has_section(default):
+                raise RuntimeError(f'[{kind}] and [{default}] both '
+                                   f'configure the default {kind}')
+            result.append((name, section))
         elif section.startswith(f'{kind}.'):
             name = section[len(kind) + 1:]
             if INSTANCE_NAME.fullmatch(name) is None:
                 raise RuntimeError(f'invalid {kind} section [{section}]: '
                                    'names may only use letters, digits, '
                                    '"_" and "-"')
-            if name in (DEFAULT_INSTANCE, kind):
-                if not default:
-                    raise RuntimeError(f'invalid {kind} section '
-                                       f'[{section}]: reserved name')
-                raise RuntimeError(f'invalid {kind} section [{section}]: '
-                                   f'use [{kind}] for the default {kind}')
+            if name != DEFAULT_INSTANCE and is_default_instance(kind, name):
+                raise RuntimeError(
+                    f'invalid {kind} section [{section}]: use '
+                    f'[{instance_section(kind, DEFAULT_INSTANCE)}] for the '
+                    f'default {kind}')
             result.append((name, section))
     return result
 
 
 def default_instance(kind, names):
-    """Name of the default instance of kind among names: 'primary' if configured,
-    None if there is none."""
+    """Name of the default instance of kind among names: 'default' if
+    configured, None if there is none."""
     return DEFAULT_INSTANCE if DEFAULT_INSTANCE in names else None
 
 
@@ -362,9 +399,7 @@ class SubsystemManager:
         sections = {}
         for spec in SUBSYSTEMS:
             if spec.instances:
-                sections[spec.name] = instance_sections(
-                    parser, spec.name, default=spec.default,
-                    label=spec.label)
+                sections[spec.name] = instance_sections(parser, spec.name)
         classes = self._check_drivers(parser, sections)
         for spec in SUBSYSTEMS:
             if spec.instances:

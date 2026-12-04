@@ -424,7 +424,7 @@ def lock_target(server, owner, seconds=600, reason=None):
     return True
 
 
-def attach_console(server, name='primary'):
+def attach_console(server, name='default'):
     """Add a fake console driver and its service, with a FakeLogger, to
     a started server (so no real logger is created) and return the
     service."""
@@ -437,7 +437,7 @@ def attach_console(server, name='primary'):
     return service
 
 
-def attach_storage(server, driver, name='primary'):
+def attach_storage(server, driver, name='default'):
     """Add a storage driver and its service to a configured server (as if
     configured in [storage] or [storage.<name>]) and return the service."""
     from mtda.services.storage import StorageService
@@ -752,7 +752,7 @@ def run_with_timeout(func, timeout=5):
     return result[0]
 
 
-def make_storage_server(make_server, power=True, names=('primary',)):
+def make_storage_server(make_server, power=True, names=('default',)):
     s = make_server()
     if power:
         fake_backend(s)

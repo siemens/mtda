@@ -112,15 +112,15 @@ def test_power_list():
 
 
 def test_storage_list():
-    status = {'primary': 'HOST', 'data': 'TARGET', 'backup': 'HOST'}
-    layout = {'primary': PARTITIONED, 'backup': UNPARTITIONED}
+    status = {'default': 'HOST', 'data': 'TARGET', 'backup': 'HOST'}
+    layout = {'default': PARTITIONED, 'backup': UNPARTITIONED}
     client = FakeClient(
-        storage_list=[('primary', 'qemu', True), ('data', 'qemu', False),
+        storage_list=[('default', 'qemu', True), ('data', 'qemu', False),
                       ('backup', 'usbf', False), ('broken', 'usbf', False)],
         storage_status=lambda name: (status[name], False, 0),
         storage_layout=lambda name: layout[name])
     assert run_json(['storage', 'list'], client) == [
-        {'name': 'primary', 'driver': 'qemu', 'default': True,
+        {'name': 'default', 'driver': 'qemu', 'default': True,
          'attached': 'host', 'layout': PARTITIONED},
         {'name': 'data', 'driver': 'qemu', 'default': False,
          'attached': 'target', 'layout': None},
