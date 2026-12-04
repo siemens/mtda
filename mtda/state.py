@@ -50,7 +50,7 @@ class TargetLock:
 
 def what(name):
     """How the name storage is called in messages."""
-    if name in (None, CONSTS.STORAGE.DEFAULT, 'primary', 'storage'):
+    if name in (None, CONSTS.STORAGE.DEFAULT, 'storage'):
         return 'storage'
     return f"storage '{name}'"
 

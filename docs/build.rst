@@ -68,7 +68,7 @@ The agent will create the following disk image files on startup if they do not
 exist (you may create these files yourself with different sizes):
 
  * usb-shared-storage.img: 32 GiB as a mass storage that may be swapped between
-   host & target (the default shared storage, ``[storage]``)
+   host & target (the default shared storage, ``[storage.default]``)
  * usb-data-storage.img: 8 GiB as an extra mass storage device, the shared
    storage ``data`` (``[storage.data]`` in ``configs/qemu.ini``)
 
@@ -291,7 +291,7 @@ Use ``vi`` to create an initial configuration::
 
 Hit ``i`` to enter the input mode and type the following configuration::
 
-    [console]
+    [console.default]
     driver=usbf
 
     [power.main]
@@ -302,7 +302,7 @@ Hit ``i`` to enter the input mode and type the following configuration::
     driver=hid
     device=/dev/hidg0
 
-    [storage]
+    [storage.default]
     driver=usbf
     file=/dev/sda
 
@@ -432,7 +432,7 @@ Use ``vi`` to create an initial configuration::
 
 Hit ``i`` to enter the input mode and type the following configuration::
 
-    [console]
+    [console.default]
     driver=usbf
 
     [power.main]
@@ -443,7 +443,7 @@ Hit ``i`` to enter the input mode and type the following configuration::
     driver=hid
     device=/dev/hidg0
 
-    [storage]
+    [storage.default]
     driver=usbf
     file=/dev/sda
 
@@ -477,7 +477,7 @@ The following configuration file may be used for the DE0-Nano-SoC::
     [main]
     debug=0
 
-    [console]
+    [console.default]
     driver=serial
     port=/dev/ttyUSB0
     rate=115200
@@ -486,7 +486,7 @@ The following configuration file may be used for the DE0-Nano-SoC::
     driver=gpio
     gpio=gpiochip0@203
 
-    [storage]
+    [storage.default]
     driver=samsung
     serial=sdwire1
     device=/dev/sda

@@ -102,11 +102,10 @@ def test_unknown_subsystem_driver_is_reported(make_server):
         make_server('[power.psu]\ndriver = does-not-exist\n')
 
 
-def test_power_section_rejected(make_server):
-    with pytest.raises(RuntimeError, match=re.escape(
-            'invalid power section [power]: power outlets are configured in '
-            '[power.<name>]')):
-        make_server('[power]\ndriver = shellcmd\n')
+def test_power_section_deprecated(make_server, capsys):
+    make_server('[power]\ndriver = shellcmd\n')
+    assert 'warning: [power] is deprecated, use [power.default]' in \
+        capsys.readouterr().err
 
 
 @pytest.mark.parametrize('name', ['usb', 'usb1', 'monitor', 'usbx', 'foo',

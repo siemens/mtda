@@ -31,12 +31,12 @@ def test_console_topic():
 
 def test_consoles_created_in_config_order(make_server):
     s = make_server(TWO_CONSOLES)
-    assert list(console_drivers(s)) == ['primary', 'debug']
-    assert list(s.console_services) == ['primary', 'debug']
-    assert s.services[:2] == (s.console_services['primary'],
+    assert list(console_drivers(s)) == ['default', 'debug']
+    assert list(s.console_services) == ['default', 'debug']
+    assert s.services[:2] == (s.console_services['default'],
                               s.console_services['debug'])
-    assert default_instance('console', s.console_services) == 'primary'
-    assert s.console_list() == [('primary', 'serial', True),
+    assert default_instance('console', s.console_services) == 'default'
+    assert s.console_list() == [('default', 'serial', True),
                                 ('debug', 'serial', False)]
     debug = s.console_services['debug']
     assert debug.driver is s.console_services['debug'].driver
@@ -44,7 +44,7 @@ def test_consoles_created_in_config_order(make_server):
     assert debug.section == 'console.debug'
     # settings read from the section of the console
     assert debug._time_until_str == 'login:'
-    assert s.console_services['primary']._time_until_str is None
+    assert s.console_services['default']._time_until_str is None
 
 
 def test_power_listener_order(make_server, fake_storages):
@@ -55,8 +55,8 @@ def test_power_listener_order(make_server, fake_storages):
                     '[storage.data]\ndriver = fake\n'
                     '[storage]\ndriver = fake\n')
     assert s.machine.power.listeners == (
-        s.console_services['primary'], s.console_services['debug'],
-        s.storage_services['data'], s.storage_services['primary'],
+        s.console_services['default'], s.console_services['debug'],
+        s.storage_services['data'], s.storage_services['default'],
         s.power_services['psu'], s.input_service, s.video_service,
         s.network_service)
     assert s.machine.power.listeners == s.services
@@ -103,11 +103,11 @@ def test_invalid_console_names_rejected(make_server, section):
 
 def test_console_calls_routed_by_name(running_server):
     s = running_server
-    default = s.console_services['primary'].logger
+    default = s.console_services['default'].logger
     debug = attach_console(s, 'debug').logger
     assert s.console_send('a') == 1
     assert s.console_send('b', name='debug') == 1
-    assert s.console_send('c', name='primary') == 1
+    assert s.console_send('c', name='default') == 1
     assert default.written == [b'a', b'c']
     assert debug.written == [b'b']
     assert s.console_print('x', name='debug') == 'x'
@@ -116,7 +116,7 @@ def test_console_calls_routed_by_name(running_server):
     assert default.printed == []
     assert debug.ran == ['ls']
     assert default.ran == []
-    assert [name for name, _, _ in s.console_list()] == ['primary', 'debug']
+    assert [name for name, _, _ in s.console_list()] == ['default', 'debug']
 
 
 def test_concurrent_logger_waits_match_own_pattern(running_server):
@@ -163,7 +163,7 @@ def test_console_service_has_no_lock_checks(running_server):
 def test_every_console_follows_power(running_server):
     s = running_server
     calls = []
-    for name in ('primary', 'debug'):
+    for name in ('default', 'debug'):
         if name not in s.console_services:
             attach_console(s, name)
         logger = s.console_services[name].logger
@@ -171,8 +171,8 @@ def test_every_console_follows_power(running_server):
         logger.resume = lambda n=name: calls.append(f'{n}.resume')
     s.target_on()
     s.target_off()
-    assert calls == ['primary.resume', 'debug.resume',
-                     'primary.pause', 'debug.pause']
+    assert calls == ['default.resume', 'debug.resume',
+                     'default.pause', 'debug.pause']
 
 
 def test_subscribe_filters_topics(running_server):
@@ -230,13 +230,13 @@ def test_servicer_console_list(make_server):
     s = make_server(TWO_CONSOLES)
     r = MtdaServicer(s).ConsoleList(mtda_pb2.Empty(), FakeContext())
     assert [(c.name, c.driver, c.default) for c in r.consoles] == [
-        ('primary', 'serial', True), ('debug', 'serial', False)]
+        ('default', 'serial', True), ('debug', 'serial', False)]
 
 
 def test_servicer_routes_by_name(running_server, servicer):
     from mtda.grpc import mtda_pb2
     s = running_server
-    default = s.console_services['primary'].logger
+    default = s.console_services['default'].logger
     debug = attach_console(s, 'debug').logger
     ctx = FakeContext()
     servicer.ConsoleSend(mtda_pb2.ConsoleSendRequest(data=b'a', raw=True),

@@ -11,7 +11,7 @@
 
 # Local imports
 from mtda.machine.power import TargetHooks
-from mtda.subsystem import instance_section
+from mtda.subsystem import instance_section, is_default_instance
 
 
 class Service(TargetHooks):
@@ -191,7 +191,7 @@ class InstanceService(Service):
 
     def what(self):
         """How the instance is called in messages."""
-        if self.name in ('primary', self.kind):
+        if is_default_instance(self.kind, self.name):
             return self.kind
         return f"{self.kind} '{self.name}'"
 

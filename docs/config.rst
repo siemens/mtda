@@ -104,11 +104,11 @@ General settings
       Type of the machine: ``physical``, ``qemu`` or ``docker`` (defaults to
       ``physical``).
 
-* **[console]** and **[console.<name>]** sections [optional]
+* **[console.<name>]** sections [optional]
     Specify the consoles of the device when running the agent-side of MTDA
     (these sections are ignored when running MTDA as a client). The
     ``driver`` key should be set, other settings in these sections are
-    driver-specific.
+    driver-specific. ``[console.default]`` configures the default console.
 
   * ``driver``: string [required]
       Select a console driver, see `Console settings`_.
@@ -131,7 +131,8 @@ General settings
     Configure the power outlets: the power controllers of the device (e.g.
     its power supplies) and of equipment used with it, see `Power
     outlets`_. The driver may be selected with ``driver``. Power outlets are
-    always named: there is no ``[power]`` section.
+    always named (the deprecated ``[power]`` section is read as
+    ``[power.default]``).
 
   * ``driver``: string [required]
       Select a power driver from ``aviosys_8800``, ``anel``, ``gpio``,
@@ -206,10 +207,11 @@ General settings
       ``[console.monitor]``) before sending a space and sending a custom boot
       command. Without ``name``, the default console is used.
 
-* **[storage]** and **[storage.<name>]** sections [optional]
+* **[storage.<name>]** sections [optional]
     Configure the shared storages that may be swapped between the device
     attached to MTDA and the host running the agent, see `Shared storage
     settings`_. The driver of each storage will be selected with ``driver``.
+    ``[storage.default]`` configures the default storage.
 
   * ``driver``: string [required]
       Select a shared storage driver from ``docker``, ``qemu``, ``samsung``,
@@ -446,7 +448,7 @@ The machine passes the following endpoints to the ``qemu`` drivers:
 
 * a QMP socket per driver (``<runtime-dir>/qmp-<name>.sock``): keyboard,
   mouse, video, each shared storage (``qmp-storage.sock`` for
-  ``[storage]``, ``qmp-storage-<name>.sock`` for ``[storage.<name>]``) have
+  ``[storage.default]``, ``qmp-storage-<name>.sock`` for ``[storage.<name>]``) have
   their own QMP connection to QEMU, the machine itself uses
   ``qmp-machine.sock`` to switch the power of the target;
 
@@ -461,7 +463,7 @@ The machine passes the following endpoints to the ``qemu`` drivers:
   configuration order);
 
 * the default image file of each shared storage in ``<state-dir>``
-  (``<state-dir>/usb-storage.img`` for ``[storage]``,
+  (``<state-dir>/usb-storage.img`` for ``[storage.default]``,
   ``<state-dir>/usb-storage-<name>.img`` for ``[storage.<name>]``).
 
 Each shared storage using the ``qemu`` driver is a USB storage device of the
@@ -542,14 +544,14 @@ drivers.
 Console settings
 ----------------
 
-The ``[console]`` and ``[console.<name>]`` sections configure the consoles
-for interacting with the device under test, e.g. a serial console and a
-second serial port used by the boot loader. Console names may only use
-letters, digits, ``_`` and ``-`` (``[console.primary]`` is invalid). The
-console configured in ``[console]`` is named ``primary`` and is the default
-console: ``[console.<name>]`` sections always configure additional consoles.
-Without a ``[console]`` section, there is no default console and clients have
-to name the console to use.
+The ``[console.<name>]`` sections configure the consoles for interacting
+with the device under test, e.g. a serial console and a second serial port
+used by the boot loader. Console names may only use letters, digits, ``_``
+and ``-`` (``[console.console]`` is invalid). The console configured in
+``[console.default]`` is the default console. Without it, there is no
+default console and clients have to name the console to use. A
+``[console]`` section is deprecated: it is read as ``[console.default]`` and
+a warning is printed.
 
 Data received on each console is logged in its own ring buffer and streamed
 to MTDA clients. All console operations (send, wait, read or clear the ring
@@ -753,8 +755,9 @@ Power outlets
 of the device (e.g. its power supplies, the board outlets) and of external
 equipment used with it such as a debug probe, a USB hub or a fan (extern
 outlets). Outlet names may only use letters, digits, ``_`` and ``-``
-(``[power.primary]`` and ``[power.power]`` are invalid). Each outlet has its
-own driver.
+(``[power.power]`` is invalid). Each outlet has its own driver. A
+``[power]`` section is deprecated: it is read as ``[power.default]`` and a
+warning is printed.
 
 Outlets with ``follow = no`` must be ``extern = yes``: MTDA refuses to start
 otherwise. Outlets following a ``qemu`` or ``docker`` machine should be
@@ -957,15 +960,14 @@ system running the MTDA agent. The following settings are supported:
 Shared storage settings
 -----------------------
 
-The ``[storage]`` and ``[storage.<name>]`` sections configure the shared
-storage devices that may be used either from the device under test or from
-the host running the MTDA agent, e.g. a SD card the device boots from and a
-USB drive holding data. Storage names may only use letters, digits, ``_`` and
-``-`` (``[storage.primary]`` is invalid). The storage configured in
-``[storage]`` is named ``primary`` and is the default storage:
-``[storage.<name>]`` sections always configure additional storages. Without a
-``[storage]`` section, there is no default storage and clients have to name
-the storage to use.
+The ``[storage.<name>]`` sections configure the shared storage devices that
+may be used either from the device under test or from the host running the
+MTDA agent, e.g. a SD card the device boots from and a USB drive holding
+data. Storage names may only use letters, digits, ``_`` and ``-``
+(``[storage.storage]`` is invalid). The storage configured in
+``[storage.default]`` is the default storage. Without it, there is no default
+storage and clients have to name the storage to use. A ``[storage]`` section
+is deprecated: it is read as ``[storage.default]`` and a warning is printed.
 
 Each storage has its own driver, settings and state: it is swapped,
 written and mounted independently from the others, and
@@ -976,7 +978,7 @@ list`` lists the configured storages. Storage events name the storage they
 are about: ``STORAGE <name> <status> [details]``.
 
 The resources of the host used by a storage are named after it: no suffix
-for the default storage (``[storage]``), ``-<name>`` for the others. Its
+for the default storage (``[storage.default]``), ``-<name>`` for the others. Its
 partitions are mounted below ``/media/mtda/storage`` (or
 ``/media/mtda/storage-<name>``): partition ``N`` on ``p<N>``, an
 unpartitioned storage on ``disk``. When it is mounted by a client (``storage
