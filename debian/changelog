@@ -1,8 +1,127 @@
-mtda (0.49-0) testing; urgency=medium
+mtda (0.49-1) testing; urgency=medium
 
-  *  debian: open development window for version 0.49
+  [ Anantha K R ]
+  * power/pduclient: support multiple PDU ports for multi-supply devices
 
- -- Cedric Hombourger <cedric.hombourger@siemens.com>  Thu, 20 Aug 2026 15:00:00 +0100
+  [ Benedikt Niedermayr ]
+  * isar: update targets to Trixie
+  * test: split test suite into unit and integration
+  * state: add lock-free AgentState and rules
+  * machine: decouple target machine drivers
+  * power: add power outlets and USB gadget
+  * subsystem: unify multi-instance naming
+  * storage: rework media via NBD and leases
+  * video: bind to loopback and add RFB bridge
+  * server: split monolithic agent class
+  * grpc: unify transport on single gRPC port
+  * ui: modernize CLI and web UI
+  * cli: move mtda-cli to click package
+  * test: refactor unit and integration test suites
+  * cli: add agent discovery command
+  * www: drop dead old-python-open handler
+  * cli: reach the agent through an SSH tunnel
+  * power: keep locked targets on when idle
+  * session: tie the target lock to session keys
+  * client: prefer -r over MTDA_REMOTE
+  * cli: add --debug option for client logging
+  * access: allow TargetOwner for all keys
+  * www: report the lock to locked-out browsers
+  * www: pause the video while locked out
+  * www: join a locked session with its key
+  * session: add Credentials and Session types
+  * client: build sessions from Credentials
+  * gate: resolve sessions as Session objects
+  * state: type agent sessions as Session
+  * storage: publish OPENED with a Session
+  * session: drop session string helpers
+  * www: start uploads once the storage is opened
+  * cli: drop the storage umount hint
+  * debian: keep mtda-www after mtda retries
+  * www: bind storage writes to the upload popup
+  * www: read settings from the MTDA config
+  * wait for devices in MTDA, drop systemd helper
+  * decouple server from storage and sessions
+  * let services own drivers
+  * drop Server.keyboard for device scripts
+  * move the USB gadget into the machine
+  * console: match each wait() to its own pattern
+  * state: publish the firmware in PowerState
+  * state: record write stages on the lease
+  * state: keep the idle timeout in State
+  * state: describe_state() for consumers
+  * docs: describe the agent state additions
+  * session: tell when the target lock ends
+  * www: add /storage-write WebSocket
+  * www: write images over /storage-write
+  * www: parallel, movable upload windows
+  * www: drop /storage-open and /storage-close
+  * client: stop storage writes once call ended
+  * usbf: wait for the CoW merge on commit
+  * storage: report the CoW layer of storages
+  * www: commit and roll back storages
+  * www: open console and video minimized
+  * scripts: add run-wfx-update.py
+  * www: report failures of the agent
+  * cli: show the reason of failed storage writes
+  * report commands that are not installed
+  * agent: show system info of the agent host
+  * kas: bump isar to current next
+  * kas: bump cip-core to current master
+  * scripts: reword artifact handler message
+  * state: slim Reservation to commit/abort
+  * state: return power status without waiting
+  * state: drop test-only target lock accessors
+  * state: explain why coordination is needed
+  * storage: replace leases with simple locks
+  * events: publish events by their owner
+  * docs: describe storage locks and owner events
+  * storage: drop session locks
+  * storage: rename StorageRelease to unmount
+  * www: derive storage lock from power state
+  * docs: describe storage use without session locks
+  * server: report memory usage with the load
+  * www: replace the windows by a tiled layout
+  * www: show the storages as a tile
+  * www: show the python terminal as a tile
+  * www: remove unused assets
+  * docs: describe the tiled web UI
+  * state: add OperationLock
+  * power: let outlets own their status
+  * storage: let storages own their location
+  * power: drop reservations for target power
+  * state: make target lock and idle properties
+  * docs: describe agent state and operation locks
+  * docs: add migration guide and example config
+  * spellcheck: add new words to wordlist
+  * kas: switch to isar-rootless build system
+
+  [ Cedric Hombourger ]
+  * client: honor caller-provided session for storage_open
+  * www: use page-relative paths in index.html for reverse proxies
+  * tv: add mtda-tv multi-agent video grid gateway
+  * security: optional TLS/mTLS hardening for gRPC and www, via Traefik
+  * docs: add SECURITY.md
+  * security: remove Command RPC (QEMU monitor passthrough)
+  * security: require verified identity for Subscribe RPC
+  * rename lock-owner helpers for clarity
+  * security: fix inverted lock-owner check across console/monitor/power/storage
+  * block keyboard/mouse input when target is locked by another session
+  * reject DOCTYPE in bmap XML to prevent entity-expansion DoS
+  * console): join rx_thread in stop() before returning
+  * www: ensure state-changing GETs are never browser-cached
+  * www: preserve UTF-8 console output on WebSocket initialization
+  * debian: add Replaces/Breaks for discovery.py move to mtda-common
+  * ci: set up Python 3.13 for tox
+
+  [ Felix Moessbauer ]
+  * nbd-server: only start server if config is provided by mtda
+  * mtda-create-homedir: add debian depends var for dh_installtmpfiles
+
+  [ George Vasiliades ]
+  * storage: report success from rollback and commit
+  * power: return the unsure state from the shellcmd driver
+
+ -- Cedric Hombourger <cedric.hombourger@siemens.com>  Fri, 04 Dec 2026 08:30:00 +0100
 
 mtda (0.48-1) testing; urgency=medium
 
