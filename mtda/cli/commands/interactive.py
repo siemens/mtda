@@ -18,23 +18,24 @@ import sys
 from mtda import __version__
 from mtda.cli.commands.console import console_group, console_option, \
     select_console
-from mtda.cli.errors import describe, lock_hint
+from mtda.cli.commands.target import lock_details, lock_record
+from mtda.cli.errors import describe, in_use_by, lock_hint
 from mtda.cli.options import pass_context
 from mtda.cli.output import ProgressOutput, format_uptime, human_bytes
 
 HELP = (
     "\r\n*** Console help ***\r\n"
-    "  a: acquire target\r\n"
     "  b: send console to pastebin\r\n"
     "  c: toggle screen capture\r\n"
     "  h: print this help message\r\n"
     "  i: print target info\r\n"
+    "  l: lock target (ends the calls of other sessions)\r\n"
     "  m: switch to next console\r\n"
     "  p: toggle target on/off\r\n"
     "  q: quit\r\n"
-    "  r: release target\r\n"
     "  s: toggle storage between target/host\r\n"
     "  t: toggle prefix console log with timestamp\r\n"
+    "  u: unlock target\r\n"
     "\r\n"
 )
 
@@ -87,23 +88,7 @@ class InteractiveConsole:
         name = self.active
         if isinstance(c, bytes):
             c = c.decode("latin-1")
-        if c == 'a':
-            try:
-                locked = client.target_lock()
-            except Exception as e:
-                message = describe(e)
-                if message is None:
-                    raise
-                hint = lock_hint(message)
-                if hint is not None:
-                    message = f"{message}\r\n{hint}"
-                client.console_print(f"\r\n*** {message} ***\r\n",
-                                     name=name)
-                locked = False
-            if locked is True:
-                client.console_print("\r\n*** Target was acquired ***\r\n",
-                                     name=name)
-        elif c == 'b':
+        if c == 'b':
             self.pastebin()
         elif c == 'c':
             if self.screen.capture_enabled() is False:
@@ -116,6 +101,8 @@ class InteractiveConsole:
             client.console_print(HELP, name=name)
         elif c == 'i':
             self.target_info()
+        elif c == 'l':
+            self.lock()
         elif c == 'm':
             self.next_console()
         elif c == 'p':
@@ -128,20 +115,76 @@ class InteractiveConsole:
         elif c == 'q':
             self.screen.capture_stop()
             self.exiting = True
-        elif c == 'r':
-            if client.target_unlock() is True:
-                client.console_print("\r\n*** Target was released ***\r\n",
-                                     name=name)
         elif c == 's':
-            previous_status, _, _ = client.storage_status()
-            client.storage_swap()
-            new_status, _, _ = client.storage_status()
-            if new_status != previous_status:
-                client.console_print(
-                    f"\r\n*** Storage now connected to {new_status} ***\r\n",
-                    name=name)
+            self.storage_swap()
         elif c == 't':
             client.toggle_timestamps(name=name)
+        elif c == 'u':
+            self.unlock()
+
+    def message(self, message):
+        self.client.console_print(f"\r\n*** {message} ***\r\n",
+                                  name=self.active)
+
+    def lock(self):
+        """Lock the target, forcing the lock when sessions of other keys use
+        the target (their calls are ended) with a warning naming them.
+        Reports why it was not locked (locked by another key, key
+        required...) on the console."""
+        client = self.client
+        users = None
+        try:
+            try:
+                locked = client.target_lock()
+            except Exception as e:
+                users = in_use_by(describe(e))
+                if users is None:
+                    raise
+                locked = client.target_lock(force=True)
+            if locked is True:
+                if users is not None:
+                    self.message(f"warning: target was in use by {users}; "
+                                 "their calls and streams were ended")
+                self.message("Target was locked")
+                return
+            lock = lock_record(client)
+        except Exception as e:
+            message = describe(e)
+            if message is None:
+                raise
+            hint = lock_hint(message)
+            if hint is not None:
+                message = f"{message}\r\n{hint}"
+            self.message(message)
+            return
+        if lock['mine']:
+            self.message(f"the target is already locked by this session "
+                         f"({lock['owner']}) {lock_details(lock)}")
+        elif lock['locked']:
+            self.message(f"the target is already locked by {lock['owner']} "
+                         f"{lock_details(lock)}")
+        else:
+            self.message("the target could not be locked")
+
+    def unlock(self):
+        """Unlock the target, reporting why it was not unlocked (not locked,
+        locked by another key...) on the console."""
+        client = self.client
+        try:
+            if client.target_unlock() is True:
+                self.message("Target was unlocked")
+                return
+            owner = client.target_owner()
+        except Exception as e:
+            message = describe(e)
+            if message is None:
+                raise
+            self.message(message)
+            return
+        if owner is None:
+            self.message("the target is not locked")
+        else:
+            self.message(f"the target is locked by {owner}")
 
     def next_console(self):
         """Switch to the next console (in configuration order)."""
@@ -152,6 +195,26 @@ class InteractiveConsole:
         self.screen.print(
             f"\r\n*** Console: {self.active} ***\r\n".encode("utf-8"))
         self.client.console_select(self.active)
+
+    def storage_swap(self):
+        """Swap the default storage, reporting failures (no default
+        storage, storage busy...) on the console instead of exiting."""
+        client = self.client
+        try:
+            previous_status, _, _ = client.storage_status()
+            client.storage_swap()
+            new_status, _, _ = client.storage_status()
+        except Exception as e:
+            message = describe(e)
+            if message is None:
+                raise
+            client.console_print(f"\r\n*** {message} ***\r\n",
+                                 name=self.active)
+            return
+        if new_status != previous_status:
+            client.console_print(
+                f"\r\n*** Storage now connected to {new_status} ***\r\n",
+                name=self.active)
 
     def pastebin(self):
         import requests

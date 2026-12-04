@@ -994,16 +994,17 @@ Key bindings
 
 The following key bindings may be used to control MTDA from the interactive console:
 
- * ``Ctrl-a`` + ``a``: acquire the target
  * ``Ctrl-a`` + ``b``: paste console buffer to pastebin.com
  * ``Ctrl-a`` + ``c``: start/stop screen capture to "screen.cast"
  * ``Ctrl-a`` + ``i``: print target information (power status, shared storages, etc.)
+ * ``Ctrl-a`` + ``l``: lock the target (forced: the calls of other sessions
+   using the target are ended, with a warning naming them)
  * ``Ctrl-a`` + ``m``: switch to the next console
  * ``Ctrl-a`` + ``p``: toggle power on/off
  * ``Ctrl-a`` + ``q``: quit
- * ``Ctrl-a`` + ``r``: release the target
  * ``Ctrl-a`` + ``s``: swap the shared storage device between the host and target
  * ``Ctrl-a`` + ``t``: toggle display of timestamps on the current console
+ * ``Ctrl-a`` + ``u``: unlock the target
 
 Interactive Web UI
 ------------------

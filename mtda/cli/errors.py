@@ -44,6 +44,17 @@ def lock_hint(message):
     return None
 
 
+def in_use_by(message):
+    """Users of the target ("<name> (<why>), ...") told by a refusal of the
+    target lock because other sessions use it, None for other messages."""
+    prefix = 'target in use by '
+    suffix = '; force the lock to take it over'
+    if message is None or not message.startswith(prefix) or \
+            not message.endswith(suffix):
+        return None
+    return message[len(prefix):-len(suffix)]
+
+
 def error(message, context=None):
     """Print the message of a failed command to stderr, with a hint when the
     target lock was refused."""
