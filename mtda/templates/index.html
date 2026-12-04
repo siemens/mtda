@@ -145,6 +145,11 @@ SPDX-License-Identifier: MIT
       .mk-toast i { color: var(--red); font-size: 20px; }
       .mk-toast.ok { border-left-color: var(--green); }
       .mk-toast.ok i { color: var(--green); }
+      .mk-toast.failure {
+        font-size: 15px; padding: 14px 22px; gap: 14px; border-left-width: 6px;
+        max-width: min(640px, calc(100vw - 32px)); white-space: pre-wrap; overflow-wrap: anywhere;
+      }
+      .mk-toast.failure i { font-size: 28px; }
 
       .mk-lock { display: flex; flex-direction: column; gap: 6px; color: var(--mk-fg); font-size: 12px; }
       .mk-lock-status { display: flex; align-items: center; gap: 8px; font-size: 13px; }
@@ -224,6 +229,13 @@ SPDX-License-Identifier: MIT
       .upload-result-text { display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 14px; margin: 24px 0; overflow-wrap: anywhere; }
       .upload-result-text i { font-size: 28px; }
       .upload-progress .mk-btn, .upload-result .mk-btn { flex: none; min-width: 120px; }
+      .mk-btn.danger { background: var(--red); border-color: var(--red); color: #fff; }
+      .mk-overlay.mk-confirm-ov { z-index: 60000; }
+      .mk-confirm { width: 420px; }
+      .mk-confirm-text { display: flex; gap: 12px; align-items: flex-start; font-size: 13px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .mk-confirm-text i { font-size: 28px; color: var(--yellow); }
+      .mk-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+      .mk-confirm-actions .mk-btn { flex: none; min-width: 100px; }
     </style>
   </head>
   <body>
@@ -280,15 +292,23 @@ SPDX-License-Identifier: MIT
         toastIsLockNotice = false;
       }
 
+      // Failures (no ok, no icon of their own) are shown bigger and stay
+      // FAILURE_TOAST_MS unless clicked away; notices (lock, storage in
+      // use...) and successes are short.
+      const FAILURE_TOAST_MS = 15000;
+
       function toast(text, ok = false, icon = null, timeout = null) {
         const el = $('toast');
+        const failure = !ok && (!icon || icon === 'error');
         el.querySelector('i').textContent = icon || (ok ? 'check_circle' : 'error');
         el.querySelector('span').textContent = text;
         el.classList.toggle('ok', ok);
+        el.classList.toggle('failure', failure);
         el.classList.add('show');
         toastIsLockNotice = false;
         clearTimeout(toastTimer);
-        toastTimer = setTimeout(hideToast, timeout || (ok ? 2500 : 4000));
+        toastTimer = setTimeout(hideToast,
+                                failure ? FAILURE_TOAST_MS : (timeout || (ok ? 2500 : 4000)));
       }
       $('toast').addEventListener('click', hideToast);
 
@@ -1181,7 +1201,8 @@ SPDX-License-Identifier: MIT
           let resp = await request('target-lock', params);
           let res = await responseResult(resp);
           if (resp.status === 409 && res.in_use) {
-            if (!confirm(res.error + '\n\nLock anyway?')) {
+            if (!await confirmDialog({ title: 'Target in use', text: res.error + '\n\nLock anyway?',
+                                       okLabel: 'Lock anyway', danger: true })) {
               return;
             }
             resp = await request('target-lock', { ...params, force: 1 });
@@ -1255,6 +1276,79 @@ SPDX-License-Identifier: MIT
 
       function shownDialog() {
         return Object.values(uploadDialogs).find(d => !d.ov.hidden) || null;
+      }
+
+      // Ask <text> in a dialog of the UI (above the upload dialogs).
+      // Resolves to true if confirmed (OK button or Enter), false
+      // otherwise (Cancel, Esc, click outside). While shown, no key
+      // reaches the console or the target.
+      let confirmOverlay = null;
+      function confirmDialog({ title = 'Confirm', text = '', okLabel = 'OK', cancelLabel = 'Cancel', danger = false } = {}) {
+        if (!confirmOverlay) {
+          confirmOverlay = document.createElement('div');
+          confirmOverlay.className = 'mk-overlay mk-confirm-ov';
+          confirmOverlay.hidden = true;
+          confirmOverlay.innerHTML = `
+            <div class="mk-dialog mk-confirm" tabindex="-1">
+              <header><span class="mk-confirm-title"></span></header>
+              <div class="body">
+                <div class="mk-confirm-text"><i class="material-icons">warning</i><span></span></div>
+                <div class="mk-confirm-actions">
+                  <button type="button" class="mk-btn mk-confirm-cancel">Cancel</button>
+                  <button type="button" class="mk-btn mk-confirm-ok"></button>
+                </div>
+              </div>
+            </div>`;
+          document.body.appendChild(confirmOverlay);
+        }
+        const ov = confirmOverlay;
+        if (!ov.hidden) {
+          return Promise.resolve(false);
+        }
+        const ok = ov.querySelector('.mk-confirm-ok');
+        const cancel = ov.querySelector('.mk-confirm-cancel');
+        ov.querySelector('.mk-confirm-title').textContent = title;
+        ov.querySelector('.mk-confirm-text span').textContent = text;
+        ok.textContent = okLabel;
+        cancel.textContent = cancelLabel;
+        ok.classList.toggle('danger', danger);
+        ok.classList.toggle('primary', !danger);
+
+        return new Promise(resolve => {
+          let downOutside = false;
+          const onDown = (e) => { downOutside = (e.target === ov); };
+          const onClick = (e) => {
+            if (e.target === ov && downOutside) done(false);
+          };
+          const onKey = (e) => {
+            e.stopImmediatePropagation();
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              done(false);
+            } else if (e.key === 'Enter') {
+              e.preventDefault();
+              done(document.activeElement !== cancel);
+            }
+          };
+          const onOk = () => done(true);
+          const onCancel = () => done(false);
+          function done(result) {
+            ov.hidden = true;
+            ov.removeEventListener('mousedown', onDown);
+            ov.removeEventListener('click', onClick);
+            window.removeEventListener('keydown', onKey, true);
+            ok.removeEventListener('click', onOk);
+            cancel.removeEventListener('click', onCancel);
+            resolve(result);
+          }
+          ov.addEventListener('mousedown', onDown);
+          ov.addEventListener('click', onClick);
+          window.addEventListener('keydown', onKey, true);
+          ok.addEventListener('click', onOk);
+          cancel.addEventListener('click', onCancel);
+          ov.hidden = false;
+          ok.focus();
+        });
       }
 
       // Show the upload dialog of <name>. A storage that is being written
@@ -1513,10 +1607,14 @@ SPDX-License-Identifier: MIT
                            `Committing ${name} failed`);
             break;
           case 'rollback':
-            if (confirm(`Discard all changes on ${name} since the last commit?`)) {
-              storageRequest(name, 'rollback', `${name}: changes rolled back`,
-                             `Rolling back ${name} failed`);
-            }
+            confirmDialog({ title: 'Roll back storage',
+                            text: `Discard all changes on ${name} since the last commit?`,
+                            okLabel: 'Roll back', danger: true }).then(yes => {
+              if (yes) {
+                storageRequest(name, 'rollback', `${name}: changes rolled back`,
+                               `Rolling back ${name} failed`);
+              }
+            });
             break;
         }
       });
@@ -1757,17 +1855,21 @@ SPDX-License-Identifier: MIT
           this.el('mk-dialog').focus();
         }
 
-        // Ask whether to cancel the running write. Returns false if no
-        // job runs, true otherwise (whether or not the user confirmed).
-        confirmCancel() {
+        // Ask whether to cancel the running write (if one runs)
+        async confirmCancel() {
           const job = this.job;
           if (!job || job.finished) {
-            return false;
+            return;
           }
-          if (confirm(`Cancel the write to ${this.name}? The storage content will be incomplete.`)) {
+          const yes = await confirmDialog({
+            title: 'Cancel write',
+            text: `Cancel the write to ${this.name}? The storage content will be incomplete.`,
+            okLabel: 'Cancel write', cancelLabel: 'Keep writing', danger: true
+          });
+          // the write may have ended while asking
+          if (yes && this.job === job && !job.finished) {
             job.cancel();
           }
-          return true;
         }
 
         startJob() {
@@ -2206,7 +2308,7 @@ SPDX-License-Identifier: MIT
           // the dialog may be hidden meanwhile: tell the outcome
           if (this.win.ov.hidden && result !== 'cancelled') {
             toast(result === 'done' ? text : `Upload to ${this.storage}: ${text}`,
-                  result === 'done', icon, result === 'done' ? 4000 : 8000);
+                  result === 'done', icon, result === 'done' ? 4000 : null);
           }
           renderStorageList();
         }
