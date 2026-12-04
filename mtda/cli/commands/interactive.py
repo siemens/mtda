@@ -19,7 +19,7 @@ from mtda import __version__
 from mtda.cli.commands.console import console_group, console_option, \
     select_console
 from mtda.cli.commands.target import lock_details, lock_record
-from mtda.cli.errors import describe, in_use_by, lock_hint
+from mtda.cli.errors import CliError, describe, in_use_by, lock_hint
 from mtda.cli.options import pass_context
 from mtda.cli.output import ProgressOutput, format_uptime, human_bytes
 
@@ -55,6 +55,10 @@ class InteractiveConsole:
 
     def run(self, name=None):
         client = self.client
+        lock = lock_record(client)
+        if lock['locked'] and not lock['mine']:
+            raise CliError(f"the target is locked by {lock['owner']} "
+                           f"{lock_details(lock)}; the owner must unlock it")
         self.consoles, self.active = select_console(client, name)
 
         # Print target information
