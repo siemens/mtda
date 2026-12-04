@@ -120,8 +120,8 @@ def test_interactive_menu_keys(client):
     console = interactive.InteractiveConsole(client, 'agent')
     console.consoles, console.active = ['serial', 'ssh'], 'serial'
     client.results.update(target_lock=True, target_unlock=True)
-    console.menu_key(b'a')
-    console.menu_key('r')
+    console.menu_key(b'l')
+    console.menu_key('u')
     console.menu_key(b'm')
     assert console.active == 'ssh'
     console.menu_key(b'm')
@@ -129,9 +129,95 @@ def test_interactive_menu_keys(client):
     console.menu_key(b'q')
     assert console.exiting is True
     printed = [c[1][0] for c in client.calls if c[0] == 'console_print']
-    assert printed == ['\r\n*** Target was acquired ***\r\n',
-                       '\r\n*** Target was released ***\r\n']
+    assert printed == ['\r\n*** Target was locked ***\r\n',
+                       '\r\n*** Target was unlocked ***\r\n']
     assert ('console_select', ('ssh',), {}) in client.calls
+
+
+def _printed(client):
+    return [c[1][0] for c in client.calls if c[0] == 'console_print']
+
+
+@pytest.mark.parametrize('owner,expected', [
+    (None, 'the target is not locked'),
+    ('alice@host', 'the target is locked by alice@host'),
+])
+def test_interactive_unlock_refused(client, owner, expected):
+    console = interactive.InteractiveConsole(client, 'agent')
+    console.active = 'serial'
+    client.results.update(target_unlock=False, target_owner=owner)
+    console.menu_key(b'u')
+    assert _printed(client) == [f'\r\n*** {expected} ***\r\n']
+
+
+def test_interactive_unlock_fails(client):
+    console = interactive.InteractiveConsole(client, 'agent')
+    console.active = 'serial'
+    client.results.update(target_unlock=RuntimeError('agent unreachable'))
+    console.menu_key(b'u')
+    assert _printed(client) == ['\r\n*** agent unreachable ***\r\n']
+
+
+def test_interactive_lock_forced(client):
+    from mtda.access import TargetInUse
+    console = interactive.InteractiveConsole(client, 'agent')
+    console.active = 'serial'
+
+    def target_lock(force=False):
+        if not force:
+            raise TargetInUse([('alice@pc2', 'active 40s ago')])
+        return True
+    client.results.update(target_lock=target_lock)
+    console.menu_key(b'l')
+    assert [c for c in client.calls if c[0] == 'target_lock'] == [
+        ('target_lock', (), {}), ('target_lock', (), {'force': True})]
+    assert _printed(client) == [
+        '\r\n*** warning: target was in use by alice@pc2 (active 40s ago); '
+        'their calls and streams were ended ***\r\n',
+        '\r\n*** Target was locked ***\r\n']
+
+
+@pytest.mark.parametrize('owner_info,expected', [
+    (('alice@host', 600, None, False),
+     'the target is already locked by alice@host until '),
+    (('bennie@host', 600, None, True),
+     'the target is already locked by this session (bennie@host) until '),
+    ((None, 0, None, False), 'the target could not be locked'),
+])
+def test_interactive_lock_refused(client, owner_info, expected):
+    console = interactive.InteractiveConsole(client, 'agent')
+    console.active = 'serial'
+    client.results.update(target_lock=False, target_owner=owner_info)
+    console.menu_key(b'l')
+    printed = _printed(client)
+    assert len(printed) == 1
+    assert printed[0].startswith(f'\r\n*** {expected}')
+
+
+def test_interactive_storage_swap(client):
+    console = interactive.InteractiveConsole(client, 'agent')
+    console.active = 'serial'
+    statuses = iter([('HOST', False, 0), ('TARGET', False, 0)])
+    client.results.update(storage_status=lambda *a, **kw: next(statuses))
+    console.menu_key(b's')
+    assert ('storage_swap', (), {}) in client.calls
+    assert ('console_print',
+            ('\r\n*** Storage now connected to TARGET ***\r\n',),
+            {'name': 'serial'}) in client.calls
+
+
+def test_interactive_storage_swap_fails(client):
+    console = interactive.InteractiveConsole(client, 'agent')
+    console.active = 'serial'
+    client.results.update(
+        storage_status=('UNKNOWN', False, 0),
+        storage_swap=RuntimeError('no default storage, select one of: '
+                                  'data'))
+    console.menu_key(b's')
+    assert console.exiting is False
+    printed = [c[1][0] for c in client.calls if c[0] == 'console_print']
+    assert printed == ['\r\n*** no default storage, select one of: data '
+                       '***\r\n']
 
 
 def test_interactive_help(client):
