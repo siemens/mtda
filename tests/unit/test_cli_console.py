@@ -116,6 +116,27 @@ def test_select_console_errors(consoles, name, error):
     assert result.stderr == f'{error}\n'
 
 
+def test_interactive_locked_by_other(client):
+    client.results['target_owner'] = ('alice@pc2', 600, None, False)
+    result = invoke(['console', 'interactive'], client)
+    assert result.exit_code == 1
+    assert result.stderr.startswith('the target is locked by alice@pc2 until ')
+    assert result.stderr.endswith('; the owner must unlock it\n')
+    assert [c[0] for c in client.calls] == ['target_owner']
+
+
+@pytest.mark.parametrize('owner_info', [
+    ('bennie@host', 600, None, True),
+    (None, 0, None, False),
+])
+def test_interactive_lock_check_passes(owner_info):
+    # no console configured: fails right after the lock check
+    client = FakeClient(console_list=[], target_owner=owner_info)
+    result = invoke(['console', 'interactive'], client)
+    assert result.exit_code == 1
+    assert result.stderr == 'no console configured\n'
+
+
 def test_interactive_menu_keys(client):
     console = interactive.InteractiveConsole(client, 'agent')
     console.consoles, console.active = ['serial', 'ssh'], 'serial'

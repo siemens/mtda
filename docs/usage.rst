@@ -987,7 +987,8 @@ using the ``-r`` (or ``--remote``) option::
     $ mtda-cli -r mtda-for-pi3.local
 
 The interactive console starts on the default console. Use ``mtda-cli
-console interactive -n <name>`` to start on another console.
+console interactive -n <name>`` to start on another console. It is not
+opened while the target is locked by another key: the owner must unlock it.
 
 Key bindings
 ~~~~~~~~~~~~
