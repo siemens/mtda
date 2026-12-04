@@ -760,6 +760,9 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
         ok = True
         try:
             for req in request_iterator:
+                if not context.is_active():
+                    ok = False
+                    break
                 if first:
                     name = _name(req)
                     first = False

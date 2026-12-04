@@ -51,21 +51,38 @@ class QueueDataStream(DataStream):
                 CONSTS.WRITER.HIGH_WATER_MARK / CONSTS.WRITER.WRITE_SIZE
             )
         )
+        self._closed = False
 
     def prepare(self):
         """No network socket required; return None (no port)."""
         return None
 
     def close(self):
-        """Unblock any waiting consumer."""
-        try:
-            self._queue.put_nowait(b'')
-        except Exception:
-            pass
+        """Unblock any waiting consumer and producer: queued chunks no
+        longer written are dropped to make room for the end sentinel, a
+        producer blocked in push() gives up."""
+        self._closed = True
+        while True:
+            try:
+                self._queue.put_nowait(b'')
+                return
+            except queue.Full:
+                try:
+                    self._queue.get_nowait()
+                except queue.Empty:
+                    pass
 
     def push(self, data, callback=None):
-        """Enqueue a chunk of data.  Blocks if the queue is full (back-pressure)."""
-        self._queue.put(data)
+        """Enqueue a chunk of data.  Blocks if the queue is full
+        (back-pressure), raises OSError once the stream was closed."""
+        while True:
+            if self._closed:
+                raise OSError("storage stream closed")
+            try:
+                self._queue.put(data, timeout=CONSTS.WRITER.PUSH_TIMEOUT)
+                break
+            except queue.Full:
+                pass
         if callback is not None:
             callback()
 
