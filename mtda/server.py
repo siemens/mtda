@@ -29,8 +29,9 @@ from mtda.services.storage import StorageService
 from mtda.services.video import VideoService
 from mtda.session import SessionManager
 from mtda.state import AgentState, TargetLock
-from mtda.subsystem import (SUBSYSTEMS, DriverContext, default_instance,
-                            is_subsystem_section)
+from mtda.subsystem import (DEFAULT_INSTANCE, SUBSYSTEMS, DriverContext,
+                            default_instance, is_default_instance,
+                            is_subsystem_section, normalize_sections)
 from mtda.support.sysinfo import SystemInfo
 
 SECTIONS = (
@@ -343,8 +344,8 @@ class Server:
                 raise RuntimeError(f'no default {kind}, select one of: '
                                    f'{names}')
         service = services.get(name)
-        if service is None and name in ('primary', kind):
-            service = services.get('primary') or services.get(kind)
+        if service is None and is_default_instance(kind, name):
+            service = services.get(DEFAULT_INSTANCE)
         if service is None:
             raise RuntimeError(f"unknown {kind} '{name}'")
         return service
@@ -812,6 +813,7 @@ class Server:
 
         loaded = load_config_files(config_files, self.config_files)
         parser = loaded.parser
+        normalize_sections(parser, self.warn)
 
         for section in parser.sections():
             if section not in SECTIONS and not is_subsystem_section(section):

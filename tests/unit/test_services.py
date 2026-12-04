@@ -317,7 +317,7 @@ def test_input_and_network_released_on_power_off(running_server):
 def test_console_logging_follows_power(running_server):
     s = running_server
     calls = []
-    logger = s.console_services['primary'].logger
+    logger = s.console_services['default'].logger
     logger.pause = lambda: calls.append('pause')
     logger.resume = lambda: calls.append('resume')
     s.target_on()
@@ -328,7 +328,7 @@ def test_console_logging_follows_power(running_server):
 def test_named_console_writes_and_wait(running_server):
     s = running_server
     debug = attach_console(s, 'debug').logger
-    default = s.console_services['primary'].logger
+    default = s.console_services['default'].logger
     assert s.console_send('x', session='alice#alice', name='debug') == 1
     assert debug.written == [b'x']
     assert default.written == []
@@ -497,7 +497,7 @@ def test_service_forwards_hooks_after_its_own_logic(running_server,
                                                     monkeypatch):
     s = running_server
     log = []
-    console = s.console_services['primary']
+    console = s.console_services['default']
     monkeypatch.setattr(console.logger, 'pause',
                         lambda: log.append('logger.pause'), raising=False)
     monkeypatch.setattr(console.driver, 'before_target_stop',
@@ -532,7 +532,7 @@ def test_failing_stop_hook_of_service_still_forwards(running_server,
                                                      monkeypatch):
     s = running_server
     log = []
-    console = s.console_services['primary']
+    console = s.console_services['default']
 
     def pause():
         raise RuntimeError('cannot pause')
@@ -553,7 +553,7 @@ def test_failing_start_hook_of_service_skips_its_drivers(running_server,
                                                          monkeypatch):
     s = running_server
     log = []
-    console = s.console_services['primary']
+    console = s.console_services['default']
 
     def resume():
         raise PowerError('cannot resume')

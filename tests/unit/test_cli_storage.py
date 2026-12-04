@@ -60,20 +60,20 @@ def test_storage_info_error(client):
 
 def test_storage_list(client):
     client.results['storage_list'] = [
-        ('primary', 'qemu', True),
+        ('default', 'qemu', True),
         ('data', 'qemu', False),
         ('backup', 'qemu', False),
     ]
 
     def fake_status(*args, **kwargs):
         name = kwargs.get('name')
-        if name in ('primary', 'backup'):
+        if name in ('default', 'backup'):
             return ('HOST', False, 0)
         return ('TARGET', False, 0)
 
     def fake_layout(*args, **kwargs):
         name = kwargs.get('name')
-        if name == 'primary':
+        if name == 'default':
             return {
                 'format': 'qcow2', 'size': 8 * 1024**3, 'table': 'gpt',
                 'fstype': None, 'label': None,
@@ -99,7 +99,7 @@ def test_storage_list(client):
     lines = result.stdout.splitlines()
     assert lines[0].split() == ['NAME', 'DRIVER', 'ATTACHED', 'SIZE',
                                 'PARTITIONS']
-    assert lines[1].split() == ['*', 'primary', 'qemu', 'host', '8.00', 'GiB',
+    assert lines[1].split() == ['*', 'default', 'qemu', 'host', '8.00', 'GiB',
                                 '2', '(p1:', '256', 'MiB,', 'p2:', '1', 'MiB)']
     assert lines[2].split() == ['data', 'qemu', 'target', '-', '-']
     assert lines[3].split() == ['backup', 'qemu', 'host', '1.00', 'GiB',

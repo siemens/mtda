@@ -51,7 +51,7 @@ def mountpoints(fake_nbd):
     return [m[1].split('/')[-1] for m in fake_nbd]
 
 
-def storage_location(s, name='primary'):
+def storage_location(s, name='default'):
     return s.storage_services[name].location
 
 
@@ -181,8 +181,8 @@ def test_operations_allowed_while_target_off(server, fake_nbd, fake_export,
                                              monkeypatch, tmp_path):
     s = server
     writable(s, monkeypatch)
-    (tmp_path / 'fs' / 'fake-primaryp1').mkdir(parents=True)
-    (tmp_path / 'fs' / 'fake-primaryp1' / 'x').write_bytes(b'x')
+    (tmp_path / 'fs' / 'fake-defaultp1').mkdir(parents=True)
+    (tmp_path / 'fs' / 'fake-defaultp1' / 'x').write_bytes(b'x')
     assert s.state.power_status == CONSTS.POWER.OFF
     for name, call in operations(s):
         result = call()
@@ -200,8 +200,8 @@ def test_hotplug_storage_always_usable(hotplug, fake_nbd, fake_export,
                                        monkeypatch, tmp_path):
     s = hotplug
     writable(s, monkeypatch)
-    (tmp_path / 'fs' / 'fake-primaryp1').mkdir(parents=True)
-    (tmp_path / 'fs' / 'fake-primaryp1' / 'x').write_bytes(b'x')
+    (tmp_path / 'fs' / 'fake-defaultp1').mkdir(parents=True)
+    (tmp_path / 'fs' / 'fake-defaultp1' / 'x').write_bytes(b'x')
     assert s.target_on() is True
     for status in (CONSTS.POWER.ON, CONSTS.POWER.UNSURE):
         s.state.power_status = status
@@ -217,7 +217,7 @@ def test_hotplug_storage_always_usable(hotplug, fake_nbd, fake_export,
 
 def test_power_rule_without_storage_device(make_server):
     from mtda.services.storage import StorageService
-    service = StorageService(make_server(), 'primary')
+    service = StorageService(make_server(), 'default')
     with pytest.raises(RuntimeError, match='no shared storage device'):
         service.mount()
 
@@ -234,7 +234,7 @@ def test_mount_attaches_to_host(server, fake_nbd):
                                                   ['storage', 'p2']]
     assert fake_nbd == [('/dev/nbd0p1', paths[0], False),
                         ('/dev/nbd0p2', paths[1], False)]
-    assert FakeAttachment.attached[0].medium.path == '/dev/fake-primary'
+    assert FakeAttachment.attached[0].medium.path == '/dev/fake-default'
 
 
 def test_mount_twice_reuses_attachment(server, fake_nbd):
@@ -305,7 +305,7 @@ def test_mount_events(server, fake_nbd):
     s.storage_mount('p1', session=OWNER)
     s.storage_mount('p2', session=OWNER)
     assert s.storage_unmount(session=OWNER) is True
-    assert events == ['primary HOST']
+    assert events == ['default HOST']
 
 
 def test_swaps_while_mounted(server, fake_nbd):
@@ -380,8 +380,8 @@ def test_copies_attach_while_they_run(server, fake_nbd):
 
 def test_copy_from_attached_until_closed(server, fake_nbd, tmp_path):
     s = server
-    (tmp_path / 'fs' / 'fake-primaryp1').mkdir(parents=True)
-    (tmp_path / 'fs' / 'fake-primaryp1' / 'f').write_bytes(b'data')
+    (tmp_path / 'fs' / 'fake-defaultp1').mkdir(parents=True)
+    (tmp_path / 'fs' / 'fake-defaultp1' / 'f').write_bytes(b'data')
     source = s.storage_copy_from('p1', '/f', session=OWNER)
     assert len(fake_nbd) == 1
     assert b''.join(source) == b'data'
@@ -410,7 +410,7 @@ def test_export(hotplug, fake_export):
     assert s.storage_status()[0] == CONSTS.STORAGE.ON_HOST
     export, = fake_export
     assert export.started and export.readonly is True
-    assert export.medium.path == '/dev/fake-primary'
+    assert export.medium.path == '/dev/fake-default'
     assert tunnel.socket is export.socket
     # the export is not tracked by the service
     assert s.storage_to_host(session=OTHER) is True
@@ -465,7 +465,7 @@ def test_power_on_unmounts_and_attaches_to_target(server, fake_nbd):
     assert fake_nbd == []
     assert FakeAttachment.detached == FakeAttachment.attached
     assert storage_location(s) == CONSTS.STORAGE.ON_TARGET
-    assert events == ['primary TARGET']
+    assert events == ['default TARGET']
     with pytest.raises(RuntimeError, match=POWERED):
         s.storage_mount(session=OWNER)
     assert s.target_off() is True
@@ -598,8 +598,8 @@ def test_events_published_once(server, fake_nbd):
     s.target_on(session=OWNER)
     s.target_off(session=OWNER)
     assert events == [
-        'STORAGE primary HOST',
-        'STORAGE primary TARGET',
+        'STORAGE default HOST',
+        'STORAGE default TARGET',
         'TARGET ON',
         'TARGET OFF']
 
@@ -711,9 +711,9 @@ def test_write_events(server, fake_nbd, monkeypatch):
     assert s.storage_close(session=OWNER) is True
     assert s.storage_status()[1] is False
     assert events == [
-        f'primary OPENED {OWNER}',
-        'primary WRITING',
-        'primary INITIALIZED']
+        f'default OPENED {OWNER}',
+        'default WRITING',
+        'default INITIALIZED']
 
 
 def test_progress_reported_while_idle(server, fake_nbd, monkeypatch):
@@ -755,9 +755,9 @@ def test_failed_write(server, fake_nbd, monkeypatch):
     s.storage_open(4, session=OWNER)
     assert end_of_write(s, b'data') is False
     assert s.storage_status()[1] is False
-    assert events[-2:] == ['primary WRITING', 'primary CORRUPTED disk full']
+    assert events[-2:] == ['default WRITING', 'default CORRUPTED disk full']
     s.storage_close(session=OWNER)
-    assert events.count('primary CORRUPTED disk full') == 1
+    assert events.count('default CORRUPTED disk full') == 1
 
 
 def test_open_attaches_to_host(server, fake_nbd, monkeypatch):
@@ -807,4 +807,4 @@ def test_writer_ending_while_closed(server, fake_nbd, monkeypatch):
     go.set()
     closing.join(5)
     assert not closing.is_alive(), 'deadlock'
-    assert events == ['primary WRITING', 'primary CORRUPTED']
+    assert events == ['default WRITING', 'default CORRUPTED']

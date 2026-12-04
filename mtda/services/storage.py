@@ -91,7 +91,7 @@ class CopySource:
 
 class StorageService(InstanceService):
     """A shared storage device, named after its configuration section
-    ("storage" for [storage], "<name>" for [storage.<name>]): swaps it
+    ("<name>" for [storage.<name>], "default" for the default storage): swaps it
     between the host and the target, lets sessions use it (write images
     to it, mount it, export it, copy files...) and publishes its events
     (STORAGE <name> HOST|TARGET, OPENED, WRITING, INITIALIZED/CORRUPTED).

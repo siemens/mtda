@@ -161,7 +161,7 @@ def test_opened_storage_closed_on_power_on(storage_server, monkeypatch):
 
 def configure_storage(s, hotplug):
     parser = configparser.ConfigParser()
-    parser.read_string(f'[storage]\nhotplug = {hotplug}\n')
+    parser.read_string(f'[storage.default]\nhotplug = {hotplug}\n')
     s.storage_service.load_config(parser)
 
 
@@ -226,15 +226,15 @@ def test_no_storage_configured(running_server):
 @pytest.fixture
 def two_storages(make_server):
     """A started server with fake power and two shared storages: the
-    default one ("primary") and "data"."""
-    s = make_storage_server(make_server, names=('primary', 'data'))
+    default one ("default") and "data"."""
+    s = make_storage_server(make_server, names=('default', 'data'))
     assert run_with_timeout(s.start) is True
     yield s
     s.stop()
 
 
 def test_storage_list(two_storages):
-    assert two_storages.storage_list() == [('primary', 'fake', True),
+    assert two_storages.storage_list() == [('default', 'fake', True),
                                            ('data', 'fake', False)]
 
 
@@ -242,13 +242,13 @@ def test_storage_list_details(two_storages):
     two_storages.storage_services['data'].driver.cow = True
     two_storages.storage_services['data']._hotplug = True
     assert two_storages.storage_list(details=True) == [
-        ('primary', 'fake', True, False, False),
+        ('default', 'fake', True, False, False),
         ('data', 'fake', False, True, True)]
 
 
 def test_storage_selected_by_name(two_storages):
     s = two_storages
-    default = s.storage_services['primary'].driver
+    default = s.storage_services['default'].driver
     data = s.storage_services['data'].driver
     assert s.storage_to_host(name='data') is True
     assert data.calls == ['to_host']
@@ -282,7 +282,7 @@ def test_power_on_attaches_all_storages(two_storages):
     s.storage_to_host()
     s.storage_to_host(name='data')
     assert s.target_on() is True
-    assert s.storage_services['primary'].driver.calls == ['to_host', 'to_target']
+    assert s.storage_services['default'].driver.calls == ['to_host', 'to_target']
     assert s.storage_services['data'].driver.calls == ['to_host', 'to_target']
     assert refused(s) is True
     assert refused(s, name='data') is True
@@ -304,7 +304,7 @@ def test_storage_failure_blocks_power_on(two_storages, monkeypatch, capsys):
 
 def test_storage_services_follow_consoles(two_storages):
     s = two_storages
-    attach_console(s, 'primary')
+    attach_console(s, 'default')
     attach_console(s, 'debug')
     listeners = s.machine.power.listeners
     consoles = [listeners.index(service)
@@ -326,7 +326,7 @@ def test_writer_events_name_their_storage(two_storages):
     s.storage_services['data'].write_finished(True)
     s.storage_service.write_finished(False, 'bad')
     assert events == [f'data {CONSTS.STORAGE.INITIALIZED}',
-                      f'primary {CONSTS.STORAGE.CORRUPTED} bad']
+                      f'default {CONSTS.STORAGE.CORRUPTED} bad']
 
 
 def test_storage_resources_named_after_storage(monkeypatch):
@@ -334,11 +334,11 @@ def test_storage_resources_named_after_storage(monkeypatch):
     from mtda.services.storage import StorageService
     from mtda.storage.mounts import base_dir, storage_mounts
     monkeypatch.setattr('os.geteuid', lambda: 0)
-    assert base_dir('primary') == '/media/mtda/storage'
+    assert base_dir('default') == '/media/mtda/storage'
     assert base_dir('data') == '/media/mtda/storage-data'
     assert storage_mounts('data').mountpoint(1) == \
         '/media/mtda/storage-data/p1'
-    for name, sock in (('primary', 'storage.sock'),
+    for name, sock in (('default', 'storage.sock'),
                        ('data', 'storage-data.sock')):
         service = SimpleNamespace(name=name)
         assert StorageService.socket_path.fget(service) == \
@@ -354,7 +354,7 @@ def test_servicer_storage_list(two_storages):
                                                FakeContext())
     assert [(i.name, i.driver, i.default, i.cow, i.hotplug)
             for i in r.storages] == [
-        ('primary', 'fake', True, False, False),
+        ('default', 'fake', True, False, False),
         ('data', 'fake', False, True, True)]
 
 
@@ -366,7 +366,7 @@ def test_servicer_routes_storage_by_name(two_storages):
     request = mtda_pb2.StorageRequest(name='data')
     assert servicer.StorageToHost(request, FakeContext()).value is True
     assert s.storage_services['data'].driver.calls == ['to_host']
-    assert s.storage_services['primary'].driver.calls == []
+    assert s.storage_services['default'].driver.calls == []
     r = servicer.StorageStatus(mtda_pb2.StorageRequest(), FakeContext())
     assert r.status == CONSTS.STORAGE.UNKNOWN
     r = servicer.StorageStatus(request, FakeContext())

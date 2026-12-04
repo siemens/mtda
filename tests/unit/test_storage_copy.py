@@ -215,7 +215,7 @@ def test_invalid_attributes_checked_first(root):
 def server(make_server, fake_nbd):
     """A started server with fake power and two storages (the target is
     off)."""
-    s = make_storage_server(make_server, names=('primary', 'data'))
+    s = make_storage_server(make_server, names=('default', 'data'))
     assert run_with_timeout(s.start) is True
     yield s
     s.stop()
@@ -237,7 +237,7 @@ def test_copy_to(server, fake_nbd, tmp_path):
     path, size = s.storage_copy_to('p1', '/kernel', iter([b'abc']), 3,
                                    session=OWNER)
     assert (path, size) == ('/kernel', 3)
-    assert (fs(tmp_path, 'primary', 'p1') / 'kernel').read_bytes() == b'abc'
+    assert (fs(tmp_path, 'default', 'p1') / 'kernel').read_bytes() == b'abc'
     # attached to the host, released once copied
     assert s.storage_status()[0] == CONSTS.STORAGE.ON_HOST
     assert released()
@@ -247,7 +247,7 @@ def test_copy_to(server, fake_nbd, tmp_path):
 
 def test_copy_to_directory(server, tmp_path):
     s = server
-    fs(tmp_path, 'primary', 'p2').joinpath('boot').mkdir(parents=True)
+    fs(tmp_path, 'default', 'p2').joinpath('boot').mkdir(parents=True)
     path, _ = s.storage_copy_to('p2', '/boot', iter([b'x']), 1,
                                 src_name='vmlinuz', session=OWNER)
     assert path == '/boot/vmlinuz'
@@ -261,7 +261,7 @@ def test_copy_to_unpartitioned(server, tmp_path):
     FakeAttachment.LAYOUT = Layout(100, None, 'ext4')
     assert s.storage_copy_to(None, '/x', iter([b'x']), session=OWNER) == \
         ('/x', 1)
-    assert (fs(tmp_path, 'primary', '') / 'x').read_bytes() == b'x'
+    assert (fs(tmp_path, 'default', '') / 'x').read_bytes() == b'x'
 
 
 def test_copy_from(server, tmp_path):
@@ -315,11 +315,11 @@ def test_copy_from_missing_file(server):
 
 def test_copy_between_partitions(server, tmp_path):
     s = server
-    fs(tmp_path, 'primary', 'p1').mkdir(parents=True)
-    (fs(tmp_path, 'primary', 'p1') / 'a').write_bytes(b'data')
+    fs(tmp_path, 'default', 'p1').mkdir(parents=True)
+    (fs(tmp_path, 'default', 'p1') / 'a').write_bytes(b'data')
     assert s.storage_copy('p1', '/a', 'p2', '/b', perms='0600',
                           session=OWNER) == ('/b', 4)
-    b = fs(tmp_path, 'primary', 'p2') / 'b'
+    b = fs(tmp_path, 'default', 'p2') / 'b'
     assert b.read_bytes() == b'data'
     assert stat.S_IMODE(os.stat(b).st_mode) == 0o600
     assert len(FakeAttachment.attached) == 1
@@ -328,11 +328,11 @@ def test_copy_between_partitions(server, tmp_path):
 
 def test_copy_to_same_file(server, tmp_path):
     s = server
-    fs(tmp_path, 'primary', 'p1').mkdir(parents=True)
-    (fs(tmp_path, 'primary', 'p1') / 'a').write_bytes(b'data')
+    fs(tmp_path, 'default', 'p1').mkdir(parents=True)
+    (fs(tmp_path, 'default', 'p1') / 'a').write_bytes(b'data')
     with pytest.raises(ValueError, match='same file'):
         s.storage_copy('p1', '/a', 'p1', '/', session=OWNER)
-    assert (fs(tmp_path, 'primary', 'p1') / 'a').read_bytes() == b'data'
+    assert (fs(tmp_path, 'default', 'p1') / 'a').read_bytes() == b'data'
 
 
 def test_copy_between_storages(server, tmp_path):
@@ -341,7 +341,7 @@ def test_copy_between_storages(server, tmp_path):
     (fs(tmp_path, 'data', 'p1') / 'a').write_bytes(b'data')
     assert s.storage_copy('p1', '/a', 'p2', '/', src_name='data',
                           session=OWNER) == ('/a', 4)
-    assert (fs(tmp_path, 'primary', 'p2') / 'a').read_bytes() == b'data'
+    assert (fs(tmp_path, 'default', 'p2') / 'a').read_bytes() == b'data'
     assert released()
 
 
@@ -392,8 +392,8 @@ def test_servicer_copy_to(server, tmp_path):
 def test_servicer_copy_from(server, tmp_path):
     from mtda.grpc import mtda_pb2
     from mtda.grpc.servicer import MtdaServicer
-    fs(tmp_path, 'primary', 'p2').mkdir(parents=True)
-    (fs(tmp_path, 'primary', 'p2') / 'f').write_bytes(b'xyz')
+    fs(tmp_path, 'default', 'p2').mkdir(parents=True)
+    (fs(tmp_path, 'default', 'p2') / 'f').write_bytes(b'xyz')
     chunks = list(MtdaServicer(server).StorageCopyFrom(
         mtda_pb2.StorageFile(part='p2', path='/f'), FakeContext()))
     assert (chunks[0].has_size, chunks[0].size) == (True, 3)
@@ -410,7 +410,7 @@ def test_servicer_copy(server, tmp_path):
         src=mtda_pb2.StorageFile(name='data', part='p2', path='/f'),
         dst=mtda_pb2.StorageFile(part='p1', path='/g')), FakeContext())
     assert (r.path, r.size) == ('/g', 3)
-    assert (fs(tmp_path, 'primary', 'p1') / 'g').read_bytes() == b'xyz'
+    assert (fs(tmp_path, 'default', 'p1') / 'g').read_bytes() == b'xyz'
 
 
 # -- client -------------------------------------------------------------------
@@ -421,7 +421,7 @@ class FakeImpl:
         self.data = data
 
     def storage_list(self, **kwargs):
-        return [('primary', 'fake', True), ('data', 'fake', False)]
+        return [('default', 'fake', True), ('data', 'fake', False)]
 
     def storage_copy_to(self, part, path, chunks, size=None, src_name=None,
                         owner=None, group=None, perms=None, name=None,
@@ -460,9 +460,9 @@ def test_client_upload(client, tmp_path):
     src = tmp_path / 'vmlinuz'
     src.write_bytes(b'kernel')
     copy, size = client.storage_copy(str(src), ':p1:/boot/', perms='0644')
-    assert copy == StoragePath('primary', 'p1', '/boot/vmlinuz')
+    assert copy == StoragePath('default', 'p1', '/boot/vmlinuz')
     assert size == 6
-    assert client._impl.calls == [('to', 'primary', 'p1', '/boot/', b'kernel',
+    assert client._impl.calls == [('to', 'default', 'p1', '/boot/', b'kernel',
                                    6, 'vmlinuz', None, None, '0644')]
 
 
@@ -553,7 +553,7 @@ def test_copy_over_grpc(server, write_config, tmp_path):
         data = os.urandom(3 * 1024 * 1024 + 7)
         src.write_bytes(data)
         assert client.storage_copy(str(src), ':p1:/') == \
-            (StoragePath('primary', 'p1', '/big'), len(data))
+            (StoragePath('default', 'p1', '/big'), len(data))
         assert client.storage_copy(':p1:/big', 'data:p2:/copy') == \
             (StoragePath('data', 'p2', '/copy'), len(data))
         out = tmp_path / 'out'

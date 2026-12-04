@@ -66,9 +66,9 @@ class FakeClient:
 
     def storage_list(self, session=None, details=False, **kwargs):
         if details:
-            return [('primary', 'usbf', True, True, False),
+            return [('default', 'usbf', True, True, False),
                     ('usb', 'usbf', False, False, True)]
-        return [('primary', 'usbf', True), ('usb', 'usbf', False)]
+        return [('default', 'usbf', True), ('usb', 'usbf', False)]
 
     def storage_status(self, name=None, session=None, **kwargs):
         if name == 'usb':
@@ -82,7 +82,7 @@ class FakeClient:
         return '0.49'
 
     def console_list(self, session=None, **kwargs):
-        return [('primary', 'usbf', True)]
+        return [('default', 'usbf', True)]
 
     def console_dump(self, name=None, session=None, **kwargs):
         return ''
@@ -453,7 +453,7 @@ def test_websocket_initializes_storage_list(mtda_www, make_handler):
     assert storage_list_msg is not None
     storages = storage_list_msg['storage-list']['storages']
     assert len(storages) == 2
-    assert storages[0]['name'] == 'primary'
+    assert storages[0]['name'] == 'default'
     assert storages[0]['default'] is True
     assert storages[0]['status'] == 'TARGET'
     assert storages[0]['cow'] is True
@@ -465,7 +465,7 @@ def test_websocket_initializes_storage_list(mtda_www, make_handler):
     assert storages[1]['hotplug'] is True
 
     default_msg = next((m for m in sent if 'storage-default' in m), None)
-    assert default_msg == {'storage-default': {'name': 'primary'}}
+    assert default_msg == {'storage-default': {'name': 'default'}}
 
     # the power of the target, as published by TARGET events
     assert {'TARGET': {'event': 'ON'}} in sent

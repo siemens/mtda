@@ -14,7 +14,10 @@ Configuration
 
 The configuration is checked when the agent starts: unknown sections,
 unknown options in ``[machine]``, subsystem sections without ``driver`` and
-sizes without a unit stop the agent from starting.
+sizes without a unit stop the agent from starting. The deprecated
+``[power]``, ``[console]`` and ``[storage]`` sections are read as
+``[power.default]``, ``[console.default]`` and ``[storage.default]`` with a
+warning; configuring both forms is an error.
 
 .. list-table::
    :header-rows: 1
@@ -25,8 +28,8 @@ sizes without a unit stop the agent from starting.
    * - ``variant = X`` (every subsystem section)
      - ``driver = X``
    * - ``[power]`` (one section)
-     - ``[power.<name>]``, one section per outlet. ``[power]`` itself is
-       invalid. New options: ``follow`` (default ``yes``), ``extern``
+     - ``[power.<name>]``, one section per outlet. ``[power]`` is
+       deprecated and read as ``[power.default]``. New options: ``follow`` (default ``yes``), ``extern``
        (default ``no``) and ``retries`` (default ``3``), see
        :doc:`config`.
    * - ``[power] variant=qemu`` / ``variant=docker``
@@ -39,8 +42,10 @@ sizes without a unit stop the agent from starting.
        ``follow=no`` and ``extern=yes`` for switched equipment, or
        ``[storage.<name>]`` for additional USB drives of QEMU.
    * - A single ``[console]`` / ``[storage]``
-     - Additional ``[console.<name>]`` / ``[storage.<name>]`` sections.
-       ``[console]`` and ``[storage]`` are the default instances.
+     - ``[console.<name>]`` / ``[storage.<name>]`` sections, the default
+       instances are ``[console.default]`` and ``[storage.default]``.
+       ``[console]`` and ``[storage]`` are deprecated and read as
+       ``[console.default]`` and ``[storage.default]``.
    * - ``[video] variant=mjpg_streamer``
      - Removed, use ``driver=ustreamer``.
    * - ``size = 32`` (GiB implied)
@@ -83,10 +88,10 @@ After::
     disk.0=/var/lib/mtda/ssd.img
     #disk.0.ephemeral=yes
 
-    [console]
+    [console.default]
     driver=qemu
 
-    [storage]
+    [storage.default]
     driver=qemu
 
 * ``machine`` is renamed to ``model``. ``memory`` needs a unit.
@@ -110,10 +115,10 @@ See ``configs/docker.ini`` for a complete example::
     base-image=debian
     command=bash
 
-    [console]
+    [console.default]
     driver=docker
 
-    [storage]
+    [storage.default]
     driver=docker
 
 The ``image`` setting of the old ``[power]`` section is now ``base-image``.
@@ -257,7 +262,8 @@ Checklist
 ---------
 
 #. Replace ``variant=`` with ``driver=``.
-#. Rename ``[power]`` to ``[power.<name>]``.
+#. Rename ``[power]``, ``[console]`` and ``[storage]`` to
+   ``[power.<name>]``, ``[console.default]`` and ``[storage.default]``.
 #. Move QEMU and Docker settings to ``[machine]`` (``machine`` to
    ``model``, ``storage.<n>`` to ``disk.<n>``, ``image`` to
    ``base-image``).

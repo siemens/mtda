@@ -25,7 +25,7 @@ def server(running_server):
     s = running_server
     attach_storage(s, FakeStorage(s.driver_ctx))
     attach_storage(s, FakeStorage(s.driver_ctx), 'data')
-    s.storage_services['primary'].location = CONSTS.STORAGE.ON_HOST
+    s.storage_services['default'].location = CONSTS.STORAGE.ON_HOST
     s.storage_services['data'].location = CONSTS.STORAGE.ON_TARGET
     return s
 
@@ -37,12 +37,12 @@ def _components(server):
 def test_drivers_listed(server):
     components = server.agent_status()
     assert [(c['kind'], c['name'], c['driver']) for c in components] == [
-        ('console', 'primary', 'fake'), ('storage', 'primary', 'fake'),
+        ('console', 'default', 'fake'), ('storage', 'default', 'fake'),
         ('storage', 'data', 'fake'), ('keyboard', None, 'fake')]
     states = {(c['kind'], c['name']): c['state'] for c in components}
-    assert states[('storage', 'primary')] == CONSTS.STORAGE.ON_HOST
+    assert states[('storage', 'default')] == CONSTS.STORAGE.ON_HOST
     assert states[('storage', 'data')] == CONSTS.STORAGE.ON_TARGET
-    assert states[('console', 'primary')] is None
+    assert states[('console', 'default')] is None
 
 
 def test_outlets_listed(make_server, fake_powers):
@@ -61,10 +61,10 @@ def test_outlets_listed(make_server, fake_powers):
 
 def test_storage_location_in_state(server):
     def state():
-        return _components(server)[('storage', 'primary')]['state']
+        return _components(server)[('storage', 'default')]['state']
 
     assert state() == 'HOST'
-    server.storage_services['primary'].location = 'TARGET'
+    server.storage_services['default'].location = 'TARGET'
     assert state() == 'TARGET'
 
 
@@ -206,8 +206,8 @@ def test_cli_agent_status():
 
 
 @pytest.mark.parametrize('component,label', [
-    ({'kind': 'console', 'name': CONSTS.DEFAULT_INSTANCE}, 'console'),
-    ({'kind': 'storage', 'name': 'storage'}, 'storage'),
+    ({'kind': 'console', 'name': CONSTS.DEFAULT_INSTANCE}, 'console.default'),
+    ({'kind': 'storage', 'name': 'storage'}, 'storage.default'),
     ({'kind': 'storage', 'name': 'data'}, 'storage.data'),
 ])
 def test_component_label(component, label):
