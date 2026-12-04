@@ -1001,9 +1001,14 @@ The following key bindings may be used to control MTDA from the interactive cons
  * ``Ctrl-a`` + ``l``: lock the target (forced: the calls of other sessions
    using the target are ended, with a warning naming them)
  * ``Ctrl-a`` + ``m``: switch to the next console
- * ``Ctrl-a`` + ``p``: toggle power on/off
+ * ``Ctrl-a`` + ``o``: toggle a power outlet on/off (with several outlets,
+   choose one with ``1``-``9`` from the list shown, any other key cancels)
+ * ``Ctrl-a`` + ``p``: toggle the target on/off (switches the outlets
+   configured with ``follow``)
  * ``Ctrl-a`` + ``q``: quit
- * ``Ctrl-a`` + ``s``: swap the shared storage device between the host and target
+ * ``Ctrl-a`` + ``s``: swap a shared storage device between the host and
+   target (the default storage, else the only one, else choose one as for
+   ``o``)
  * ``Ctrl-a`` + ``t``: toggle display of timestamps on the current console
  * ``Ctrl-a`` + ``u``: unlock the target
 

@@ -31,9 +31,10 @@ HELP = (
     "  i: print target info\r\n"
     "  l: lock target (ends the calls of other sessions)\r\n"
     "  m: switch to next console\r\n"
+    "  o: toggle power outlet on/off (choose one if several)\r\n"
     "  p: toggle target on/off\r\n"
     "  q: quit\r\n"
-    "  s: toggle storage between target/host\r\n"
+    "  s: toggle storage between target/host (choose one if no default)\r\n"
     "  t: toggle prefix console log with timestamp\r\n"
     "  u: unlock target\r\n"
     "\r\n"
@@ -109,6 +110,8 @@ class InteractiveConsole:
             self.lock()
         elif c == 'm':
             self.next_console()
+        elif c == 'o':
+            self.power_toggle()
         elif c == 'p':
             previous_status = client.target_status()
             client.target_toggle()
@@ -200,25 +203,77 @@ class InteractiveConsole:
             f"\r\n*** Console: {self.active} ***\r\n".encode("utf-8"))
         self.client.console_select(self.active)
 
+    def choose(self, label, entries):
+        """Name of the entry chosen with a key in a numbered list of the
+        (name, description) entries, shown as "<label>: 1) <description>
+        ...": the only entry without asking, None if cancelled."""
+        entries = entries[:9]
+        if len(entries) == 1:
+            return entries[0][0]
+        choices = '  '.join(f'{i}) {description}'
+                            for i, (_, description) in enumerate(entries, 1))
+        self.message(f"{label}: {choices}  (other key: cancel)")
+        c = self.client.console_getkey()
+        if isinstance(c, bytes):
+            c = c.decode("latin-1")
+        if c in [str(i) for i in range(1, len(entries) + 1)]:
+            return entries[int(c) - 1][0]
+        self.message(f"{label} cancelled")
+        return None
+
+    def storage_select(self):
+        """Name of the storage to swap: the default storage, else the one
+        chosen (see choose()), None if cancelled."""
+        storages = self.client.storage_list()
+        if not storages:
+            raise RuntimeError('no storage configured')
+        for name, _, default in storages:
+            if default:
+                return name
+        return self.choose("Storage swap",
+                           [(name, name) for name, _, _ in storages])
+
     def storage_swap(self):
-        """Swap the default storage, reporting failures (no default
+        """Swap a storage (see storage_select()), reporting failures (no
         storage, storage busy...) on the console instead of exiting."""
         client = self.client
         try:
-            previous_status, _, _ = client.storage_status()
-            client.storage_swap()
-            new_status, _, _ = client.storage_status()
+            name = self.storage_select()
+            if name is None:
+                return
+            previous_status, _, _ = client.storage_status(name=name)
+            client.storage_swap(name=name)
+            new_status, _, _ = client.storage_status(name=name)
         except Exception as e:
             message = describe(e)
             if message is None:
                 raise
-            client.console_print(f"\r\n*** {message} ***\r\n",
-                                 name=self.active)
+            self.message(message)
             return
         if new_status != previous_status:
-            client.console_print(
-                f"\r\n*** Storage now connected to {new_status} ***\r\n",
-                name=self.active)
+            self.message(f"Storage {name} now connected to {new_status}")
+
+    def power_toggle(self):
+        """Toggle a power outlet (chosen with choose()), reporting failures
+        on the console instead of exiting."""
+        client = self.client
+        try:
+            outlets = client.power_list()
+            if not outlets:
+                raise RuntimeError('no power outlet configured')
+            name = self.choose("Power toggle",
+                               [(name, f"{name} ({status})")
+                                for name, _, _, status in outlets])
+            if name is None:
+                return
+            status = client.power_toggle(name)
+        except Exception as e:
+            message = describe(e)
+            if message is None:
+                raise
+            self.message(message)
+            return
+        self.message(f"Power {name} now {status}")
 
     def pastebin(self):
         import requests
