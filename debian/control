@@ -19,7 +19,7 @@ X-Python3-Version: >= 3.7
 Package: mtda-service
 Architecture: all
 Multi-Arch: foreign
-Depends: mtda-common,
+Depends: mtda-common (= ${binary:Version}),
          dnsmasq-base,
          iptables,
          python3-daemon,
@@ -61,7 +61,7 @@ Description: Multi-Tenant Device Access
 Package: mtda-client
 Architecture: all
 Multi-Arch: foreign
-Depends: mtda-common,
+Depends: mtda-common (= ${binary:Version}),
          python3-boto3,
          python3-click,
          python3-requests,
@@ -135,7 +135,7 @@ Package: mtda-tv
 Architecture: all
 Multi-Arch: foreign
 Depends: mtda-assets,
-         mtda-common,
+         mtda-common (= ${binary:Version}),
          python3-tornado,
          ${misc:Depends}
 Description: multi-agent video grid for MTDA
