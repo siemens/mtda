@@ -56,7 +56,7 @@ allow_unsigned_uploads = 0
 EOF
 
 build_dir=$(readlink -f ${build_dir})
-for p in $(find ${build_dir}/tmp/deploy/isar-apt/ubuntu-${distro}-*/apt -maxdepth 6 -name '*.dsc')
+for p in $(find ${build_dir}/tmp/deploy/isar-apt/ubuntu-${distro}/apt -maxdepth 6 -name '*.dsc')
 do
     dir=$(dirname ${p})
     name=$(basename ${p})
