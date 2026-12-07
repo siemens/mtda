@@ -168,6 +168,8 @@ class RemoteConsole(ConsoleOutput):
                     except Exception:
                         pass
                     self._channel = None
+            if self.exiting:
+                return
             self._connection_event(f"{CONSTS.CONNECTION.RECONNECTING} {backoff}")
             time.sleep(backoff)
             backoff = min(backoff * 2, max_backoff)

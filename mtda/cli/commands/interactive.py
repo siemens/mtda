@@ -46,9 +46,11 @@ class InteractiveConsole:
     active console, keys typed after the prefix key are menu keys (see
     HELP)."""
 
-    def __init__(self, client, agent):
+    def __init__(self, client, agent, name=None):
         self.client = client
         self.agent = agent
+        # agent as shown to the user (e.g. the SSH host when tunnelling)
+        self.name = name or agent
         self.screen = ProgressOutput()
         self.consoles = []
         self.active = None
@@ -79,12 +81,16 @@ class InteractiveConsole:
                 prefix_key = pk.encode("utf-8") if isinstance(pk, str) else pk
 
         # Input loop
-        while self.exiting is False:
-            c = client.console_getkey()
-            if prefix_key is not None and c == prefix_key:
-                self.menu_key(client.console_getkey())
-            else:
-                client.console_send(c, True, name=self.active)
+        try:
+            while self.exiting is False:
+                c = client.console_getkey()
+                if prefix_key is not None and c == prefix_key:
+                    self.menu_key(client.console_getkey())
+                else:
+                    client.console_send(c, True, name=self.active)
+        finally:
+            # stop streaming before exiting (and closing the SSH tunnel)
+            client.console_remote(None, None)
 
         print("\r\nThank you for using MTDA!\r\n\r\n")
 
@@ -317,7 +323,7 @@ class InteractiveConsole:
         print("Host           : %s (%s)%30s\r" % (
               socket.gethostname(), __version__, ""))
         print("Remote         : %s (%s)%30s\r" % (
-              self.agent, remote_version, ""))
+              self.name, remote_version, ""))
         print(f"Prefix key:    : ctrl-{prefix_key} ('h' for help)\r")
         print(f"Session        : {session}\r")
         print("Target         : %-6s%s%s\r" % (tgt_status, locked, uptime))
@@ -361,5 +367,5 @@ class InteractiveConsole:
 @pass_context
 def console_interactive(ctx, name):
     """Open the device console for interactive use (default command)."""
-    InteractiveConsole(ctx.client, ctx.agent).run(name)
+    InteractiveConsole(ctx.client, ctx.agent, ctx.agent_id).run(name)
     return 0

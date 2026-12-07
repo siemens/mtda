@@ -343,6 +343,31 @@ def test_interactive_is_default_command(client, monkeypatch):
     assert runs[-1] == ('agent', 'ssh')
 
 
+def test_interactive_stops_streaming_on_exit(client):
+    # the stream is stopped before exiting (and closing the SSH tunnel)
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+    client.results.update(target_owner=(None, 0, None, False),
+                          console_getkey=b'x', console_send=interrupt)
+    console = interactive.InteractiveConsole(client, 'agent')
+    with pytest.raises(KeyboardInterrupt):
+        console.run()
+    names = [c[0] for c in client.calls]
+    assert names[-1] == 'console_remote'
+    assert client.calls[-1][1] == (None, None)
+
+
+def test_target_info_remote_name(client, capsys):
+    client.results.update(target_status='OFF', console_prefix_key='\x01',
+                          power_list=[], storage_list=[],
+                          storage_status=('HOST', False, 0),
+                          agent_version='0.49')
+    interactive.InteractiveConsole(client, 'localhost',
+                                   'mtda-home').target_info()
+    out = capsys.readouterr().out
+    assert 'Remote         : mtda-home (0.49)' in out
+
+
 def test_target_info_video_hint(client, capsys):
     client.results.update(target_status='OFF', console_prefix_key='\x01',
                           power_list=[], storage_list=[],
