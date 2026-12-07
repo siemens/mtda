@@ -56,7 +56,14 @@ allow_unsigned_uploads = 0
 EOF
 
 build_dir=$(readlink -f ${build_dir})
-for p in $(find ${build_dir}/tmp/deploy/isar-apt/ubuntu-${distro}/apt -maxdepth 6 -name '*.dsc')
+apt_dir=${build_dir}/tmp/deploy/isar-apt/ubuntu-${distro}/apt
+dsc_files=$(find ${apt_dir} -maxdepth 6 -name '*.dsc' 2>/dev/null || true)
+if [ -z "${dsc_files}" ]; then
+    echo "error: no source packages (.dsc) found in ${apt_dir}!" >&2
+    exit 3
+fi
+
+for p in ${dsc_files}
 do
     dir=$(dirname ${p})
     name=$(basename ${p})
