@@ -55,5 +55,11 @@ runs:
         GEMFURY_PUSH_TOKEN: ${{ inputs.token }}
       run: |
         while read -r p; do
-          curl --fail -F "package=@${p}" "https://${GEMFURY_PUSH_TOKEN}@${PUBLISH_URL}"
+          code=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+                      -F "package=@${p}" "https://${GEMFURY_PUSH_TOKEN}@${PUBLISH_URL}")
+          case "${code}" in
+            2??) echo "published ${p}" ;;
+            409) echo "::warning::${p##*/} already exists on Gemfury, skipping" ;;
+            *)   echo "::error::failed to publish ${p} (HTTP ${code})"; exit 1 ;;
+          esac
         done < <(find "${APT_DIR}" -name '*.deb' -print)
