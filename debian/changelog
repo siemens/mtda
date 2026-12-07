@@ -1,3 +1,15 @@
+mtda (0.49-2) testing; urgency=medium
+
+  [ Cedric Hombourger ]
+  * ci: fix isar-apt repository paths
+  * ci: run pull request workflows without requiring a label
+  * ci: factor out Isar apt package check and Gemfury publishing
+  * ci: fail PPA upload when no source packages are found
+  * ci: skip PPA packages that are already published
+  * ci: skip Gemfury packages that already exist
+
+ -- Cedric Hombourger <cedric.hombourger@siemens.com>  Mon, 07 Dec 2026 07:30:00 +0100
+
 mtda (0.49-1) testing; urgency=medium
 
   [ Anantha K R ]
