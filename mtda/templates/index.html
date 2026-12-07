@@ -245,7 +245,7 @@ SPDX-License-Identifier: MIT
       <span class="dev" id="mtda_version"></span>
       <div class="sep"></div>
       <span class="dev" id="mtda_status">Connecting...</span>
-      <span class="dev" id="vnc_status">Loading video</span>
+      <span class="dev" id="vnc_status" hidden>Loading video</span>
       <div class="sep"></div>
       <span class="label">Layout</span>
       <div class="presets" id="presets"></div>
@@ -761,25 +761,32 @@ SPDX-License-Identifier: MIT
       /* ---------------- video ---------------- */
       const ttyCtl = '<div class="tty">' + Array.from({ length: 8 }, (_, i) =>
         `<button data-tty="${i + 1}" title="Switch target to tty${i + 1} (Ctrl+Alt+F${i + 1})">${i + 1}</button>`).join('') + '</div>';
-      const videoTile = makeTile('video', 'Video', 'tv', { ctl: ttyCtl, bodyClass: 'black' });
-      videoTile.body.innerHTML = '<div id="video"></div>';
-      videoTile.el.querySelectorAll('[data-tty]').forEach(b => b.onclick = async () => {
-        if (!guard()) return;
-        flash(b);
-        try {
-          const resp = await sendKey(`<f${b.dataset.tty}>`, { ctrl: true, alt: true });
-          if (resp.ok) {
-            videoTile.el.querySelectorAll('[data-tty]').forEach(o => o.classList.toggle('active', o === b));
+      // the tile is only created once the agent reports a video
+      function create_video() {
+        if (tiles.video) {
+          return null;
+        }
+        const videoTile = makeTile('video', 'Video', 'tv', { ctl: ttyCtl, bodyClass: 'black' });
+        videoTile.body.innerHTML = '<div id="video"></div>';
+        videoTile.el.querySelectorAll('[data-tty]').forEach(b => b.onclick = async () => {
+          if (!guard()) return;
+          flash(b);
+          try {
+            const resp = await sendKey(`<f${b.dataset.tty}>`, { ctrl: true, alt: true });
+            if (resp.ok) {
+              videoTile.el.querySelectorAll('[data-tty]').forEach(o => o.classList.toggle('active', o === b));
+            }
+          } catch (err) {
+            toast('keyboard-input request failed: ' + err);
           }
-        } catch (err) {
-          toast('keyboard-input request failed: ' + err);
-        }
-      });
-      $('video').addEventListener('pointerdown', () => {
-        if (isInputBlocked()) {
-          showInputLockedNotice();
-        }
-      });
+        });
+        $('video').addEventListener('pointerdown', () => {
+          if (isInputBlocked()) {
+            showInputLockedNotice();
+          }
+        });
+        return videoTile;
+      }
 
       const specialKeys = {
         'Escape': '<esc>',
@@ -812,9 +819,12 @@ SPDX-License-Identifier: MIT
       // the target is locked by another key, vnc.js remembers the stream
       // and only connects once the video is resumed
       function video_info(info) {
-        if (info.format) {
-          vnc_load();
+        if (!info.format) return;
+        if (create_video()) {
+          tiles_changed();
         }
+        $('vnc_status').hidden = false;
+        vnc_load();
       }
 
       /* ---------------- consoles ---------------- */
@@ -854,8 +864,9 @@ SPDX-License-Identifier: MIT
         return consoles[name];
       }
 
-      // a preset not changed by the user picks up new consoles
-      function consoles_changed() {
+      // a preset not changed by the user picks up new tiles (consoles,
+      // video)
+      function tiles_changed() {
         if (preset >= 0) {
           applyPreset(preset);
         } else {
@@ -867,14 +878,14 @@ SPDX-License-Identifier: MIT
         let added = false;
         data.consoles.forEach((name) => { added = !!create_console(name) || added; });
         if (added) {
-          consoles_changed();
+          tiles_changed();
         }
       }
 
       function console_output(data) {
         if (data.name && data.output != null) {
           if (create_console(data.name)) {
-            consoles_changed();
+            tiles_changed();
           }
           const bytes = Uint8Array.from(
               atob(data.output), (character) => character.charCodeAt(0));
