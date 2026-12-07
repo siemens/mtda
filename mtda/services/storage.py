@@ -111,11 +111,15 @@ class StorageService(InstanceService):
     their exports included. Sessions using the storage concurrently get
     concurrent driver calls.
 
-    A storage that cannot be hotplugged (see the "hotplug" setting) may
-    only be used while the target is off: its operations fail otherwise
-    (see _check_power()). It is attached to the target before the target
-    is powered on: the mount of the agent is then unmounted and the write
-    of an image stopped, exports and copies in progress break. A storage
+    A storage following the target (see the "follow" setting, the
+    default) is attached to the target before the target is powered on
+    and switched back to the host after it was powered off (by MTDA, but
+    not by the power off of the start of the agent); a storage not
+    following it is left where it is. A storage that cannot be hotplugged
+    (see the "hotplug" setting) may only be used while the target is off:
+    its operations fail otherwise (see _check_power()), the mount of the
+    agent is unmounted and the write of an image stopped before the
+    target is powered on, exports and copies in progress break. A storage
     that can be hotplugged may always be used.
 
     The partitions mounted on the agent (mount()) are shared by all the
@@ -139,6 +143,10 @@ class StorageService(InstanceService):
         self._location = CONSTS.STORAGE.UNKNOWN
         self.writer = None
         self._hotplug = None
+        self._follow = True
+        # whether the target was powered on or off by the agent since it
+        # started: the power off of its start leaves the storage as is
+        self._powered = False
         # the partitions mounted on the agent (an AgentMount), None if not
         # mounted: _mount_lock keeps two mount() calls from attaching the
         # storage twice
@@ -168,9 +176,13 @@ class StorageService(InstanceService):
 
     def load_config(self, parser):
         self._hotplug = None
+        self._follow = True
         if self.driver is None:
             return
         self.debug(3, "storage.load_config()")
+
+        self._follow = parser.getboolean(self.section, 'follow',
+                                         fallback=True)
 
         # may only enable hotplugging if the driver supports it
         hotplug = parser.getboolean(self.section, 'hotplug', fallback=None)
@@ -185,6 +197,7 @@ class StorageService(InstanceService):
         self.writer = AsyncImageWriter(self.server, self.driver, service=self)
 
     def start(self):
+        self._powered = False
         if self.driver is not None:
             status = self.driver.status()
             if status in (CONSTS.STORAGE.ON_HOST, CONSTS.STORAGE.ON_TARGET):
@@ -213,6 +226,12 @@ class StorageService(InstanceService):
         return (self.driver.supports_hotplug() is True and
                 self.driver.hotplug_by_default() is True)
 
+    def follow(self):
+        """Whether the storage follows the target: attached to it before
+        it is powered on, switched back to the host after it was powered
+        off."""
+        return self._follow
+
     def _check_power(self):
         """Raise RuntimeError if the storage may not be used: there is no
         storage device or it cannot be hotplugged and the target is not
@@ -236,18 +255,43 @@ class StorageService(InstanceService):
         super().before_target_start()
 
     def _attach_before_start(self):
-        """A storage that cannot be hotplugged is given to the target: its
-        mount on the agent is unmounted, the write of an image stopped.
-        Raises PowerError if it could not be attached to the target."""
-        if self.driver is None or self.hotplug():
+        """Prepare the storage for the power on of the target: one that
+        cannot be hotplugged is released by the agent (its mount unmounted,
+        the write of an image stopped), one following the target is
+        attached to it, others are left where they are. Raises PowerError
+        if it could not be attached to the target."""
+        if self.driver is None:
             return
-        self.unmount()
-        self._close_driver()
-        if self.location == CONSTS.STORAGE.ON_TARGET:
+        if not self.hotplug():
+            self.unmount()
+            self._close_driver()
+        if not self.follow() or self.location == CONSTS.STORAGE.ON_TARGET:
             return
         if self._attach_to(CONSTS.STORAGE.ON_TARGET) is not True:
             raise PowerError(f'cannot power on: shared {self.what()} could '
                              'not be attached to the target')
+
+    def after_target_stop(self):
+        self._detach_after_stop()
+        super().after_target_stop()
+
+    def _detach_after_stop(self):
+        """Switch a storage following the target back to the host once the
+        target was powered off (not by the start of the agent: the storage
+        is left where it was found). Raises PowerError if it could not
+        be."""
+        if self.driver is None or not self.follow() or not self._powered:
+            return
+        if self.location == CONSTS.STORAGE.ON_HOST:
+            return
+        if self._attach_to(CONSTS.STORAGE.ON_HOST) is not True:
+            raise PowerError(f'shared {self.what()} could not be switched '
+                             'back to the host')
+
+    def target_changed(self, status):
+        # the power on or off by the agent ended (its start included)
+        self._powered = True
+        super().target_changed(status)
 
     def on_target_start(self):
         self._check_medium()

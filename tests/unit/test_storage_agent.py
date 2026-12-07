@@ -39,9 +39,11 @@ def server(make_server, fake_nbd):
 
 @pytest.fixture
 def hotplug(make_server, fake_nbd):
-    """A started server with fake power and a hotplugged storage."""
+    """A started server with fake power and a hotplugged storage not
+    following the target."""
     s = make_storage_server(make_server)
     s.storage_service.driver.hotplug = True
+    s.storage_service._follow = False
     assert run_with_timeout(s.start) is True
     yield s
     s.stop()
@@ -503,6 +505,19 @@ def test_hotplug_storage_kept_on_power_on(hotplug, fake_nbd):
     assert run_with_timeout(s.target_off) is True
 
 
+def test_mount_released_on_power_on_without_follow(server, fake_nbd):
+    """A storage that cannot be hotplugged is unmounted at power on, even
+    if it does not follow the target (it stays on the host)."""
+    s = server
+    s.storage_service._follow = False
+    s.storage_mount(session=OWNER)
+    assert s.target_on() is True
+    assert s.storage_service._mount is None
+    assert storage_location(s) == CONSTS.STORAGE.ON_HOST
+    assert run_with_timeout(s.target_off) is True
+    assert storage_location(s) == CONSTS.STORAGE.ON_HOST
+
+
 def test_target_lock_keeps_mount(server, fake_nbd):
     """The mount of the agent is not a call of a session: it is kept when
     another session locks the target."""
@@ -601,6 +616,7 @@ def test_events_published_once(server, fake_nbd):
         'STORAGE default HOST',
         'STORAGE default TARGET',
         'TARGET ON',
+        'STORAGE default HOST',
         'TARGET OFF']
 
 
@@ -677,10 +693,11 @@ def test_power_on_raising_to_target(server, fake_nbd, monkeypatch, capsys):
     assert s.storage_to_host() is True
     monkeypatch.setattr(s.storage_service.driver, 'to_target',
                         failing([], 'to_target'))
-    # the start fails: the target is stopped again
+    # the start fails: the target is stopped again, the storage switched
+    # back to the host
     assert s.target_on() is False
     assert s.target_status() == CONSTS.POWER.OFF
-    assert storage_location(s) == CONSTS.STORAGE.UNKNOWN
+    assert storage_location(s) == CONSTS.STORAGE.ON_HOST
     assert 'cannot switch storage to target: to_target failed' in \
         capsys.readouterr().err
 
