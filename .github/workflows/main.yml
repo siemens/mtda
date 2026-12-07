@@ -94,7 +94,7 @@ jobs:
           GEMFURY_PUSH_TOKEN: ${{ secrets.GEMFURY_PUSH_TOKEN }}
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          find build/tmp/deploy/isar-apt/mtda-bookworm-* -name '*.deb' -print | while read p; do
+          find build/tmp/deploy/isar-apt/mtda-bookworm/apt -name '*.deb' -print | while read p; do
             curl -F package=@${p} https://{$GEMFURY_PUSH_TOKEN}@push.fury.io/mtda/;
           done
       - name: Publish Debian trixie packages to Gemfury
@@ -102,7 +102,7 @@ jobs:
           GEMFURY_PUSH_TOKEN: ${{ secrets.GEMFURY_TRIXIE_PUSH_TOKEN }}
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          find build/tmp/deploy/isar-apt/mtda-trixie-* -name '*.deb' -print | while read p; do
+          find build/tmp/deploy/isar-apt/mtda-trixie/apt -name '*.deb' -print | while read p; do
             curl -F package=@${p} https://{$GEMFURY_PUSH_TOKEN}@push.fury.io/mtda-trixie/;
           done
       - name: Import GPG key
