@@ -61,11 +61,21 @@ jobs:
         run: |
           ./kas-container build kas/ci/full-bookworm.yml
           sudo rm -rf --one-file-system build/tmp/work
+      - name: Check Debian bookworm packages
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        uses: ./.github/actions/isar-apt-debs
+        with:
+          distro: mtda-bookworm
       - name: Build Full CI targets for trixie
         if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
         run: |
           ./kas-container build kas/ci/full-trixie.yml
           sudo rm -rf --one-file-system build/tmp/work
+      - name: Check Debian trixie packages
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        uses: ./.github/actions/isar-apt-debs
+        with:
+          distro: mtda-trixie
       - name: Build Full CI targets for noble
         if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
         run: |
@@ -89,21 +99,19 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish Debian bookworm packages to Gemfury
-        env:
-          GEMFURY_PUSH_TOKEN: ${{ secrets.GEMFURY_PUSH_TOKEN }}
         if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          find build/tmp/deploy/isar-apt/mtda-bookworm/apt -name '*.deb' -print | while read p; do
-            curl -F package=@${p} https://{$GEMFURY_PUSH_TOKEN}@push.fury.io/mtda/;
-          done
+        uses: ./.github/actions/isar-apt-debs
+        with:
+          distro: mtda-bookworm
+          publish-url: push.fury.io/mtda/
+          token: ${{ secrets.GEMFURY_PUSH_TOKEN }}
       - name: Publish Debian trixie packages to Gemfury
-        env:
-          GEMFURY_PUSH_TOKEN: ${{ secrets.GEMFURY_TRIXIE_PUSH_TOKEN }}
         if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          find build/tmp/deploy/isar-apt/mtda-trixie/apt -name '*.deb' -print | while read p; do
-            curl -F package=@${p} https://{$GEMFURY_PUSH_TOKEN}@push.fury.io/mtda-trixie/;
-          done
+        uses: ./.github/actions/isar-apt-debs
+        with:
+          distro: mtda-trixie
+          publish-url: push.fury.io/mtda-trixie/
+          token: ${{ secrets.GEMFURY_TRIXIE_PUSH_TOKEN }}
       - name: Import GPG key
         if: startsWith(github.ref, 'refs/tags/v')
         id: import_gpg

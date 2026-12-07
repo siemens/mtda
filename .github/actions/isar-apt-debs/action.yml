@@ -1,0 +1,59 @@
+# ---------------------------------------------------------------------------
+# Check that Isar produced packages and optionally publish them to Gemfury
+# ---------------------------------------------------------------------------
+#
+# This software is a part of MTDA.
+# Copyright (C) 2026 Siemens AG
+#
+# ---------------------------------------------------------------------------
+# SPDX-License-Identifier: MIT
+# ---------------------------------------------------------------------------
+
+name: 'Isar apt packages'
+description: 'Check for .deb files in the Isar apt repository and optionally publish them'
+inputs:
+  distro:
+    description: 'Isar distribution (e.g. mtda-bookworm, mtda-trixie)'
+    required: true
+  build-dir:
+    description: 'kas build directory'
+    default: 'build'
+  publish-url:
+    description: 'Gemfury repository URL without scheme (e.g. push.fury.io/mtda/); packages are not published when empty'
+    default: ''
+  token:
+    description: 'Gemfury push token'
+    default: ''
+outputs:
+  path:
+    description: 'Directory of the Isar apt repository'
+    value: ${{ steps.check.outputs.path }}
+runs:
+  using: "composite"
+  steps:
+    - name: Check packages in Isar apt repository
+      id: check
+      shell: bash
+      env:
+        DISTRO: ${{ inputs.distro }}
+        BUILD_DIR: ${{ inputs.build-dir }}
+      run: |
+        dir="${BUILD_DIR}/tmp/deploy/isar-apt/${DISTRO}/apt"
+        echo "path=${dir}" >> "${GITHUB_OUTPUT}"
+        if [ -z "$(find "${dir}" -name '*.deb' -print -quit 2>/dev/null)" ]; then
+          echo "::error::no .deb files found in ${dir}"
+          ls -d "${BUILD_DIR}"/tmp/deploy/isar-apt/* || true
+          exit 1
+        fi
+        find "${dir}" -name '*.deb' -print
+    - name: Publish packages to Gemfury
+      if: inputs.publish-url != ''
+      shell: bash
+      env:
+        APT_DIR: ${{ steps.check.outputs.path }}
+        PUBLISH_URL: ${{ inputs.publish-url }}
+        GEMFURY_PUSH_TOKEN: ${{ inputs.token }}
+      run: |
+        while read -r p; do
+          curl --fail -F "package=@${p}" "https://${GEMFURY_PUSH_TOKEN}@${PUBLISH_URL}"
+        done < <(find "${APT_DIR}" -name '*.deb' -print)
