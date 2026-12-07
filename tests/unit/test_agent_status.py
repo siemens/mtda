@@ -47,8 +47,7 @@ def test_drivers_listed(server):
 
 def test_outlets_listed(make_server, fake_powers):
     s = make_server('[power.psu]\ndriver = fake\n'
-                    '[power.probe]\ndriver = fake\nfollow = no\n'
-                    'extern = yes\n')
+                    '[power.probe]\ndriver = fake\nfollow = no\n')
     assert s.start() is True
     s.power_services['probe'].driver.state = CONSTS.POWER.ON
     s.machine.power.refresh()

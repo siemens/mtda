@@ -126,8 +126,8 @@ class MachinePower:
     The backend of virtual machines (qemu, docker) switches the target.
     The listeners may power it as well (e.g. the power outlets of physical
     machines): the power status of the target is derived from the status
-    of the backend and of the board outlets (power outlets that are not
-    extern, see _board_statuses() and mtda.state.target_status()). A
+    of the backend and of the board outlets (power outlets following the
+    target, see _board_statuses() and mtda.state.target_status()). A
     physical machine without board outlets cannot be powered: it is
     assumed on.
 
@@ -196,11 +196,12 @@ class MachinePower:
         return self.backend.supports_power is True
 
     def _board_outlets(self):
-        """Services of the board outlets (power outlets that are not
-        extern): they power the target."""
+        """Services of the board outlets (power outlets following the
+        target): they power the target. Outlets not following it are
+        switched by hand only and do not count for its power status."""
         services = getattr(self.server, 'power_services', {})
         return [service for service in services.values()
-                if not service.extern]
+                if service.follow]
 
     def _board_statuses(self):
         """Statuses the power status of the target is derived from (see
