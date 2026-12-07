@@ -531,6 +531,110 @@ def test_image_written_through_nbd(monkeypatch, tmp_path, fmt, through_nbd):
     assert events == expected
 
 
+class FixedSizeHandle:
+    """Handle of a medium of a fixed size (as a device): data cannot be
+    skipped or written past its end."""
+
+    def __init__(self, path, size, error=None):
+        self.file = open(path, 'r+b')
+        self.size = size
+        self.error = error
+
+    def tell(self):
+        return self.file.tell()
+
+    def fileno(self):
+        return self.file.fileno()
+
+    def seek(self, offset, whence=0):
+        import errno
+        import io
+        if whence == io.SEEK_CUR and self.tell() + offset > self.size:
+            raise OSError(errno.EINVAL, 'Invalid argument')
+        return self.file.seek(offset, whence)
+
+    def write(self, data):
+        import errno
+        if self.error is not None:
+            raise OSError(self.error, os.strerror(self.error))
+        if self.tell() + len(data) > self.size:
+            raise OSError(errno.ENOSPC, 'No space left on device')
+        return self.file.write(data)
+
+    def close(self):
+        self.file.close()
+
+
+def _image_driver(tmp_path, size):
+    """Image driver writing to a medium of size bytes."""
+    from mtda.storage.helpers import image
+    medium = tmp_path / 'medium'
+    medium.write_bytes(b'\0' * size)
+
+    class Driver(image.Image):
+        driver = 'test'
+
+        def configure(self, conf):
+            pass
+
+        def probe(self):
+            return True
+
+        def supports_hotplug(self):
+            return False
+
+        def to_host(self):
+            return True
+
+        def to_target(self):
+            return True
+
+        def _status(self):
+            return None
+
+    driver = Driver(FakeServer())
+    driver.handle = FixedSizeHandle(medium, size)
+    return driver
+
+
+def _bmap(image_size, ranges, blksize=4):
+    return {'BlockSize': blksize, 'ImageSize': image_size,
+            'MappedBlocksCount': sum(last - first + 1
+                                     for first, last in ranges),
+            'ChecksumType': 'none',
+            'BlockMap': [{'first': first, 'last': last, 'chksum': None}
+                         for first, last in ranges]}
+
+
+def test_image_larger_than_medium(tmp_path):
+    from mtda.storage.helpers.image import ImageTooLargeError
+    driver = _image_driver(tmp_path, 8)
+    assert driver.write(b'12345678') == 8
+    with pytest.raises(ImageTooLargeError,
+                       match=r'^image larger than the shared storage '
+                             r'\(8 bytes\)$'):
+        driver.write(b'9')
+
+
+def test_image_with_bmap_larger_than_medium(tmp_path):
+    # the skip of unmapped blocks past the end of the medium fails
+    from mtda.storage.helpers.image import ImageTooLargeError
+    driver = _image_driver(tmp_path, 8)
+    driver.setBmap(_bmap(16, [(0, 0), (3, 3)]))
+    with pytest.raises(ImageTooLargeError,
+                       match='image larger than the shared storage'):
+        driver.write(b'1234' + b'\0' * 8 + b'5678')
+
+
+def test_image_write_error_within_medium(tmp_path):
+    import errno
+    driver = _image_driver(tmp_path, 8)
+    driver.handle.error = errno.EIO
+    with pytest.raises(OSError) as e:
+        driver.write(b'1234')
+    assert e.value.errno == errno.EIO
+
+
 def test_resolve_user(monkeypatch):
     monkeypatch.setattr(blockdev.pwd, 'getpwnam',
                         lambda name: SimpleNamespace(pw_uid=1001)

@@ -37,6 +37,8 @@ class AsyncImageWriter:
         self._blksz = CONSTS.WRITER.WRITE_SIZE
         self._exiting = False
         self._failed = False
+        # why the last write failed (None if it did not or for no reason)
+        self._fail_reason = None
         self._session = None
         self._size = 0
         self._socket = None
@@ -104,6 +106,12 @@ class AsyncImageWriter:
         the service yet)."""
         return self._writing
 
+    @property
+    def fail_reason(self):
+        """Why the last write failed, None if it did not or for no known
+        reason."""
+        return self._fail_reason
+
     def flush(self, size):
         self.mtda.debug(3, "mtda.storage.writer.flush()")
 
@@ -125,6 +133,7 @@ class AsyncImageWriter:
         self._size = size
         self._stream = stream
         self._exiting = False
+        self._fail_reason = None
         self._zdec = None
         self._written = 0
         self._seeked = 0
@@ -279,6 +288,7 @@ class AsyncImageWriter:
         self._receiving = False
         if self._failed and self._exiting and not fail_reason:
             fail_reason = "aborted"
+        self._fail_reason = (fail_reason or None) if self._failed else None
 
         if self._stream:
             self._stream.close()

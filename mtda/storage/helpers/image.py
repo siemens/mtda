@@ -10,6 +10,7 @@
 # ---------------------------------------------------------------------------
 
 # System imports
+import errno
 import hashlib
 import io
 import os
@@ -66,6 +67,11 @@ class BmapWriteError(OSError):
     """
     base-class for all bmap-related errors
     """
+    pass
+
+
+class ImageTooLargeError(OSError):
+    """The image does not fit on the medium it is written to."""
     pass
 
 
@@ -213,7 +219,7 @@ class Image(StorageController):
                     result = self._write_with_bmap(data)
                 else:
                     # No bmap
-                    result = self.handle.write(data)
+                    result = self._write_data(data)
                     self.notify_write(size=len(data))
 
         self.ctx.debug(3, f"storage.helpers.image.write(): {str(result)}")
@@ -249,7 +255,7 @@ class Image(StorageController):
                 nbytes = min(remaining,
                              (cur_range["first"] - writtenBlocks)
                              * blksize - self.overlap)
-                self.handle.seek(nbytes, io.SEEK_CUR)
+                self._seek_forward(nbytes)
                 self.notify_write(seek=nbytes, mapped=self.mappedBytes)
             self.writtenBytes += nbytes
             self.overlap = self.writtenBytes % blksize
@@ -279,5 +285,34 @@ class Image(StorageController):
     def _write_with_chksum(self, data):
         if self.rangeChkSum:
             self.rangeChkSum.update(data)
-        result = self.handle.write(data)
+        result = self._write_data(data)
         return result
+
+    def _write_data(self, data):
+        end = self.handle.tell() + len(data)
+        try:
+            return self.handle.write(data)
+        except OSError as e:
+            raise self._write_error(e, end) from e
+
+    def _seek_forward(self, nbytes):
+        end = self.handle.tell() + nbytes
+        try:
+            self.handle.seek(nbytes, io.SEEK_CUR)
+        except OSError as e:
+            raise self._write_error(e, end) from e
+
+    def _write_error(self, error, end):
+        """Error to report for error, raised writing or skipping data up to
+        end: the image is larger than the medium if end is past the end of
+        the medium (a device, regular files grow), error otherwise."""
+        if error.errno not in (errno.EINVAL, errno.ENOSPC, errno.EFBIG):
+            return error
+        try:
+            size = os.lseek(self.handle.fileno(), 0, os.SEEK_END)
+        except OSError:
+            return error
+        if end <= size:
+            return error
+        return ImageTooLargeError('image larger than the shared storage '
+                                  f'({size} bytes)')

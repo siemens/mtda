@@ -770,7 +770,8 @@ def test_failed_write(server, fake_nbd, monkeypatch):
     s.storage_to_host()
     events = storage_events(s)
     s.storage_open(4, session=OWNER)
-    assert end_of_write(s, b'data') is False
+    with pytest.raises(RuntimeError, match='^disk full$'):
+        end_of_write(s, b'data')
     assert s.storage_status()[1] is False
     assert events[-2:] == ['default WRITING', 'default CORRUPTED disk full']
     s.storage_close(session=OWNER)
@@ -864,7 +865,8 @@ def test_failed_write_closed(server, fake_nbd, monkeypatch):
     writable(s, monkeypatch, failing_write)
     s.storage_to_host()
     s.storage_open(4, session=OWNER)
-    assert end_of_write(s, b'data') is False
+    with pytest.raises(RuntimeError, match='disk full'):
+        end_of_write(s, b'data')
     assert s.storage_service._write is None
     s.storage_open(4, session=OTHER)
     assert s.storage_close(session=OTHER) is True

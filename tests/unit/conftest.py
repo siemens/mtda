@@ -752,13 +752,23 @@ def _fake_gadget(gadget, log, installs=True):
 
 
 def run_with_timeout(func, timeout=5):
-    """Run func in a thread, fail instead of hanging on a deadlock."""
+    """Run func in a thread, fail instead of hanging on a deadlock (what
+    func raises is raised)."""
     result = []
-    thread = threading.Thread(target=lambda: result.append(func()),
-                              daemon=True)
+    errors = []
+
+    def run():
+        try:
+            result.append(func())
+        except BaseException as e:
+            errors.append(e)
+
+    thread = threading.Thread(target=run, daemon=True)
     thread.start()
     thread.join(timeout)
     assert not thread.is_alive(), 'deadlock'
+    if errors:
+        raise errors[0]
     return result[0]
 
 

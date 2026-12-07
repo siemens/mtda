@@ -481,6 +481,9 @@ class StorageService(InstanceService):
         return result
 
     def flush(self, size, session=None):
+        """Wait for the end of the write of the image (size bytes were
+        sent): returns whether it was written, raises RuntimeError with the
+        reason if it failed for a known one."""
         self.debug(3, f"storage.flush({size})")
 
         self.ping(session)
@@ -488,6 +491,8 @@ class StorageService(InstanceService):
             result = False
         else:
             result = self.writer.flush(size)
+            if result is False and self.writer.fail_reason:
+                raise RuntimeError(self.writer.fail_reason)
 
         self.debug(3, f"storage.flush(): {result}")
         return result
