@@ -1083,30 +1083,30 @@ class Client:
         # another transfer may be on-going
         self.storage_open(file.size, name=name)
 
-        # Automatically discover the bmap file
-        bmap = None
-        image_path = file.path()
-        image_size = None
-        while True:
-            bmap_path = image_path + '.bmap'
-            try:
-                bmap = file.bmap(bmap_path)
-                if bmap is not None:
-                    bmap = SafeXml.fromstring(bmap)
-                    print(f"Discovered bmap file '{bmap_path}'")
-                    bmapDict = BmapUtils.parseBmap(bmap, bmap_path)
-                    self._impl.storage_bmap_dict(bmapDict, name=name,
-                                                 session=session)
-                    image_size = bmapDict['ImageSize']
-                    break
-            except Exception:
-                pass
-            image_path, ext = os.path.splitext(image_path)
-            if ext == "":
-                print("No bmap file found at location of image")
-                break
-
         try:
+            # Automatically discover the bmap file
+            bmap = None
+            image_path = file.path()
+            image_size = None
+            while True:
+                bmap_path = image_path + '.bmap'
+                try:
+                    bmap = file.bmap(bmap_path)
+                    if bmap is not None:
+                        bmap = SafeXml.fromstring(bmap)
+                        print(f"Discovered bmap file '{bmap_path}'")
+                        bmapDict = BmapUtils.parseBmap(bmap, bmap_path)
+                        self._impl.storage_bmap_dict(bmapDict, name=name,
+                                                     session=session)
+                        image_size = bmapDict['ImageSize']
+                        break
+                except Exception:
+                    pass
+                image_path, ext = os.path.splitext(image_path)
+                if ext == "":
+                    print("No bmap file found at location of image")
+                    break
+
             # Prepare for download/copy
             file.prepare(self._data, image_size)
 
@@ -1116,8 +1116,6 @@ class Client:
             # Wait for background writes to complete
             file.flush()
 
-        except Exception:
-            raise
         finally:
             # Storage may be closed now
             self.storage_close(name=name)
