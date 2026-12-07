@@ -161,7 +161,6 @@ const Keyboard = {
 
           keyElement.addEventListener("click", () => {
             this.close();
-            this._triggerEvent("onclose");
           });
           break;
 
@@ -237,18 +236,30 @@ const Keyboard = {
     }
   },
 
+  isOpen() {
+    return !!(this.elements.main && !this.elements.main.classList.contains("keyboard--hidden"));
+  },
+
   open(initialValue, oninput, onclose) {
     this.properties.value = initialValue || "";
     this.eventHandlers.oninput = oninput;
     this.eventHandlers.onclose = onclose;
-    this.elements.main.classList.remove("keyboard--hidden");
+    if (this.elements.main) {
+      this.elements.main.classList.remove("keyboard--hidden");
+    }
   },
 
   close() {
+    const wasOpen = this.isOpen();
     this.properties.value = "";
-    this.eventHandlers.oninput = oninput;
-    this.eventHandlers.onclose = onclose;
-    this.elements.main.classList.add("keyboard--hidden");
+    if (this.elements.main) {
+      this.elements.main.classList.add("keyboard--hidden");
+    }
+    if (wasOpen) {
+      this._triggerEvent("onclose");
+    }
+    this.eventHandlers.oninput = null;
+    this.eventHandlers.onclose = null;
   }
 };
 

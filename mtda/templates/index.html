@@ -2658,12 +2658,23 @@ SPDX-License-Identifier: MIT
 
       /* ---------------- bar buttons ---------------- */
       $('s-lock').onclick = () => reveal('control');
+      function syncKbdButton() {
+        const open = typeof Keyboard !== 'undefined' && Keyboard.isOpen && Keyboard.isOpen();
+        $('s-kbd').classList.toggle('active', !!open);
+        $('s-kbd').title = open ? 'Hide virtual keyboard' : 'Virtual keyboard';
+      }
       $('s-kbd').onclick = () => {
+        if (typeof Keyboard !== 'undefined' && Keyboard.isOpen && Keyboard.isOpen()) {
+          Keyboard.close();
+          syncKbdButton();
+          return;
+        }
         if (!guard()) return;
         Keyboard.open('', function(data) {
           if (!guard()) return;
           sendKey(data).catch(err => console.error('keyboard-input failed', err));
-        }, '');
+        }, syncKbdButton);
+        syncKbdButton();
       };
       $('s-api').onclick = () => window.open(window.MTDA_BASE + 'api/swagger', '_blank');
 
