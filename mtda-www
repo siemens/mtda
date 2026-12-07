@@ -292,7 +292,7 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
             storages = mtda.storage_list(details=True, session=session)
             storage_list = []
             default_storage = None
-            for name, driver, default, cow, hotplug in storages:
+            for name, driver, default, cow, hotplug, follow in storages:
                 try:
                     status, writing, _ = mtda.storage_status(name=name, session=session)
                 except Exception as e:
@@ -306,6 +306,7 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
                     "writing": bool(writing),
                     "cow": bool(cow),
                     "hotplug": bool(hotplug),
+                    "follow": bool(follow),
                 })
                 if default:
                     default_storage = name

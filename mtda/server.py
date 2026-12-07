@@ -489,16 +489,19 @@ class Server:
         """(name, driver, default) of the configured storages in
         configuration order, default being True for the storage used when
         no name is given. With details, (name, driver, default, cow,
-        hotplug), cow telling whether the storage has a copy-on-write layer
-        (changes committed or rolled back with
-        storage_commit/storage_rollback) and hotplug whether it may be used
-        while the target is on."""
+        hotplug, follow), cow telling whether the storage has a copy-on-write
+        layer (changes committed or rolled back with
+        storage_commit/storage_rollback), hotplug whether it may be used
+        while the target is on and follow whether it is attached to the
+        target before power-on and switched back to the host after
+        power-off."""
         storages = self._instance_list('storage', session)
         if not details:
             return storages
         return [(name, driver, default,
                  bool(self.storage_services[name].driver.has_cow()),
-                 bool(self.storage_services[name].hotplug()))
+                 bool(self.storage_services[name].hotplug()),
+                 bool(self.storage_services[name].follow()))
                 for name, driver, default in storages]
 
     def storage_mount(self, part=None, readonly=False, session=None,

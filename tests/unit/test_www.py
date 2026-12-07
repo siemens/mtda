@@ -66,8 +66,8 @@ class FakeClient:
 
     def storage_list(self, session=None, details=False, **kwargs):
         if details:
-            return [('default', 'usbf', True, True, False),
-                    ('usb', 'usbf', False, False, True)]
+            return [('default', 'usbf', True, True, False, True),
+                    ('usb', 'usbf', False, False, True, False)]
         return [('default', 'usbf', True), ('usb', 'usbf', False)]
 
     def storage_status(self, name=None, session=None, **kwargs):
@@ -458,12 +458,14 @@ def test_websocket_initializes_storage_list(mtda_www, make_handler):
     assert storages[0]['status'] == 'TARGET'
     assert storages[0]['cow'] is True
     assert storages[0]['hotplug'] is False
+    assert storages[0]['follow'] is True
     assert storages[0]['writing'] is False
     assert storages[1]['name'] == 'usb'
     assert storages[1]['default'] is False
     assert storages[1]['status'] == 'HOST'
     assert storages[1]['cow'] is False
     assert storages[1]['hotplug'] is True
+    assert storages[1]['follow'] is False
     # a write started by another session (e.g. the CLI) is running
     assert storages[1]['writing'] is True
 

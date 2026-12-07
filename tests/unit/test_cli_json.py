@@ -115,19 +115,27 @@ def test_storage_list():
     status = {'default': 'HOST', 'data': 'TARGET', 'backup': 'HOST'}
     layout = {'default': PARTITIONED, 'backup': UNPARTITIONED}
     client = FakeClient(
-        storage_list=[('default', 'qemu', True), ('data', 'qemu', False),
-                      ('backup', 'usbf', False), ('broken', 'usbf', False)],
+        storage_list=lambda details=False: [
+            ('default', 'qemu', True, True, True, False),
+            ('data', 'qemu', False, False, True, False),
+            ('backup', 'usbf', False, False, False, True),
+            ('broken', 'usbf', False, False, False, False)],
         storage_status=lambda name: (status[name], False, 0),
         storage_layout=lambda name: layout[name])
     assert run_json(['storage', 'list'], client) == [
         {'name': 'default', 'driver': 'qemu', 'default': True,
-         'attached': 'host', 'layout': PARTITIONED},
+         'hotplug': True, 'follow': False, 'attached': 'host',
+         'layout': PARTITIONED},
         {'name': 'data', 'driver': 'qemu', 'default': False,
-         'attached': 'target', 'layout': None},
+         'hotplug': True, 'follow': False, 'attached': 'target',
+         'layout': None},
         {'name': 'backup', 'driver': 'usbf', 'default': False,
-         'attached': 'host', 'layout': UNPARTITIONED},
+         'hotplug': False, 'follow': True, 'attached': 'host',
+         'layout': UNPARTITIONED},
         {'name': 'broken', 'driver': 'usbf', 'default': False,
-         'attached': 'unknown', 'layout': None}]
+         'hotplug': False, 'follow': False, 'attached': 'unknown',
+         'layout': None}]
+    assert ('storage_list', (), {'details': True}) in client.calls
 
 
 @pytest.mark.parametrize('layout', [PARTITIONED, UNPARTITIONED])

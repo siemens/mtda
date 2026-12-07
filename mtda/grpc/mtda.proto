@@ -351,6 +351,7 @@ message StorageInfo {
     bool   default = 3;  // storage used when a request has no name
     bool   cow     = 4;  // has a copy-on-write layer (commit/rollback)
     bool   hotplug = 5;  // usable while the target is on
+    bool   follow  = 6;  // attached to the target with its power
 }
 
 message StorageListResponse {
