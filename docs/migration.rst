@@ -29,8 +29,8 @@ warning; configuring both forms is an error.
      - ``driver = X``
    * - ``[power]`` (one section)
      - ``[power.<name>]``, one section per outlet. ``[power]`` is
-       deprecated and read as ``[power.default]``. New options: ``follow`` (default ``yes``), ``extern``
-       (default ``no``) and ``retries`` (default ``3``), see
+       deprecated and read as ``[power.default]``. New options:
+       ``follow`` (default ``yes``) and ``retries`` (default ``3``), see
        :doc:`config`.
    * - ``[power] variant=qemu`` / ``variant=docker``
      - ``[machine] type=qemu`` / ``type=docker`` (no power outlet needed)
@@ -39,7 +39,7 @@ warning; configuring both forms is an error.
    * - ``[usb]``, ``[usb1]``, ... (USB port switches)
      - Removed, along with the ``gpio``, ``switch`` and
        ``qemu_mass_storage`` switch drivers. Use ``[power.<name>]`` with
-       ``follow=no`` and ``extern=yes`` for switched equipment, or
+       ``follow=no`` for switched equipment, or
        ``[storage.<name>]`` for additional USB drives of QEMU.
    * - A single ``[console]`` / ``[storage]``
      - ``[console.<name>]`` / ``[storage.<name>]`` sections, the default
@@ -53,6 +53,24 @@ warning; configuring both forms is an error.
        is now 1 GiB (was 8 GiB).
    * - ``[timeouts] lock`` defaults to 5 minutes
      - Defaults to 30 minutes (240 at most).
+   * - ``extern`` setting of ``[power.<name>]`` (development versions of
+       the rewrite)
+     - Removed (ignored if set). Outlets with ``follow = yes`` (the default)
+       are switched with the device and its power status is derived from
+       them; outlets with ``follow = no`` are only switched by hand and
+       never count for the power status. ``follow = no`` with
+       ``extern = yes`` becomes ``follow = no``; outlets with
+       ``extern = yes`` and ``follow = yes`` now count for the power status
+       of the device.
+   * - Shared storages that cannot be hotplugged are attached to the
+       device at power on, hotplugged storages are never moved
+       automatically
+     - New ``follow`` setting of ``[storage.<name>]`` (default ``yes``),
+       independent of ``hotplug``: storages following the device are
+       attached to it at power on and switched back to the host at power
+       off, the others are never moved automatically. Set ``follow = no``
+       for storages swapped by hand (e.g. hotplugged storages, as in
+       ``configs/qemu.ini``).
 
 New settings: ``[main] device-wait-timeout`` and ``[main] session-key`` (see
 below), ``[remote] workers``, ``[remote] ssh-host`` and ``[ui] viewer``.
@@ -104,6 +122,10 @@ After::
 * ``[efi]`` and ``[legacy]`` are unchanged.
 * QEMU now runs as long as the agent: powering the target on and off
   resumes and pauses it.
+* Shared storages follow the target by default (``follow = yes``): they
+  are attached to it at power on and switched back to the host at power
+  off. Set ``follow = no`` in ``[storage.<name>]`` to swap them by hand
+  only (as in ``configs/qemu.ini``).
 
 Docker targets
 ~~~~~~~~~~~~~~

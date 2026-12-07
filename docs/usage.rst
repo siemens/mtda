@@ -386,7 +386,7 @@ Power commands
 Power outlets (see the ``[power.<name>]`` sections of the configuration),
 e.g. the power supplies of the device, a debug probe or a USB hub, are
 switched on and off with the device unless configured otherwise (``follow =
-no`` with ``extern = yes``). The ``power`` command switches an outlet on its own, whatever the power
+no``). The ``power`` command switches an outlet on its own, whatever the power
 of the device, e.g. to test the outage of one of its redundant power
 supplies.
 
@@ -409,8 +409,8 @@ status::
     psu2   gpio      yes     OFF
     probe  usbrelay  no      OFF
 
-The power status of the device is derived from its board outlets (the outlets
-that are not ``extern``) when they are switched on their own or changed outside
+The power status of the device is derived from the outlets following it
+(``follow = yes``) when they are switched on their own or changed outside
 of MTDA (detected within 30 seconds): it is ``UNSURE`` if any of them is
 ``UNSURE``, otherwise on as long as any of them is on (e.g. ``psu2`` switched
 off above while ``psu1`` keeps the device on), off once all of them are off.
@@ -494,9 +494,11 @@ supported setups (e.g. using special hardware such as the SDMux or when
 sharing a media attached to the MTDA host using USB Function). In most
 configurations, the target device must be OFF when swapping the shared
 device between the ``HOST`` (i.e. the system running the MTDA daemon) and
-the ``TARGET`` device: such a shared device is attached to the ``TARGET``
-automatically when the target is powered on (see the ``hotplug`` setting of
-the ``[storage.default]`` section). To attach the shared storage to the host, use::
+the ``TARGET`` device (see the ``hotplug`` setting of the ``[storage.<name>]``
+sections). Unless configured otherwise (``follow = no``), a shared device is
+attached to the ``TARGET`` automatically when the target is powered on and
+switched back to the ``HOST`` when it is powered off. To attach the shared
+storage to the host, use::
 
     $ mtda-cli storage host
 
@@ -590,8 +592,9 @@ while the target is off::
 
 Powering such a target on unmounts the partitions mounted on the MTDA host
 and breaks the client mounts: unmount the storage first. Powering the target
-off does not affect mounts (a hotplugged storage mounted by a client is
-attached to the host, the target does not see it). The agent also unmounts
+off does not affect mounts of a storage attached to the host (e.g. a
+hotplugged storage mounted by a client, the target does not see it); a
+storage following the target is switched back to the host then. The agent also unmounts
 the storage before it stops, client mounts then lose their connection to the
 agent. File systems that are busy (e.g. a shell in a mount point) are retried
 for a few seconds before being unmounted lazily: what is written to them
@@ -636,7 +639,7 @@ the storage although the file system is mounted read-only.
 
 The shared device may be swapped to the ``TARGET`` device with the
 ``storage target`` command (this is done automatically when powering the
-target on unless the shared device may be hotplugged). Swapping the storage
+target on unless the shared device is configured with ``follow = no``). Swapping the storage
 while it is mounted, written or files are copied breaks these operations::
 
     $ mtda-cli storage target
@@ -659,12 +662,13 @@ another storage by specifying ``-n`` (or ``--name``) after the verb::
 
 Each storage is swapped, written and mounted on its own. The configured
 storages are listed with ``storage list`` (the default one is marked with
-``*``)::
+``*``), with whether they may be used while the target is on (``HOTPLUG``) and
+follow its power (``FOLLOW``)::
 
     $ mtda-cli storage list
-      NAME     DRIVER  ATTACHED  SIZE      PARTITIONS
-    * default  usbf    host      8.00 GiB  2 (p1: 256 MiB, p2: 7.75 GiB)
-      data     usbf    target    -         -
+      NAME     DRIVER  HOTPLUG  FOLLOW  ATTACHED  SIZE      PARTITIONS
+    * default  usbf    no       yes     host      8.00 GiB  2 (p1: 256 MiB, p2: 7.75 GiB)
+      data     usbf    yes      no      target    -         -
 
 Video commands
 ~~~~~~~~~~~~~~
@@ -876,7 +880,9 @@ The following commands support ``--json``, their fields are stable:
        ``number``, ``size``, ``fstype``, ``label``).
    * - ``storage list``
      - List of storages: ``name``, ``driver``, ``default`` (boolean),
-       ``attached`` (``host``, ``target`` or ``unknown``), ``layout`` (as
+       ``hotplug`` (boolean, whether the storage may be used while the target
+       is on), ``follow`` (boolean, whether the storage is attached to the
+       target with its power), ``attached`` (``host``, ``target`` or ``unknown``), ``layout`` (as
        printed by ``storage info`` if the storage is attached to the host,
        ``null`` otherwise).
    * - ``target locked``

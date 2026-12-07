@@ -139,14 +139,9 @@ General settings
       ``pduclient``, ``shellcmd`` and ``usbrelay``.
 
   * ``follow``: boolean [optional]
-      Whether the outlet is switched on and off with the device, see `Power
-      outlets`_. Defaults to ``yes``. ``follow = no`` requires
-      ``extern = yes``.
-
-  * ``extern``: boolean [optional]
-      Whether the outlet powers external equipment (a debug probe, a USB
-      hub, a fan...) rather than the device, see `Power outlets`_. Defaults
-      to ``no``.
+      Whether the outlet is switched on and off with the device and counts
+      for its power status (``yes``) or is only switched by hand (``no``),
+      see `Power outlets`_. Defaults to ``yes``.
 
   * ``retries``: integer [optional]
       Attempts of the power controller to switch the outlet before failing,
@@ -220,6 +215,12 @@ General settings
   * ``hotplug``: boolean [optional]
       Whether the shared storage may be swapped while the device is on, see
       `Shared storage settings`_. Defaults to the default of the driver.
+
+  * ``follow``: boolean [optional]
+      Whether the shared storage is attached to the device when it is
+      powered on and switched back to the host when it is powered off
+      (``yes``) or only swapped by hand (``no``), see `Shared storage
+      settings`_. Defaults to ``yes``.
 
 * **[network]** section [optional]
     Configure a network link between the device under test and the host running
@@ -697,8 +698,8 @@ MTDA powers the device on and off with the power of its machine (see
   themselves (the QEMU process is paused and resumed, the container stopped
   and started): they need no power section.
 
-* ``physical`` machines are powered by their board outlets: the power
-  outlets that are not ``extern`` (see `Power outlets`_). Without board
+* ``physical`` machines are powered by the power outlets following the
+  device (``follow = yes``, see `Power outlets`_). Without following
   outlets, the power of the device is not controlled by MTDA: the device is
   assumed to be on.
 
@@ -752,17 +753,17 @@ Power outlets
 ~~~~~~~~~~~~~
 
 ``[power.<name>]`` sections configure power outlets: the power controllers
-of the device (e.g. its power supplies, the board outlets) and of external
-equipment used with it such as a debug probe, a USB hub or a fan (extern
-outlets). Outlet names may only use letters, digits, ``_`` and ``-``
-(``[power.power]`` is invalid). Each outlet has its own driver. A
-``[power]`` section is deprecated: it is read as ``[power.default]`` and a
-warning is printed.
+of the device (e.g. its power supplies) and of equipment used with it such
+as a debug probe, a USB hub or a fan. Outlet names may only use letters,
+digits, ``_`` and ``-`` (``[power.power]`` is invalid). Each outlet has its
+own driver. A ``[power]`` section is deprecated: it is read as
+``[power.default]`` and a warning is printed.
 
-Outlets with ``follow = no`` must be ``extern = yes``: MTDA refuses to start
-otherwise. Outlets following a ``qemu`` or ``docker`` machine should be
-``extern`` as well: board outlets are taken into account for the power status
-of the device.
+Outlets following the device are taken into account for its power status,
+whatever they power: equipment switched with the device (e.g. a fan) counts
+for the power status of the device as well. Use ``follow = no`` for
+equipment that does not power the device and is switched by hand (e.g. a
+debug probe).
 
 Changes of the status of an outlet are published as ``POWER <name>
 <status>`` events (e.g. ``POWER probe ON``). Outlets may always be switched
@@ -779,16 +780,11 @@ settings apply to all outlets:
     following the device are switched on after it was started and off
     before it is stopped (by ``qemu`` and ``docker`` machines), in
     configuration order: an outlet that cannot be switched fails the power
-    on or off of the device, whatever the type of machine. Outlets that do
-    not follow the device are only switched by hand: they are left as they
-    are when MTDA starts or stops and by the idle power off. ``follow = no``
-    requires ``extern = yes``: board outlets always follow the device.
-
-* ``extern``: boolean [optional]
-    Whether the outlet powers external equipment (defaults to ``no``).
-    Outlets that are not extern are board outlets: they power the device,
-    its power status is derived from them, and they make the power of a
-    ``physical`` machine controllable. Extern outlets are never taken into
+    on or off of the device, whatever the type of machine. The power status
+    of the device is derived from them and they make the power of a
+    ``physical`` machine controllable. Outlets that do not follow the
+    device are only switched by hand: they are left as they are when MTDA
+    starts or stops and by the idle power off, and are never taken into
     account for the power status of the device.
 
 * ``retries``: integer [optional]
@@ -798,26 +794,28 @@ settings apply to all outlets:
     the power controller then reports the requested status (the value
     returned by the driver when switching is ignored).
 
-Outside of a power sequence (e.g. when a board outlet is switched with
+Outside of a power sequence (e.g. when a following outlet is switched with
 ``mtda-cli power`` or when a change made outside of MTDA is detected), the
 power status of the device is derived from the status of the machine
-(``qemu`` and ``docker`` machines) and of the board outlets:
+(``qemu`` and ``docker`` machines) and of the following outlets:
 
 =================================  ==========================
-Board outlets (and machine)        Power status of the device
+Following outlets (and machine)    Power status of the device
 =================================  ==========================
 any ``UNSURE``                     ``UNSURE``
 otherwise any on                   ``ON``
 all off                            ``OFF``
 =================================  ==========================
 
-Without board outlets on a ``physical`` machine, the recorded status is
+Without following outlets on a ``physical`` machine, the recorded status is
 kept. A status derived this way means the device was powered on or off
 without the power sequence: only the services of MTDA learn the new status.
 MTDA cannot protect the shared storages attached to a device powered on
-this way: a shared storage that cannot be hotplugged is not attached to the
-device and its uses in progress (e.g. a mount) are not ended; it may not be
-used anymore once the device was detected to be on.
+this way: a shared storage following the device is not attached to it (nor
+switched back to the host when the device is detected to be off) and the
+uses in progress of a storage that cannot be hotplugged (e.g. a mount) are
+not ended; it may not be used anymore once the device was detected to be
+on.
 
 Example of a PC with redundant power supplies and a debug probe::
 
@@ -833,7 +831,6 @@ Example of a PC with redundant power supplies and a debug probe::
     driver = usbrelay
     lines = HURTM_1
     follow = no
-    extern = yes
 
 ``mtda-cli target on`` switches ``psu1`` then ``psu2`` on, the debug probe
 is left as it is (``mtda-cli power on -n probe``). To test the outage of a power
@@ -1032,23 +1029,19 @@ following settings apply to all drivers:
     Setting ``hotplug = yes`` for a driver that does not support it is
     reported as an error and ignored.
 
-    A shared storage that is not hotplugged is attached to the device each
-    time the device is powered on (if it was attached to the host) and may
-    only be used (swapped, written, mounted, copied to or from...) while the
-    device is known to be off: its operations are refused (``shared storage
-    cannot be used while the target is on``) while the device is on, while
-    its power status is unknown (e.g. when the power controller failed or
-    when the agent starts) and while it is being powered on or off
-    (``... while the target is busy (<transition>)``). Powering
-    the device on unmounts the partitions mounted on the host (``storage
-    mount --on-agent``) and stops the write of an image in progress; client
-    mounts and copies in progress break. It fails when the storage cannot be
-    attached to the device. Use this mode when the device boots from the
-    shared storage.
+    A shared storage that is not hotplugged may only be used (swapped,
+    written, mounted, copied to or from...) while the device is known to be
+    off: its operations are refused (``shared storage cannot be used while
+    the target is on``) while the device is on, while its power status is
+    unknown (e.g. when the power controller failed or when the agent
+    starts) and while it is being powered on or off (``... while the target
+    is busy (<transition>)``). Powering the device on unmounts the
+    partitions mounted on the host (``storage mount --on-agent``) and stops
+    the write of an image in progress, whether the storage follows the
+    device or not; client mounts and copies in progress break.
 
-    A hotplugged shared storage is never attached to the device automatically
-    and may be used and swapped while the device is on, e.g. to replace data
-    used by a running device.
+    A hotplugged shared storage may be used and swapped while the device is
+    on, e.g. to replace data used by a running device.
 
     .. warning::
        MTDA cannot know whether the running device uses the shared storage
@@ -1068,6 +1061,45 @@ following settings apply to all drivers:
     MTDA tracks the power status of the device from its own power operations
     and detects changes made outside of MTDA within 30 seconds (see `Power
     settings`_).
+
+* ``follow``: boolean [optional]
+    Whether the shared storage follows the device (defaults to ``yes``). A
+    storage following the device is attached to it before it is powered on
+    (if it was attached to the host) and switched back to the host after it
+    was powered off: powering the device on fails when the storage cannot
+    be attached to the device, the power off is reported as failed when the
+    storage cannot be switched back to the host (the device is off anyway).
+    A storage that does not follow the device is only swapped by hand
+    (``storage host`` and ``storage target``): it is left where it is when
+    the device is powered on or off.
+
+    Storages only follow the device when MTDA powers it on or off (``target
+    on|off|toggle``, the API, scripts, the idle power off, the power off
+    after a failed power on and the power off when the agent stops). They
+    are not moved when the agent starts (although it powers the device off)
+    nor when a change of the power of the device made outside of MTDA is
+    detected.
+
+    ``follow`` and ``hotplug`` are independent:
+
+    ==========  ===========  ==============================================
+    ``follow``  ``hotplug``  Behaviour and use case
+    ==========  ===========  ==============================================
+    ``yes``     ``no``       Attached to the device at power on, back to the
+                             host at power off, locked while the device is
+                             on: the device boots from the shared storage
+                             (default of most drivers).
+    ``no``      ``no``       Left where it is, locked while the device is
+                             on: e.g. the device boots from its local disk
+                             while the storage is attached to the host.
+    ``no``      ``yes``      Never moved automatically, may be swapped at
+                             any time: a data disk swapped while the device
+                             runs (``configs/qemu.ini``).
+    ``yes``     ``yes``      Attached to the device at power on, back to the
+                             host at power off, may be swapped while the
+                             device is on: only if the device does not
+                             depend on it while running.
+    ==========  ===========  ==============================================
 
 Driver-specific settings are detailed below.
 
