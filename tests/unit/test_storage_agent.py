@@ -479,7 +479,7 @@ def test_before_target_start_closes_driver(server, fake_nbd, monkeypatch):
     s.storage_open(4, session=OWNER)
     s.storage_mount(session=OWNER)
     service.before_target_start()
-    assert service._opened is False
+    assert service._write is None
     assert service._mount is None
     assert storage_location(s) == CONSTS.STORAGE.ON_TARGET
 
@@ -807,4 +807,78 @@ def test_writer_ending_while_closed(server, fake_nbd, monkeypatch):
     go.set()
     closing.join(5)
     assert not closing.is_alive(), 'deadlock'
-    assert events == ['default WRITING', 'default CORRUPTED']
+    assert events == ['default WRITING', 'default CORRUPTED aborted']
+
+
+def test_aborted_write_not_initialized(server, fake_nbd, monkeypatch):
+    """A write closed while the writer waits for data is reported as
+    corrupted, not as a complete image."""
+    s = server
+    writable(s, monkeypatch)
+    s.storage_to_host()
+    s.storage_open(4, session=OWNER)
+    events = storage_events(s)
+    assert s.storage_close(session=OWNER) is True
+    assert events == ['default WRITING', 'default CORRUPTED aborted']
+
+
+def test_write_closed_when_writer_ends(server, fake_nbd, monkeypatch):
+    """The storage is closed once the write ended, even if the client
+    does not close it: it may be opened again."""
+    s = server
+    writable(s, monkeypatch)
+    closes = []
+    monkeypatch.setattr(s.storage_service.driver, 'close',
+                        lambda: closes.append(1) or True)
+    s.storage_to_host()
+    s.storage_open(4, session=OWNER)
+    assert end_of_write(s, b'data') is True
+    assert s.storage_service._write is None
+    assert closes == [1]
+    s.storage_open(4, session=OTHER)
+    assert s.storage_close(session=OTHER) is True
+
+
+def test_failed_write_closed(server, fake_nbd, monkeypatch):
+    s = server
+
+    def failing_write(data):
+        raise OSError('disk full')
+    writable(s, monkeypatch, failing_write)
+    s.storage_to_host()
+    s.storage_open(4, session=OWNER)
+    assert end_of_write(s, b'data') is False
+    assert s.storage_service._write is None
+    s.storage_open(4, session=OTHER)
+    assert s.storage_close(session=OTHER) is True
+
+
+def test_close_failure_ends_write(server, fake_nbd, monkeypatch, capsys):
+    """A storage that could not be closed may be opened again."""
+    s = server
+    writable(s, monkeypatch)
+    s.storage_to_host()
+    s.storage_open(4, session=OWNER)
+    monkeypatch.setattr(s.storage_service.driver, 'close', lambda: False)
+    assert s.storage_close(session=OWNER) is False
+    assert 'storage could not be closed' in capsys.readouterr().err
+    assert s.storage_service._write is None
+    s.storage_open(4, session=OWNER)
+
+
+def test_failed_open_not_opened(server, fake_nbd, monkeypatch):
+    """The storage is closed again if the writer could not be started."""
+    s = server
+    writable(s, monkeypatch)
+    closes = []
+    monkeypatch.setattr(s.storage_service.driver, 'close',
+                        lambda: closes.append(1) or True)
+
+    def failing_start(session, size, stream=None):
+        raise OSError('no stream')
+    monkeypatch.setattr(s.storage_service, '_start_writer', failing_start)
+    s.storage_to_host()
+    with pytest.raises(OSError, match='no stream'):
+        s.storage_open(4, session=OWNER)
+    assert s.storage_service._write is None
+    assert closes == [1]

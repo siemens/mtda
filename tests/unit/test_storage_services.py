@@ -132,10 +132,10 @@ def test_storage_closed_on_stop(make_server, monkeypatch):
     assert s.start() is True
     try:
         s.storage_open(4, session=OWNER)
-        assert s.storage_service._opened is True
+        assert s.storage_service._write is not None
     finally:
         s.stop()
-    assert s.storage_service._opened is False
+    assert s.storage_service._write is None
 
 
 def test_storage_attached_on_power_on(storage_server):
@@ -155,7 +155,7 @@ def test_opened_storage_closed_on_power_on(storage_server, monkeypatch):
     assert s.storage_to_host() is True
     s.storage_open(4, session=OWNER)
     assert run_with_timeout(lambda: s.target_on(session=OTHER)) is True
-    assert s.storage_service._opened is False
+    assert s.storage_service._write is None
     assert s.storage_status()[0] == CONSTS.STORAGE.ON_TARGET
 
 

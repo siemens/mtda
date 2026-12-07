@@ -89,6 +89,14 @@ class CopySource:
         self.close()
 
 
+class ImageWrite:
+    """An image being written to a storage (see StorageService.open()),
+    for session."""
+
+    def __init__(self, session):
+        self.session = session
+
+
 class StorageService(InstanceService):
     """A shared storage device, named after its configuration section
     ("<name>" for [storage.<name>], "default" for the default storage): swaps it
@@ -113,7 +121,13 @@ class StorageService(InstanceService):
     The partitions mounted on the agent (mount()) are shared by all the
     sessions, unmount() unmounts them. An export lives as long as its
     tunnel (see ExportTunnel). The service records where the storage is
-    attached (location: ON_HOST, ON_TARGET or UNKNOWN)."""
+    attached (location: ON_HOST, ON_TARGET or UNKNOWN).
+
+    The service owns the write of an image: open() starts it, it ends
+    when the writer ends (the end of the image was written, the write
+    failed or nothing was received for too long) or when it is closed
+    (close(), the stop of the agent, the storage given to the target):
+    the storage is then closed, whether the client closes it or not."""
 
     kind = 'storage'
     event_kind = CONSTS.EVENTS.STORAGE
@@ -130,8 +144,10 @@ class StorageService(InstanceService):
         # storage twice
         self._mount = None
         self._mount_lock = threading.Lock()
-        # whether the storage was opened to write an image (until closed)
-        self._opened = False
+        # the image being written (an ImageWrite) until the write ended or
+        # the storage was closed: _write_lock serializes its start and end
+        self._write = None
+        self._write_lock = threading.Lock()
         if self.driver is not None:
             # progress of the writes of the driver
             self.driver.on_write = self.notify_write
@@ -302,12 +318,17 @@ class StorageService(InstanceService):
     def write_finished(self, ok, reason=None):
         """Called by the writer (from its thread) once the write of the
         image ended: publishes INITIALIZED if ok, CORRUPTED [reason]
-        otherwise. Never waits (the storage may be being closed, waiting
-        for the writer)."""
+        otherwise, and closes the storage if the write was not closed yet.
+        Never waits for the writer (the storage may be being closed,
+        waiting for it)."""
         if ok:
             self.event(CONSTS.STORAGE.INITIALIZED)
         else:
             self.event(CONSTS.STORAGE.CORRUPTED, reason or "")
+        with self._write_lock:
+            if self._write is not None:
+                self._write = None
+                self._close_medium()
 
     # -- operations ----------------------------------------------------------
 
@@ -334,17 +355,40 @@ class StorageService(InstanceService):
         self.debug(3, f"storage.bmap_dict(): {result}")
         return result
 
-    def _close_driver(self):
-        """Stop writing to the storage."""
-        if self.writer is not None:
-            self.writer.stop()
-        result = self.driver.close() is True
-        if result:
-            self._opened = False
+    def _close_medium(self):
+        """Close the driver (the image written to it), returns whether it
+        was closed: the failure is reported, the write is over anyway."""
+        try:
+            result = self.driver.close() is True
+        except Exception as e:
+            self.server.error(f'{self.what()} could not be closed: '
+                              f'{str(e) or type(e).__name__}')
+            return False
+        if not result:
+            self.server.error(f'{self.what()} could not be closed')
         return result
 
+    def _close_driver(self):
+        """Stop the write of an image (aborted if not complete) and close
+        the storage: the write is over even if the driver could not be
+        closed, returns whether it was."""
+        if self.writer is None:
+            with self._write_lock:
+                self._write = None
+                return self._close_medium()
+        while True:
+            # without the lock: the writer may end the write meanwhile
+            self.writer.stop()
+            with self._write_lock:
+                if not self.writer.writing:
+                    self._write = None
+                    return self._close_medium()
+            # a write was started meanwhile: stopped as well
+
     def close(self, session=None):
-        """Stop writing to the storage."""
+        """Stop the write of an image (aborted if not complete) and close
+        the storage, returns whether the driver was closed: the storage
+        may be opened again either way."""
         self.debug(3, "storage.close()")
 
         self.ping(session)
@@ -692,18 +736,25 @@ class StorageService(InstanceService):
 
         self.ping(session)
         self._check_power()
-        if self._opened or (self.writer is not None and self.writer.writing):
-            raise RuntimeError('shared storage already opened')
-        self._ensure_on_host()
-        try:
-            self.driver.open()
-        except Exception as e:
-            raise RuntimeError('shared storage could not be opened: '
-                               f'{e}') from e
-        self._opened = True
-        self.event(CONSTS.STORAGE.OPENED,
-                   '' if session is None else str(session))
-        result = self._start_writer(session, size, stream)
+        with self._write_lock:
+            if self._write is not None:
+                raise RuntimeError('shared storage already opened')
+            self._ensure_on_host()
+            try:
+                self.driver.open()
+            except Exception as e:
+                self._close_medium()
+                raise RuntimeError('shared storage could not be opened: '
+                                   f'{e}') from e
+            try:
+                self.event(CONSTS.STORAGE.OPENED,
+                           '' if session is None else str(session))
+                self._write = ImageWrite(session)
+                result = self._start_writer(session, size, stream)
+            except BaseException:
+                self._write = None
+                self._close_medium()
+                raise
 
         self.debug(3, f'storage.open(): {result}')
         return result

@@ -124,6 +124,8 @@ class AsyncImageWriter:
         self._session = session
         self._size = size
         self._stream = stream
+        self._exiting = False
+        self._zdec = None
         self._written = 0
         self._seeked = 0
         self._mapped = 0
@@ -138,21 +140,27 @@ class AsyncImageWriter:
         return result
 
     def stop(self):
+        """Abort the write of the image (if any) and wait for its end:
+        the end of the image received from now on is not taken for a
+        complete write."""
         self.mtda.debug(3, "storage.writer.stop()")
 
         result = None
         self._exiting = True
-        if self._stream is not None:
-            self._stream.close()
+        stream = self._stream
+        if stream is not None:
+            stream.close()
 
-        if self._thread is not None:
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
             self.mtda.debug(2, "storage.writer.stop(): waiting on thread...")
-            self._thread.join()
+            thread.join()
 
         self.mtda.debug(2, "storage.writer.stop(): all done")
 
-        self._thread = None
-        self._zdec = None
+        if self._thread is thread:
+            self._thread = None
+            self._zdec = None
 
         self.mtda.debug(3, f"storage.writer.stop(): {result}")
         return result
@@ -197,7 +205,6 @@ class AsyncImageWriter:
         mtda = self.mtda
         tries = CONSTS.WRITER.RECV_RETRIES
         fail_reason = ""
-        self._exiting = False
         self._failed = True
         self._last_notification = time.monotonic()
         self._last_written = 0
@@ -215,6 +222,9 @@ class AsyncImageWriter:
                 chunk = self._stream.pop(CONSTS.WRITER.NOTIFY_SECONDS)
                 idle_since = time.monotonic()
                 if len(chunk) == 0:
+                    if self._exiting:
+                        # the end of the stream closed by stop()
+                        break
                     mtda.debug(2, "storage.writer.worker(): empty chunk "
                                   "transfer complete")
                     self._failed = False
@@ -267,6 +277,8 @@ class AsyncImageWriter:
                 break
 
         self._receiving = False
+        if self._failed and self._exiting and not fail_reason:
+            fail_reason = "aborted"
 
         if self._stream:
             self._stream.close()
