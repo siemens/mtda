@@ -1069,6 +1069,10 @@ following settings apply to all drivers:
     was powered off: powering the device on fails when the storage cannot
     be attached to the device, the power off is reported as failed when the
     storage cannot be switched back to the host (the device is off anyway).
+    As the device is off, the storage is switched back to the host even if
+    the device did not release it (e.g. a ``usbf`` medium it still had
+    mounted, with the ``forced_eject`` attribute of the kernel, Linux 5.19
+    or later).
     A storage that does not follow the device is only swapped by hand
     (``storage host`` and ``storage target``): it is left where it is when
     the device is powered on or off.

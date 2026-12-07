@@ -141,13 +141,43 @@ def test_medium_removal_prevented(ctx, tmp_path, monkeypatch):
     assert gadget._storages['default']['medium'] is True
 
 
+def test_medium_removal_forced(ctx, tmp_path, monkeypatch):
+    import errno
+    import mtda.support.usb as usb
+    gadget, storage, lun_file = _installed_gadget(ctx, tmp_path)
+    assert storage.set_medium(True) is True
+    forced_eject = lun_file.parent / 'forced_eject'
+    forced_eject.touch()
+    real_write = usb.write
+
+    def write(filename, content, mode='w'):
+        if filename == str(lun_file):
+            raise OSError(errno.EBUSY, 'busy')
+        return real_write(filename, content, mode)
+
+    monkeypatch.setattr(usb, 'write', write)
+    assert storage.set_medium(False) is False
+    assert storage.set_medium(False, force=True) is True
+    assert forced_eject.read_text() == '1'
+    assert gadget._storages['default']['medium'] is False
+
+
+def test_medium_removal_forced_unsupported(ctx, tmp_path):
+    # without forced_eject (older kernels): a regular eject
+    gadget, storage, lun_file = _installed_gadget(ctx, tmp_path)
+    assert storage.set_medium(True) is True
+    assert storage.set_medium(False, force=True) is True
+    assert lun_file.read_text() == '\n'
+    assert gadget._storages['default']['medium'] is False
+
+
 class FakeStorageHandle:
     def __init__(self, media, result):
         self.media = media
         self.result = result
 
-    def set_medium(self, inserted):
-        self.media.append(inserted)
+    def set_medium(self, inserted, force=False):
+        self.media.append((inserted, force) if force else inserted)
         return self.result
 
 
@@ -168,6 +198,10 @@ def test_usbf_storage_follows_medium(make_server):
     assert storage.to_host() is False
     assert storage.status() == CONSTS.STORAGE.ON_TARGET
     assert media == [True, False]
+    storage.bind_usb(FakeStorageHandle(media, True))
+    assert storage.force_to_host() is True
+    assert storage.status() == CONSTS.STORAGE.ON_HOST
+    assert media[-1] == (False, True)
 
 
 def test_usbf_resources_named_after_storage(make_server):

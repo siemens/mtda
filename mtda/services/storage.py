@@ -278,13 +278,13 @@ class StorageService(InstanceService):
     def _detach_after_stop(self):
         """Switch a storage following the target back to the host once the
         target was powered off (not by the start of the agent: the storage
-        is left where it was found). Raises PowerError if it could not
-        be."""
+        is left where it was found), even if the target did not release
+        it. Raises PowerError if it could not be."""
         if self.driver is None or not self.follow() or not self._powered:
             return
         if self.location == CONSTS.STORAGE.ON_HOST:
             return
-        if self._attach_to(CONSTS.STORAGE.ON_HOST) is not True:
+        if self._attach_to(CONSTS.STORAGE.ON_HOST, force=True) is not True:
             raise PowerError(f'shared {self.what()} could not be switched '
                              'back to the host')
 
@@ -323,15 +323,18 @@ class StorageService(InstanceService):
                                     CONSTS.STORAGE.ON_TARGET):
             self.event(location)
 
-    def _attach_to(self, location):
+    def _attach_to(self, location, force=False):
         """Attach the storage to location (ON_HOST or ON_TARGET) with its
         driver and record the outcome in the agent state: the location
         once attached, no change if the driver refused it, UNKNOWN if it
-        raised (the exception is raised). Returns the result of the
-        driver."""
+        raised (the exception is raised). With force, the storage is
+        attached to the host even if the target (off) did not release it.
+        Returns the result of the driver."""
         if location == CONSTS.STORAGE.ON_TARGET:
             self._close_driver()
             switch = self.driver.to_target
+        elif force:
+            switch = self.driver.force_to_host
         else:
             switch = self.driver.to_host
         try:

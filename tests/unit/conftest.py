@@ -201,6 +201,11 @@ class FakeStorage(Subsystem):
         self.mode = CONSTS.STORAGE.ON_HOST
         return True
 
+    def force_to_host(self):
+        self.calls.append('force_to_host')
+        self.mode = CONSTS.STORAGE.ON_HOST
+        return True
+
     def to_target(self):
         self.calls.append('to_target')
         self.mode = CONSTS.STORAGE.ON_TARGET
@@ -721,6 +726,11 @@ class UsbStorage(UsbFunction, FakeStorage):
         if self.usb.set_medium(False) is not True:
             return False
         return super().to_host()
+
+    def force_to_host(self):
+        if self.usb.set_medium(False, force=True) is not True:
+            return False
+        return super().force_to_host()
 
     def to_target(self):
         if self.usb.set_medium(True) is not True:

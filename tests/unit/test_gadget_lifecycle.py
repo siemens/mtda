@@ -437,6 +437,43 @@ def test_power_on_with_medium(running_server, tmp_path, monkeypatch,
     assert s.target_off() is True
 
 
+def test_medium_held_by_target_forced_off(running_server, tmp_path,
+                                          monkeypatch):
+    """The medium is taken back from the target as it is powered off even
+    if it prevents its removal (it may not have released it yet), but not
+    while it is on."""
+    import errno
+    import os
+    import mtda.support.usb as usb
+    s = running_server
+    medium, storage = _gadget_with_medium(s, tmp_path, monkeypatch,
+                                          hotplug=True)
+    medium.write_bytes(b'\0' * 512)
+    gadget = s.machine.usb_gadget
+    lun = tmp_path / 'gadget' / 'functions' / 'mass_storage.usb0' / 'lun.0'
+    writes = []
+
+    def write(filename, content, mode='w'):
+        name = os.path.basename(filename)
+        if name == 'file' and content == '\n':
+            raise OSError(errno.EBUSY, 'busy')
+        writes.append((os.path.relpath(filename, gadget.path), content))
+        return len(content)
+
+    monkeypatch.setattr(usb, 'write', write)
+    assert s.target_on() is True
+    assert s.storage_status()[0] == CONSTS.STORAGE.ON_TARGET
+    lun.mkdir(parents=True, exist_ok=True)
+    (lun / 'forced_eject').touch()
+    assert s.storage_to_host() is False
+    assert s.storage_status()[0] == CONSTS.STORAGE.ON_TARGET
+    writes.clear()
+    assert s.target_off() is True
+    assert writes[0] == ('functions/mass_storage.usb0/lun.0/forced_eject',
+                         '1')
+    assert s.storage_status()[0] == CONSTS.STORAGE.ON_HOST
+
+
 def test_gadget_installed_between_start_hooks(running_server, monkeypatch):
     s = running_server
     log = []

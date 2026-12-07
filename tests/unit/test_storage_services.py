@@ -204,15 +204,16 @@ def test_hotplug_storage_behavior(make_server, capsys, hotplug, capable,
 
 @pytest.mark.parametrize('follow,hotplug,on,calls', [
     (None, 'no', CONSTS.STORAGE.ON_TARGET,
-     ['to_host', 'to_target', 'to_host']),
+     ['to_host', 'to_target', 'force_to_host']),
     ('no', 'no', CONSTS.STORAGE.ON_HOST, ['to_host']),
     ('yes', 'yes', CONSTS.STORAGE.ON_TARGET,
-     ['to_host', 'to_target', 'to_host']),
+     ['to_host', 'to_target', 'force_to_host']),
     ('no', 'yes', CONSTS.STORAGE.ON_HOST, ['to_host']),
 ], ids=['default', 'no-follow', 'follow-hotplug', 'no-follow-hotplug'])
 def test_storage_follows_target(make_server, follow, hotplug, on, calls):
     """A storage following the target is attached to it at power on and
-    switched back to the host at power off, others are left where they
+    switched back to the host at power off (forced: the target may not
+    have released it), others are left where they
     are; only storages that cannot be hotplugged are locked while the
     target is on."""
     s = make_storage_server(make_server)
@@ -262,7 +263,8 @@ def test_storage_back_to_host_failure_fails_power_off(storage_server,
                                                       monkeypatch, capsys):
     s = storage_server
     assert s.target_on() is True
-    monkeypatch.setattr(s.storage_service.driver, 'to_host', lambda: False)
+    monkeypatch.setattr(s.storage_service.driver, 'force_to_host',
+                        lambda: False)
     assert s.target_off() is False
     assert s.target_status() == CONSTS.POWER.OFF
     assert s.storage_status()[0] == CONSTS.STORAGE.ON_TARGET

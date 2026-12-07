@@ -301,9 +301,16 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
     """ Attach the shared storage device to the host"""
     def to_host(self):
         self.ctx.debug(3, "storage.usbf.to_host()")
+        return self._to_host(force=False)
+
+    def force_to_host(self):
+        self.ctx.debug(3, "storage.usbf.force_to_host()")
+        return self._to_host(force=True)
+
+    def _to_host(self, force):
         self.lock.acquire()
 
-        result = self.usb.set_medium(False)
+        result = self.usb.set_medium(False, force=force)
         if result is True:
             self.mode = CONSTS.STORAGE.ON_HOST
         else:
