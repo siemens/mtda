@@ -31,7 +31,7 @@ class FakeOutput:
     instances = []
 
     def __init__(self, host, port, screen, agent=None, names=None,
-                 active=None, session=None):
+                 active=None, session=None, target=None):
         self.host = host
         self.port = port
         self.screen = screen
@@ -149,6 +149,14 @@ def test_remote_console_ipv6_brackets():
 
     rc_ipv4 = RemoteConsole('192.0.2.1', 5556, None)
     assert rc_ipv4.host == '192.0.2.1'
+    assert rc_ipv6.target == '[2001:db8::1]:5556'
+
+
+def test_remote_console_target():
+    from mtda.console.remote import RemoteConsole
+
+    rc = RemoteConsole('localhost', 5556, None, target='unix:/tmp/x.sock')
+    assert rc.target == 'unix:/tmp/x.sock'
 
 
 def _assert_closed(client):

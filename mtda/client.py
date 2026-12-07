@@ -654,22 +654,22 @@ class ClientConfig:
 
     Instances are handed to mtda.tls.build_channel() and to RemoteConsole
     (as their "agent" argument) so every channel opened on behalf of a
-    Client uses the same endpoint and TLS settings.
+    Client uses the same target and TLS settings.
 
     When the agent is reached through an SSH tunnel, ssh_host is the SSH
-    destination, remote/ctrlport the agent as seen from it (not resolved
-    locally) and endpoint the local end of the tunnel (set by Client once
-    the tunnel is open); otherwise endpoint is (remote, ctrlport)."""
+    destination and remote:ctrlport the agent as seen from the SSH host
+    (not resolved locally); once the tunnel is open (set by Client), target
+    is its local socket. Otherwise target is remote:ctrlport."""
 
     def __init__(self, remote=None, config_files=None, ssh=None):
         self.config_files = default_config_files()
         self.remote = None
         self.ctrlport = CONSTS.DEFAULTS.CTRL_PORT
         # SSH destination of the tunnel to the agent (None to connect
-        # directly), address dialed by the channels and name verified in
-        # the certificate of the agent when tunnelling
+        # directly), gRPC target dialed by the channels and name verified
+        # in the certificate of the agent when tunnelling
         self.ssh_host = None
-        self.endpoint = None
+        self.target = None
         self.tls_target_name = None
         self.blksz = CONSTS.WRITER.READ_SIZE
         self.tls_enabled = CONSTS.SECURITY.TLS_ENABLED
@@ -734,13 +734,16 @@ class ClientConfig:
         self.ssh_host = self._ssh_host(
             ssh, parser.get('remote', 'ssh-host', fallback=None))
         if self.ssh_host:
-            # host is resolved by the SSH host
+            # the agent as seen from the SSH host: resolved by the latter
             self.remote = host
             if self.tls_enabled:
                 self.tls_target_name = host
         else:
             self.remote = self._resolve(host)
-        self.endpoint = (self.remote, self.ctrlport)
+        address = self.remote
+        if ':' in address and not address.startswith('['):
+            address = f'[{address}]'  # bracket IPv6 literals for host:port
+        self.target = f'{address}:{self.ctrlport}'
 
     @staticmethod
     def _ssh_host(ssh, configured):
@@ -824,13 +827,13 @@ class Client:
         :param host:    agent to connect to: host, host:port,
                         mtda://host[:port] or mtdas://host[:port]
                         (defaults to $MTDA_REMOTE, the [remote] host
-                        setting or localhost); resolved by the SSH host
-                        when tunnelling
+                        setting or localhost); when tunnelling, the agent
+                        as seen from the SSH host
         :param session: mtda session id
         :param config_files: configuration filenames
         :param timeout: RPC timeout in seconds
         :param session_key: session key for target lock authorization
-        :param ssh:     reach the agent through an SSH tunnel: SSH host
+        :param ssh:     reach the agent through an SSH tunnel to a host
                         ([user@]hostname or an alias of ~/.ssh/config),
                         True for the [remote] ssh-host setting or None
                         for $MTDA_SSH (no tunnel if unset)
@@ -861,15 +864,10 @@ class Client:
                 self._config.ctrlport,
                 # an agent without TLS talks first (HTTP/2 settings)
                 probe=not self._config.tls_enabled)
-            port = self._tunnel.open()
-            self._config.endpoint = (CONSTS.SSH.LOOPBACK, port)
+            self._config.target = self._tunnel.open()
 
-        host, port = self._config.endpoint
-        if ':' in host and not host.startswith('['):
-            host = f'[{host}]'  # bracket IPv6 literals for host:port
-        target = f'{host}:{port}'
         try:
-            channel = mtda.tls.build_channel(target, self._config)
+            channel = mtda.tls.build_channel(self._config.target, self._config)
         except BaseException:
             self._close_tunnel()
             raise
@@ -928,17 +926,17 @@ class Client:
         if host is not None:
             from mtda.console.remote import RemoteConsole
             agent = self._config
+            port = agent.ctrlport
+            target = None
             if host == agent.remote:
-                host, port = agent.endpoint
-            else:
+                target = agent.target
+            elif agent.tls_target_name is not None:
                 # another agent, reached directly: its certificate is not
                 # checked against the name of the tunnelled one
-                port = agent.ctrlport
-                if agent.tls_target_name is not None:
-                    agent = copy.copy(agent)
-                    agent.tls_target_name = None
+                agent = copy.copy(agent)
+                agent.tls_target_name = None
             self._console_output = RemoteConsole(
-                host, port, screen, agent=agent,
+                host, port, screen, agent=agent, target=target,
                 names=names, active=active, session=self._session)
             self._console_output.start()
 

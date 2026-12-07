@@ -52,9 +52,10 @@ def _check_remote(ctx, param, value):
                    'status, see their help)')
 @click.option('--ssh', 'ssh_flag', cls=OptionalValueOption, is_flag=True,
               default=False, metavar='HOST',
-              help='Connect through an SSH tunnel to HOST (ssh syntax: '
-                   '[user@]host or a ~/.ssh/config alias, attached with =); '
-                   'without HOST, to the ssh-host setting of [remote]')
+              help='Experimental: connect to the agent through an SSH tunnel '
+                   'to HOST (ssh syntax: [user@]host or a ~/.ssh/config '
+                   'alias, attached with =); without HOST, to the ssh-host '
+                   'setting of [remote]')
 @click.option('--ssh-host', 'ssh_host', metavar='HOST', default=None,
               hidden=True)
 @click.option('--debug', 'debug_flag', cls=OptionalValueOption,

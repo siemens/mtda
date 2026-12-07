@@ -92,14 +92,14 @@ class RPC:
 class SSH:
     # OpenSSH client used for the tunnels to the agent
     COMMAND = 'ssh'
-    # address the local end of the tunnels is bound to
-    LOOPBACK = '127.0.0.1'
     # seconds given to ssh to set up a tunnel (covers password prompts)
     TIMEOUT = 60
-    # seconds given to ssh to stop before it gets killed
-    STOP_TIMEOUT = 5
-    # attempts with another local port when the one picked was taken
-    PORT_RETRIES = 3
+    # seconds given to the socket of a tunnel to accept a connection when
+    # checking whether it is open
+    CONNECT_TIMEOUT = 1
+    # seconds given to the ssh commands sent to the control socket of a
+    # tunnel (forward, exit) before they get killed
+    CONTROL_TIMEOUT = 5
     # seconds given to the agent to answer through a new tunnel (see
     # mtda.ssh.SshTunnel, without TLS)
     PROBE_TIMEOUT = 10

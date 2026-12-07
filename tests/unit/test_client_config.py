@@ -333,16 +333,18 @@ def test_cli_respects_config_remote(monkeypatch, write_config):
 
 
 class FakeTunnel:
-    """SshTunnel recording its arguments, "forwarding" port 40000."""
+    """SshTunnel recording its arguments, forwarding unix:/tmp/fake.sock."""
     instances = []
+    target = 'unix:/tmp/fake.sock'
 
     def __init__(self, host, dest_host, dest_port, **kwargs):
         self.args = (host, dest_host, dest_port)
+        self.kwargs = kwargs
         self.closed = 0
         FakeTunnel.instances.append(self)
 
     def open(self):
-        return 40000
+        return FakeTunnel.target
 
     def close(self):
         self.closed += 1
@@ -358,19 +360,26 @@ def tunnels(monkeypatch):
 
 def test_ssh_tunnel(make_client, tunnels):
     c = make_client(None, ssh='lab1')
-    assert c.config.endpoint == ('127.0.0.1', 40000)
+    assert c.config.target == 'unix:/tmp/fake.sock'
     assert c.remote() == 'localhost'
     assert c.ctrlport() == 5556
     assert c.ssh_host() == 'lab1'
     assert tunnels[-1].args == ('lab1', 'localhost', 5556)
+    # an agent without TLS is probed
+    assert tunnels[-1].kwargs['probe'] is True
 
 
 def test_no_ssh_tunnel(make_client, tunnels):
     c = make_client()
     assert c.ssh_host() is None
-    assert c.config.endpoint == (HOST, 5556)
+    assert c.config.target == f'{HOST}:5556'
     assert c.agent_name() == HOST
     assert tunnels == []
+
+
+def test_no_ssh_tunnel_ipv6(make_client, tunnels):
+    c = make_client('[fd00::5]:7000')
+    assert c.config.target == '[fd00::5]:7000'
 
 
 def test_ssh_host_from_config(make_client, tunnels):
@@ -417,20 +426,27 @@ def test_ssh_does_not_resolve_locally(make_client, tunnels, monkeypatch):
 
     monkeypatch.setattr(ClientConfig, '_resolve', fail)
     c = make_client('agent.lab.invalid', ssh='lab1')
+    # the agent as seen from the SSH host
     assert c.remote() == 'agent.lab.invalid'
     assert tunnels[-1].args == ('lab1', 'agent.lab.invalid', 5556)
+
+
+def test_ssh_remote_from_config(make_client, tunnels):
+    make_client(None, '[remote]\nhost = board1.lab\ncontrol = 7000\n',
+                ssh='lab1')
+    assert tunnels[-1].args == ('lab1', 'board1.lab', 7000)
 
 
 def test_ssh_remote_with_port(make_client, tunnels):
     c = make_client('10.0.0.5:7000', ssh='lab1')
     assert tunnels[-1].args == ('lab1', '10.0.0.5', 7000)
-    assert c.config.endpoint == ('127.0.0.1', 40000)
+    assert c.config.target == 'unix:/tmp/fake.sock'
 
 
 @pytest.mark.parametrize('remote,name', [
-    (None, 'lab1'),
+    ('localhost', 'lab1'),
     ('127.0.0.1', 'lab1'),
-    ('[::1]', 'lab1'),
+    ('::1', 'lab1'),
     ('10.0.0.5', 'lab1:10.0.0.5'),
 ])
 def test_agent_name_with_ssh(make_client, tunnels, remote, name):
@@ -438,12 +454,15 @@ def test_agent_name_with_ssh(make_client, tunnels, remote, name):
 
 
 def test_ssh_tls_target_name(make_client, tunnels, tmp_path):
+    """The certificate is checked against the agent host, not the local
+    end of the tunnel."""
     import mtda.tls
     ca = tmp_path / 'ca.pem'
     ca.write_bytes(b'')
     c = make_client('mtdas://agent.example:8443',
                     f'[security]\ntls_ca = {ca}\n', ssh='lab1')
     assert c.config.tls_target_name == 'agent.example'
+    assert tunnels[-1].kwargs['probe'] is False
     options = dict(mtda.tls.channel_options(c.config))
     assert options['grpc.ssl_target_name_override'] == 'agent.example'
 
@@ -472,8 +491,8 @@ def test_ssh_console_remote_uses_tunnel(make_client, tunnels, monkeypatch):
     consoles = []
 
     class FakeOutput:
-        def __init__(self, host, port, screen, **kwargs):
-            consoles.append((host, port))
+        def __init__(self, host, port, screen, target=None, **kwargs):
+            consoles.append((host, port, target))
 
         def start(self):
             pass
@@ -485,7 +504,8 @@ def test_ssh_console_remote_uses_tunnel(make_client, tunnels, monkeypatch):
     c = make_client(None, ssh='lab1')
     c.console_remote(c.remote(), 'screen')
     c.console_remote('192.0.2.3', 'screen')
-    assert consoles == [('127.0.0.1', 40000), ('192.0.2.3', 5556)]
+    assert consoles == [('localhost', 5556, 'unix:/tmp/fake.sock'),
+                        ('192.0.2.3', 5556, None)]
 
 
 def test_ssh_console_remote_other_agent_tls_name(make_client, tunnels,

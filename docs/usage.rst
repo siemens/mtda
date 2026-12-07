@@ -77,9 +77,9 @@ Global options:
 * ``--json``:
     Print the result as JSON (see `JSON output`_).
 * ``--ssh[=HOST]``:
-    Connect to the agent through an SSH tunnel to ``HOST`` (see `SSH
-    tunnel`_). Without ``HOST``, the ``ssh-host`` setting of the ``[remote]``
-    section of the configuration is used.
+    *Experimental.* Connect to the agent through an SSH tunnel to ``HOST``
+    (see `SSH tunnel`_). Without ``HOST``, the ``ssh-host`` setting of the
+    ``[remote]`` section of the configuration is used.
 * ``--debug[=LEVEL]``:
     Print what the client does to stderr (see `Debug messages`_): ``LEVEL``
     ``1`` (the default), ``2`` for details or ``0`` for nothing.
@@ -98,7 +98,7 @@ given (the options take precedence):
   ``control``) settings of ``[remote]``.
 * ``MTDA_SESSION_KEY``: session key (``-k``), overriding the ``session-key``
   setting of ``[main]``.
-* ``MTDA_SSH``: SSH host to tunnel through (``--ssh``).
+* ``MTDA_SSH``: SSH host to tunnel through (``--ssh``, experimental).
 * ``MTDA_DEBUG``: debug level (``--debug``).
 
 ``MTDA_SESSION`` names the session of the client (``<name>#<key>``, see
@@ -113,7 +113,7 @@ asked for more with ``--debug`` (or ``MTDA_DEBUG``):
 * ``1`` (``--debug``): what the client does, such as the SSH tunnel it opened
   or the agent it found with Zeroconf.
 * ``2`` (``--debug=2``): details, such as the configuration files read, the
-  ``ssh`` command and the output of ``ssh``.
+  ``ssh`` commands and the output of ``ssh``.
 
 The level must be attached to the option with ``=``: ``mtda-cli --debug target
 on`` runs ``target on`` at level 1. The ``debug`` setting of ``[main]`` only
@@ -126,14 +126,20 @@ standard ``logging`` module (``mtda.*`` loggers).
 SSH tunnel
 ^^^^^^^^^^
 
+.. note::
+
+   ``--ssh`` is experimental: its behavior and options may still change, and
+   SSH setups not covered below may not work yet. Please report the ones that
+   do not.
+
 When the gRPC port of the agent may not be reached directly (e.g. it only
 listens on the loopback interface of the MTDA host or is behind a firewall),
 ``mtda-cli`` may connect to it through an SSH tunnel with ``--ssh``. The tunnel
 is set up by the OpenSSH client (``ssh``, package ``openssh-client``) run by
-``mtda-cli``, which forwards a random local port to the agent: the settings of
-``~/.ssh/config`` (aliases, ``User``, ``IdentityFile``, ``ProxyJump``...),
-``ssh-agent`` and password or passphrase prompts are supported as with
-``ssh``. The tunnel is closed when ``mtda-cli`` exits::
+``mtda-cli``: the login settings of ``~/.ssh/config`` (aliases, ``User``,
+``IdentityFile``, ``ProxyJump``...), ``ssh-agent`` and password or passphrase
+prompts are supported as with ``ssh``. No change of ``~/.ssh/config`` is
+needed. The tunnel is closed when ``mtda-cli`` exits::
 
     # tunnel through lab1 to the agent running on lab1
     $ mtda-cli --ssh=lab1 target on
@@ -143,7 +149,7 @@ is set up by the OpenSSH client (``ssh``, package ``openssh-client``) run by
 
 ``HOST`` uses the ssh syntax (``[user@]hostname`` or an alias of
 ``~/.ssh/config``) and must be attached to the option with ``=``:
-``mtda-cli --ssh target on`` tunnels to the ``ssh-host`` setting and runs
+``mtda-cli --ssh target on`` tunnels through the ``ssh-host`` setting and runs
 ``target on``. Without ``--ssh``, the ``MTDA_SSH`` environment variable may
 name the SSH host (``MTDA_SSH=lab1 mtda-cli target on``).
 
@@ -158,6 +164,32 @@ With ``mtdas://`` (TLS), the certificate of the agent is checked against its
 host name (or the ``tls_server_name`` setting), not the local end of the
 tunnel.
 
+The tunnel is set up in two steps, so that nothing but the login settings of
+the SSH configuration is used:
+
+1. ``ssh -f -N`` connects to the host with all the forwards of its
+   configuration cleared (``ClearAllForwardings``) and without remote
+   command, terminal or local command. It returns once connected:
+   ``mtda-cli`` fails with the error of ``ssh`` when the connection cannot be
+   established (e.g. unknown or unreachable host, authentication refused).
+2. ``ssh -O forward``, sent to that connection through a control socket of
+   its own, forwards a UNIX socket to the agent. It does not read the SSH
+   configuration (``-F /dev/null``).
+
+Both sockets are in a private temporary directory: no local TCP port is used,
+so the ``LocalForward``, ``RemoteForward`` and ``DynamicForward`` settings of
+the host, ports taken by other programs or another ``ssh`` you keep running to
+the same host do not matter, and connection sharing set up in
+``~/.ssh/config`` (``ControlMaster`` / ``ControlPath``) is not used. Each
+``mtda-cli`` command opens a connection of its own: use keys with
+``ssh-agent`` to avoid being asked for a password each time. With
+``--debug=2``, the ``ssh`` commands and their output are shown (see `Debug
+messages`_); run ``ssh`` yourself to debug the SSH connection.
+
+To use a forward of your own instead (e.g. a ``LocalForward`` of an ``ssh``
+you keep running), connect to its local port without ``--ssh``
+(``mtda-cli -r localhost:15556 ...``).
+
 Commands serving data in the background (``storage mount``, ``storage
 connect``, ``video view`` and ``video proxy``, unless run with
 ``--foreground``) open a tunnel of their own, from a process without
@@ -170,15 +202,6 @@ may only be used if ``sudo`` keeps the ``SSH_AUTH_SOCK`` variable (``sudo -E``
 or ``env_keep``)::
 
     $ sudo --preserve-env=SSH_AUTH_SOCK mtda-cli --ssh=lab1 storage mount
-
-The tunnel is set up with ``ssh -f``: ``mtda-cli`` fails with the error of
-``ssh`` when the SSH connection cannot be established (e.g. unknown or
-unreachable host, authentication refused). The ``ssh`` running in the
-background is controlled through a control socket of its own (connection
-sharing set up in ``~/.ssh/config`` with ``ControlMaster`` / ``ControlPath``
-is not used) and stopped when ``mtda-cli`` exits. With ``--debug=2``, the
-``ssh`` command and its output are shown
-(see `Debug messages`_); run ``ssh`` yourself to debug the SSH connection.
 
 Target commands
 ~~~~~~~~~~~~~~~

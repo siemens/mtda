@@ -154,16 +154,17 @@ General settings
   * ``control``: integer [optional]
       Remote port listening for gRPC requests (defaults to ``5556``). All
       traffic — control commands, console streaming and data transfers — flows
-      over this single port.
+      over this single port. When the client connects through an SSH tunnel
+      (see ``ssh-host``), it is the port of the agent on the SSH host side.
 
   * ``host``: string [optional]
       Remote host name or ip to connect to as a client to interact with the
-      MTDA agent (defaults to ``localhost``). When the client connects
-      through an SSH tunnel (see ``ssh-host``), it is resolved by the SSH host:
-      ``localhost`` is then the agent running on the SSH host.
+      MTDA agent (defaults to ``localhost``). When the client connects through
+      an SSH tunnel (see ``ssh-host``), it is resolved by the SSH host
+      (``localhost`` being the agent running on the SSH host).
 
   * ``ssh-host``: string [optional]
-      Default SSH destination (``[user@]host`` or an alias of
+      *Experimental.* Default SSH destination (``[user@]host`` or an alias of
       ``~/.ssh/config``) used by ``mtda-cli --ssh`` (``--ssh`` without host)
       to reach the agent through an SSH tunnel, see the ``--ssh`` option of
       ``mtda-cli``.

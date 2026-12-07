@@ -13,14 +13,16 @@ import json
 import logging
 import os
 import shutil
+import signal
 import socket
 import stat
 import subprocess
+import time
 
 import pytest
 
 import mtda.constants as CONSTS
-from fake_ssh import running
+from fake_ssh import pids, running
 from mtda.ssh import SshError, SshTunnel
 
 FAKE_SSH = os.path.join(os.path.dirname(__file__), 'fake_ssh.py')
@@ -31,10 +33,24 @@ def fake_ssh(tmp_path, monkeypatch):
     path = tmp_path / 'ssh'
     shutil.copy(FAKE_SSH, path)
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    for name in ('FAKE_SSH_MODE', 'FAKE_SSH_STDERR', 'FAKE_SSH_STATE', 'FAKE_SSH_ARGV'):
+    for name in ('FAKE_SSH_MODE', 'FAKE_SSH_STDERR', 'FAKE_SSH_ARGV',
+                 'FAKE_SSH_CONFIG'):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv('SUDO_USER', raising=False)
     return str(path)
+
+
+@pytest.fixture
+def argv_log(tmp_path, monkeypatch):
+    """Arguments of the ssh commands run, in order."""
+    path = tmp_path / 'argv.jsonl'
+    monkeypatch.setenv('FAKE_SSH_ARGV', str(path))
+
+    def read():
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines()]
+    return read
 
 
 @pytest.fixture
@@ -45,40 +61,67 @@ def tunnels():
         tunnel.close()
 
 
+@pytest.fixture
+def busy_port():
+    """Local port already open (e.g. by an ssh of the user)."""
+    sock = socket.socket()
+    sock.bind(('127.0.0.1', 0))
+    sock.listen(8)
+    yield sock.getsockname()[1]
+    sock.close()
+
+
 def make(tunnels, command, host='lab1', dest='localhost', port=5556, **kwargs):
     tunnel = SshTunnel(host, dest, port, command=command, **kwargs)
     tunnels.append(tunnel)
     return tunnel
 
 
-def pid_of(tunnel):
-    """pid of the fake ssh running in the background for tunnel."""
-    with open(tunnel.control) as f:
-        return int(f.read())
+def started(tunnel):
+    """pids of the fake ssh processes running in the background for tunnel
+    (the connection first)."""
+    return pids(tunnel.control)
+
+
+def connect(tunnel):
+    """First byte sent through the tunnel."""
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(2)
+        sock.connect(tunnel.path)
+        return sock.recv(1)
 
 
 def test_argv():
-    argv = SshTunnel('user@lab1', 'localhost', 5556)._argv(40000, '/tmp/x/ctl')
+    argv = SshTunnel('user@lab1', 'localhost', 5556)._argv('/tmp/x/ctl')
     assert argv[0] == CONSTS.SSH.COMMAND
     assert argv[-2:] == ['--', 'user@lab1']
-    assert '-f' in argv
-    assert 'ExitOnForwardFailure=yes' in argv
-    assert 'ControlMaster=yes' in argv
-    assert 'ControlPath=/tmp/x/ctl' in argv
-    assert 'ControlPersist=no' in argv
-    assert argv[argv.index('-L') + 1] == '127.0.0.1:40000:localhost:5556'
-    assert argv.index('-L') < argv.index('--')
+    for option in ('-f', '-N', '-n', 'ControlPath=/tmp/x/ctl',
+                   'ClearAllForwardings=yes', 'ControlMaster=yes',
+                   'ControlPersist=no', 'RemoteCommand=none', 'RequestTTY=no',
+                   'PermitLocalCommand=no'):
+        assert option in argv
+    assert '-L' not in argv
+    assert '-F' not in argv
 
 
-def test_argv_ipv6():
-    argv = SshTunnel('lab1', '::1', 5556)._argv(40000, '/tmp/x/ctl')
-    assert argv[argv.index('-L') + 1] == '127.0.0.1:40000:[::1]:5556'
+def test_forward_argv():
+    argv = SshTunnel('user@lab1', 'board1.lab', 7000)._forward_argv(
+        '/tmp/x/ctl', '/tmp/x/agent.sock')
+    assert argv[1:] == ['-F', '/dev/null', '-o', 'ControlPath=/tmp/x/ctl',
+                        '-O', 'forward', '-L', '/tmp/x/agent.sock:board1.lab:7000',
+                        '--', 'user@lab1']
+
+
+def test_forward_argv_ipv6():
+    argv = SshTunnel('lab1', 'fd00::5', 5556)._forward_argv('c', 's')
+    assert 's:[fd00::5]:5556' in argv
 
 
 def test_control_argv():
-    argv = SshTunnel('user@lab1', 'localhost', 5556)._control_argv('/tmp/x/ctl', 'exit')
-    assert argv[1:] == ['-o', 'ControlPath=/tmp/x/ctl', '-O', 'exit',
-                        '--', 'user@lab1']
+    argv = SshTunnel('user@lab1', 'localhost', 5556)._control_argv(
+        '/tmp/x/ctl', 'exit')
+    assert argv[1:] == ['-F', '/dev/null', '-o', 'ControlPath=/tmp/x/ctl',
+                        '-O', 'exit', '--', 'user@lab1']
 
 
 @pytest.mark.parametrize('host', ['', None, '-oProxyCommand=touch /tmp/x', '-v'])
@@ -87,59 +130,102 @@ def test_invalid_host(host):
         SshTunnel(host, 'localhost', 5556)
 
 
+def test_no_destination():
+    with pytest.raises(SshError, match='no destination'):
+        SshTunnel('lab1', '', 5556)
+
+
 def test_missing_command(tmp_path):
-    tunnel = SshTunnel('lab1', 'localhost', 5556, command=str(tmp_path / 'no-ssh'))
+    tunnel = SshTunnel('lab1', 'localhost', 5556,
+                       command=str(tmp_path / 'no-ssh'))
     with pytest.raises(SshError, match='openssh-client'):
         tunnel.open()
     assert tunnel.control is None
 
 
-def test_open_close(fake_ssh, tunnels, tmp_path, monkeypatch):
-    argv_file = tmp_path / 'argv.json'
-    monkeypatch.setenv('FAKE_SSH_ARGV', str(argv_file))
-    tunnel = make(tunnels, fake_ssh, host='user@lab1', dest='10.0.0.5', port=7000)
-    port = tunnel.open()
-    assert port == tunnel.port
-    assert tunnel.alive
-    with socket.create_connection((CONSTS.SSH.LOOPBACK, port), timeout=2):
-        pass
-    argv = json.loads(argv_file.read_text())
-    assert argv[-2:] == ['--', 'user@lab1']
-    assert argv[argv.index('-L') + 1] == f'127.0.0.1:{port}:10.0.0.5:7000'
-    pid = pid_of(tunnel)
+def test_open_close(fake_ssh, tunnels, argv_log):
+    tunnel = make(tunnels, fake_ssh, host='user@lab1')
+    target = tunnel.open()
     directory = os.path.dirname(tunnel.control)
+    assert target == f'unix:{directory}/agent.sock'
+    assert tunnel.path == f'{directory}/agent.sock'
+    assert stat.S_IMODE(os.stat(directory).st_mode) == 0o700
+    assert tunnel.alive
+    assert connect(tunnel) == b'\0'
+    argvs = argv_log()
+    assert len(argvs) == 2
+    assert '-f' in argvs[0] and argvs[0][-2:] == ['--', 'user@lab1']
+    assert argvs[1][argvs[1].index('-O') + 1] == 'forward'
+    processes = started(tunnel)
+    assert len(processes) == 2
     tunnel.close()
-    assert not running(pid)
+    assert not any(running(pid) for pid in processes)
     assert not os.path.exists(directory)
     assert not tunnel.alive
-    assert tunnel.port is None
+    assert tunnel.path is None
+    assert tunnel.target is None
+
+
+def test_config_forwards_ignored(fake_ssh, tunnels, busy_port, monkeypatch):
+    """The forwards of the SSH configuration are not set up: their ports
+    being taken (e.g. by an ssh of the user to the same host) does not
+    matter."""
+    monkeypatch.setenv('FAKE_SSH_CONFIG',
+                       f'localforward {busy_port} [localhost]:5556\n'
+                       f'localforward {busy_port} [localhost]:80')
+    tunnel = make(tunnels, fake_ssh)
+    tunnel.open()
+    assert connect(tunnel) == b'\0'
+
+
+def test_fake_ssh_sets_up_config_forwards(fake_ssh, busy_port, monkeypatch):
+    """Without the options of the tunnel, the fake ssh fails as ssh on the
+    forwards of the configuration (the test above would be meaningless
+    otherwise)."""
+    monkeypatch.setenv('FAKE_SSH_CONFIG', f'localforward {busy_port} [localhost]:80')
+    result = subprocess.run([fake_ssh, '-f', '-N', '--', 'lab1'],
+                            capture_output=True, text=True)
+    assert result.returncode == 255
+    assert 'Address already in use' in result.stderr
+
+
+def test_parallel_tunnels(fake_ssh, tunnels):
+    first, second = make(tunnels, fake_ssh), make(tunnels, fake_ssh)
+    first.open()
+    second.open()
+    assert first.path != second.path
+    assert connect(first) == connect(second) == b'\0'
+    first.close()
+    assert connect(second) == b'\0'
 
 
 def test_open_twice(fake_ssh, tunnels):
     tunnel = make(tunnels, fake_ssh)
-    port = tunnel.open()
-    pid = pid_of(tunnel)
-    assert tunnel.open() == port
-    assert pid_of(tunnel) == pid
+    target = tunnel.open()
+    processes = started(tunnel)
+    assert tunnel.open() == target
+    assert started(tunnel) == processes
 
 
 def test_open_again_once_stopped(fake_ssh, tunnels):
     """A tunnel whose ssh stopped is set up again."""
-    import signal
     tunnel = make(tunnels, fake_ssh)
     tunnel.open()
-    pid = pid_of(tunnel)
-    os.kill(pid, signal.SIGTERM)
+    processes = started(tunnel)
+    for pid in processes:
+        os.kill(pid, signal.SIGTERM)
+    while any(running(pid) for pid in processes):
+        time.sleep(0.01)
     tunnel.open()
     assert tunnel.alive
-    assert pid_of(tunnel) != pid
+    assert started(tunnel) != processes
 
 
 def test_context_manager(fake_ssh):
     with SshTunnel('lab1', 'localhost', 5556, command=fake_ssh) as tunnel:
-        pid = pid_of(tunnel)
+        processes = started(tunnel)
         assert tunnel.alive
-    assert not running(pid)
+    assert not any(running(pid) for pid in processes)
 
 
 def test_close_twice(fake_ssh, tunnels):
@@ -167,71 +253,54 @@ def test_fail(fake_ssh, tunnels, monkeypatch):
     assert tunnel._dir is None
 
 
-def test_fail_with_listener_on_port(fake_ssh, tunnels, monkeypatch):
-    """Something answering on the local port does not make a tunnel: only
-    the outcome of ssh counts."""
-    import mtda.ssh
-    listener = socket.socket()
-    listener.bind((CONSTS.SSH.LOOPBACK, 0))
-    listener.listen(1)
-    monkeypatch.setattr(mtda.ssh, '_free_port', lambda: listener.getsockname()[1])
-    monkeypatch.setenv('FAKE_SSH_MODE', 'fail')
-    monkeypatch.setenv('FAKE_SSH_STDERR', 'ssh: connect to host lab1 port 22: '
-                                          'No route to host')
+def test_forward_fail(fake_ssh, tunnels, monkeypatch):
+    """A forward refused by the connection stops it."""
+    monkeypatch.setenv('FAKE_SSH_MODE', 'forward-fail')
+    monkeypatch.setenv('FAKE_SSH_STDERR',
+                       'mux_client_forward: forwarding request failed: '
+                       'Port forwarding failed')
     tunnel = make(tunnels, fake_ssh)
-    try:
-        with pytest.raises(SshError, match='No route to host'):
-            tunnel.open()
-    finally:
-        listener.close()
-
-
-def test_port_in_use_retried(fake_ssh, tunnels, tmp_path, monkeypatch):
-    state = tmp_path / 'state'
-    monkeypatch.setenv('FAKE_SSH_MODE', 'inuse')
-    monkeypatch.setenv('FAKE_SSH_STATE', str(state))
-    tunnel = make(tunnels, fake_ssh)
-    port = tunnel.open()
-    assert state.exists()
-    assert tunnel.alive
-    with socket.create_connection((CONSTS.SSH.LOOPBACK, port), timeout=2):
-        pass
-
-
-def test_port_in_use_new_control(fake_ssh, tunnels, tmp_path, monkeypatch):
-    """Each attempt gets a control socket of its own (in the same directory)."""
-    monkeypatch.setenv('FAKE_SSH_MODE', 'inuse')
-    monkeypatch.setenv('FAKE_SSH_STATE', str(tmp_path / 'state'))
-    tunnel = make(tunnels, fake_ssh)
-    port = tunnel.open()
-    assert tunnel.control == os.path.join(tunnel._dir, f'ctl-{port}')
-
-
-def test_port_in_use_gives_up(fake_ssh, tunnels, monkeypatch):
-    monkeypatch.setenv('FAKE_SSH_MODE', 'fail')
-    monkeypatch.setenv('FAKE_SSH_STDERR', 'bind [127.0.0.1]:1: Address already in use')
-    tunnel = make(tunnels, fake_ssh)
-    with pytest.raises(SshError, match='no free local port'):
+    with pytest.raises(SshError, match='Port forwarding failed'):
         tunnel.open()
+    assert tunnel.control is None
+    assert tunnel._dir is None
+    assert tunnel.path is None
 
 
-def test_timeout(fake_ssh, tunnels, monkeypatch, tmp_path):
+def test_forward_fail_stops_connection(fake_ssh, tunnels, monkeypatch):
+    tunnel = make(tunnels, fake_ssh)
+    processes = []
+    real_forward_argv = tunnel._forward_argv
+
+    def forward_argv(control, path):
+        processes.extend(pids(control))
+        monkeypatch.setenv('FAKE_SSH_MODE', 'forward-fail')
+        return real_forward_argv(control, path)
+
+    monkeypatch.setattr(tunnel, '_forward_argv', forward_argv)
+    with pytest.raises(SshError):
+        tunnel.open()
+    assert len(processes) == 1
+    assert not running(processes[0])
+
+
+def test_timeout(fake_ssh, tunnels, monkeypatch):
     """ssh never getting connected fails once timed out (and is stopped)."""
     monkeypatch.setenv('FAKE_SSH_MODE', 'hang')
     tunnel = make(tunnels, fake_ssh, timeout=0.5)
-    started = []
+    procs = []
     real_popen = subprocess.Popen
 
     def popen(*args, **kwargs):
         proc = real_popen(*args, **kwargs)
-        started.append(proc)
+        procs.append(proc)
         return proc
 
     monkeypatch.setattr(subprocess, 'Popen', popen)
     with pytest.raises(SshError, match='failed: no connection after 0.5 seconds'):
         tunnel.open()
-    assert len(started) == 1
-    assert started[0].poll() is not None
+    assert len(procs) == 1
+    assert procs[0].poll() is not None
     assert tunnel.control is None
     assert tunnel._dir is None
 
@@ -239,11 +308,11 @@ def test_timeout(fake_ssh, tunnels, monkeypatch, tmp_path):
 def test_debug(fake_ssh, tunnels, caplog):
     caplog.set_level(logging.DEBUG, logger='mtda.ssh')
     tunnel = make(tunnels, fake_ssh)
-    port = tunnel.open()
+    tunnel.open()
     records = [(r.levelno, r.getMessage()) for r in caplog.records]
-    assert any(level == logging.DEBUG and '-L' in msg for level, msg in records)
-    assert (logging.INFO, f'ssh tunnel: 127.0.0.1:{port} -> localhost:5556 '
-                          'via lab1') in records
+    assert any(level == logging.DEBUG and '-N' in msg for level, msg in records)
+    assert any(level == logging.DEBUG and 'forward' in msg for level, msg in records)
+    assert (logging.INFO, 'ssh tunnel: localhost:5556 via lab1') in records
 
 
 def test_output_logged(fake_ssh, tunnels, monkeypatch, caplog):
@@ -257,22 +326,10 @@ def test_output_logged(fake_ssh, tunnels, monkeypatch, caplog):
         [(r.levelno, r.getMessage()) for r in caplog.records]
 
 
-def test_port_in_use_retried_when_debugging(fake_ssh, tunnels, tmp_path,
-                                            monkeypatch, caplog):
-    """The output of ssh is still checked when shown."""
-    caplog.set_level(logging.DEBUG, logger='mtda.ssh')
-    monkeypatch.setenv('FAKE_SSH_MODE', 'inuse')
-    monkeypatch.setenv('FAKE_SSH_STATE', str(tmp_path / 'state'))
-    tunnel = make(tunnels, fake_ssh)
-    tunnel.open()
-    assert tunnel.alive
-    assert any('taken' in r.getMessage() for r in caplog.records)
-
-
 @pytest.mark.parametrize('level,shown,hidden', [
     (0, [], ['ssh tunnel']),
-    (1, ['mtda-cli: ssh tunnel: 127.0.0.1:'], ['ExitOnForwardFailure']),
-    (2, ['mtda-cli: ssh tunnel: 127.0.0.1:', 'ExitOnForwardFailure'], []),
+    (1, ['mtda-cli: ssh tunnel: localhost:5556 via lab1'], ['ClearAllForwardings']),
+    (2, ['mtda-cli: ssh tunnel: localhost:5556 via lab1', 'ClearAllForwardings'], []),
 ])
 def test_client_messages(fake_ssh, monkeypatch, write_config, capfd, level,
                          shown, hidden):
@@ -296,7 +353,7 @@ def test_client_messages(fake_ssh, monkeypatch, write_config, capfd, level,
 
 def test_probe_reaches_destination(fake_ssh, tunnels):
     tunnel = make(tunnels, fake_ssh, probe=True)
-    assert tunnel.open() == tunnel.port
+    tunnel.open()
     assert tunnel.alive
 
 
@@ -317,16 +374,16 @@ def test_probe_silent_destination(fake_ssh, tunnels, monkeypatch):
     monkeypatch.setenv('FAKE_SSH_MODE', 'silent')
     monkeypatch.setattr(CONSTS.SSH, 'PROBE_TIMEOUT', 0.2)
     tunnel = make(tunnels, fake_ssh, probe=True)
-    assert tunnel.open() == tunnel.port
+    tunnel.open()
+    assert tunnel.path is not None
 
 
-def test_probe_port_not_forwarded():
-    """A local port nothing listens on is not blamed on the SSH host."""
-    import mtda.ssh
+def test_probe_not_forwarded(tmp_path):
+    """A socket nothing listens on is not blamed on the SSH host."""
     tunnel = SshTunnel('lab1', 'localhost', 5556)
     with pytest.raises(SshError, match='not forwarded') as exc:
-        tunnel._probe(mtda.ssh._free_port())
-    assert isinstance(exc.value.__cause__, ConnectionRefusedError)
+        tunnel._probe(str(tmp_path / 'agent.sock'))
+    assert isinstance(exc.value.__cause__, FileNotFoundError)
 
 
 def test_unknown_sudo_user(fake_ssh, tunnels, monkeypatch, caplog):
@@ -344,21 +401,24 @@ def test_unknown_sudo_user(fake_ssh, tunnels, monkeypatch, caplog):
 def test_no_probe(fake_ssh, tunnels, monkeypatch):
     monkeypatch.setenv('FAKE_SSH_MODE', 'unreachable')
     tunnel = make(tunnels, fake_ssh)
-    assert tunnel.open() == tunnel.port
+    assert tunnel.open() == tunnel.target
 
 
-def test_client_through_tunnel(fake_ssh, monkeypatch, write_config):
+def test_client_through_tunnel(fake_ssh, monkeypatch, write_config, argv_log):
     from mtda.client import Client
     monkeypatch.setattr(CONSTS.SSH, 'COMMAND', fake_ssh)
-    c = Client(None, session='unit', config_files=write_config(''), ssh='lab1')
+    c = Client('board1.lab:7000', session='unit',
+               config_files=write_config(''), ssh='lab1')
     try:
         tunnel = c._tunnel
-        pid = pid_of(tunnel)
+        processes = started(tunnel)
         assert tunnel.alive
-        assert c.config.endpoint == (CONSTS.SSH.LOOPBACK, tunnel.port)
+        assert c.config.target == tunnel.target
+        assert c.config.target.startswith('unix:')
+        assert f'{tunnel.path}:board1.lab:7000' in argv_log()[1]
     finally:
         c.stop()
-    assert not running(pid)
+    assert not any(running(pid) for pid in processes)
     assert c._tunnel is None
 
 
