@@ -716,6 +716,34 @@ def test_write_events(server, fake_nbd, monkeypatch):
         'primary INITIALIZED']
 
 
+def test_progress_reported_while_idle(server, fake_nbd, monkeypatch):
+    """Once the writer caught up with a sender that waits for the progress
+    (e.g. the web upload), the bytes received are reported without
+    waiting for more data."""
+    s = server
+    writable(s, monkeypatch)
+    s.storage_to_host()
+    s.storage_open(4096, session=OWNER)
+    progress = []
+    reported = threading.Event()
+
+    def notify(what, info):
+        fields = info.split()
+        if what == CONSTS.EVENTS.STORAGE and fields[1] == 'WRITING':
+            progress.append(int(fields[2]))
+            if progress[-1] == 3 * 512:
+                reported.set()
+    s.notify = notify
+    writer = s.storage_service.writer
+    for _ in range(3):
+        writer.enqueue(b'x' * 512)
+    try:
+        assert reported.wait(3), f'received not reported: {progress}'
+    finally:
+        assert end_of_write(s) is True
+        s.storage_close(session=OWNER)
+
+
 def test_failed_write(server, fake_nbd, monkeypatch):
     s = server
 

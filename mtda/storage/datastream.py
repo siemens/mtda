@@ -32,8 +32,9 @@ class DataStream(object):
         """ Push data from the client to the backend"""
 
     @abc.abstractmethod
-    def pop(self):
-        """ Get queued data from the backend"""
+    def pop(self, timeout=None):
+        """ Get queued data from the backend (raises RetryException if none
+        within timeout seconds, CONSTS.WRITER.RECV_TIMEOUT if None)"""
 
 
 class QueueDataStream(DataStream):
@@ -68,10 +69,12 @@ class QueueDataStream(DataStream):
         if callback is not None:
             callback()
 
-    def pop(self):
+    def pop(self, timeout=None):
         """Dequeue the next chunk.  Raises RetryException on timeout so the
         writer can apply its retry/give-up logic."""
+        if timeout is None:
+            timeout = CONSTS.WRITER.RECV_TIMEOUT
         try:
-            return self._queue.get(timeout=CONSTS.WRITER.RECV_TIMEOUT)
+            return self._queue.get(timeout=timeout)
         except queue.Empty:
             raise RetryException()

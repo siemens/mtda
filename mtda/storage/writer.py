@@ -50,6 +50,7 @@ class AsyncImageWriter:
         self._seeked = 0
         # number of mapped bytes, if available
         self._mapped = 0
+        self._reported = (0, 0)
         self._zdec = None
 
     @property
@@ -185,6 +186,7 @@ class AsyncImageWriter:
         self._event(f'{CONSTS.STORAGE.WRITING} {details}')
         self._last_notification = now
         self._last_written = self._written
+        self._reported = (self._received, self._written)
 
     def _event(self, status, reason=""):
         self.service.event(status, reason)
@@ -201,10 +203,17 @@ class AsyncImageWriter:
         self._last_written = 0
         self._received = 0
         self._receiving = True
+        self._reported = (0, 0)
         self._written = 0
+        idle_since = time.monotonic()
         while self._exiting is False:
             try:
-                chunk = self._stream.pop()
+                # poll often enough to report the progress made once the
+                # data stopped coming (the throttling of notify_write()
+                # may have skipped the last updates, and a sender
+                # waiting for them would never send more)
+                chunk = self._stream.pop(CONSTS.WRITER.NOTIFY_SECONDS)
+                idle_since = time.monotonic()
                 if len(chunk) == 0:
                     mtda.debug(2, "storage.writer.worker(): empty chunk "
                                   "transfer complete")
@@ -216,6 +225,13 @@ class AsyncImageWriter:
                 self._write(chunk)
 
             except RetryException:
+                if self._reported != (self._received, self._written):
+                    self.notify_write(force=True)
+                if self._receiving is True:
+                    now = time.monotonic()
+                    if now - idle_since < CONSTS.WRITER.RECV_TIMEOUT:
+                        continue
+                    idle_since = now
                 tries = tries - 1
                 if self._receiving is False:
                     if self._size > 0 and self._received == self._size:
