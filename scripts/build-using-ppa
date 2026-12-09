@@ -28,6 +28,30 @@ cleanup() {
 
 trap cleanup EXIT SIGINT
 
+# Check whether a source package version is already published in the PPA
+already_published() {
+    local url="https://api.launchpad.net/devel/~${PPA}/+archive/ubuntu/mtda-${distro}"
+    local total
+    total=$(curl -fsSG "${url}" \
+        --data-urlencode "ws.op=getPublishedSources" \
+        --data-urlencode "source_name=${1}" \
+        --data-urlencode "version=${2}" \
+        --data-urlencode "exact_match=true" 2>/dev/null |
+        python3 -c 'import json,sys; print(json.load(sys.stdin).get("total_size", 0))' 2>/dev/null) || return 1
+    [ "${total:-0}" -gt 0 ]
+}
+
+# Upload with retries as Launchpad's FTP endpoint is occasionally flaky
+upload() {
+    local attempt
+    for attempt in 1 2 3 4 5; do
+        dput -c ${tmp_dir}/dput.conf mtda-ppa "$@" && return 0
+        echo "warning: upload failed (attempt ${attempt}/5)" >&2
+        sleep $((attempt * 10))
+    done
+    return 1
+}
+
 # Stop on error
 set -e
 
@@ -90,6 +114,12 @@ do
     version=$(cd */debian/.. && dpkg-parsechangelog -S Version)
     upstream=$(echo ${version}|cut -d- -f1)
 
+    if already_published ${name} ${version}; then
+        echo "${name} ${version} is already published in the PPA, skipping"
+        popd
+        continue
+    fi
+
     # Copy upstream tarball
     for archive in ${dir}/*.tar.*; do
         [ -f ${archive} ] || continue
@@ -143,6 +173,6 @@ do
     popd
 
     # Upload to PPA
-    dput -c ${tmp_dir}/dput.conf mtda-ppa *.changes
+    upload *.changes
     popd
 done
