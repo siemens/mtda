@@ -156,9 +156,12 @@ class QemuController(Image, driver='qemu'):
                 return True
             raise MissingCowDeviceError('rollback')
 
+        # as large as the image (it may have grown since the start, and its
+        # size is not necessarily a multiple of 1 MiB: the backup GPT is at
+        # the very end of the disk)
+        self.size = os.path.getsize(self.file)
         cmd = ['qemu-img', 'create', '-F', detect_format(self.file),
-               '-f', 'qcow2', '-b', self.file, self.cow,
-               f'{int(self.size / 1024**2)}M']
+               '-f', 'qcow2', '-b', self.file, self.cow, str(self.size)]
         commands.check_call(cmd)
         return True
 

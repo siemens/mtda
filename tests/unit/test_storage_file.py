@@ -56,3 +56,21 @@ def test_storage_file_size(tmp_path, monkeypatch, driver_cls, extra_conf,
             assert f.read(len(sentinel)) == sentinel
     if isinstance(driver, UsbFunctionController):
         driver.loop_device = None
+
+
+def test_qemu_rollback_keeps_the_size_of_the_image(tmp_path, monkeypatch):
+    """The copy-on-write layer is as large as the image, even if it was
+    written since the start and its size is not a multiple of 1 MiB (the
+    guest would not find the backup GPT at the end of the disk)."""
+    img = tmp_path / 'storage.img'
+    driver = QemuController(_mock_mtda())
+    driver.configure({'file': str(img), 'size': '1MiB',
+                      'cow': str(tmp_path / 'storage.qcow2'),
+                      'qmp': '/fake/qmp.sock'})
+    size = 5 * 1024**2 + 17408
+    os.truncate(str(img), size)
+    commands = []
+    monkeypatch.setattr('mtda.commands.check_call', commands.append)
+    monkeypatch.setattr('mtda.storage.qemu.detect_format', lambda f: 'raw')
+    assert driver.rollback() is True
+    assert commands[0][-1] == str(size)
