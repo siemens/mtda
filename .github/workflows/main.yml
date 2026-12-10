@@ -14,7 +14,7 @@ name: CI
 on:
   push:
     branches:
-      - master
+      - main
     tags:
       - v*
   pull_request:
@@ -52,12 +52,12 @@ jobs:
             build/downloads
             build/sstate-cache
       - name: Build Fast CI targets
-        if: github.ref != 'refs/heads/master' && !startsWith(github.ref, 'refs/tags/v')
+        if: github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/v')
         run: |
           ./kas-container build kas/ci/fast.yml
           sudo rm -rf --one-file-system build/tmp/work
       - name: Build Full CI targets for bookworm
-        if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         run: |
           ./kas-container build kas/ci/full-bookworm.yml
           sudo rm -rf --one-file-system build/tmp/work
@@ -67,7 +67,7 @@ jobs:
         with:
           distro: mtda-bookworm
       - name: Build Full CI targets for trixie
-        if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         run: |
           ./kas-container build kas/ci/full-trixie.yml
           sudo rm -rf --one-file-system build/tmp/work
@@ -77,7 +77,7 @@ jobs:
         with:
           distro: mtda-trixie
       - name: Build Full CI targets for noble
-        if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         run: |
           ./kas-container build kas/ci/full-noble.yml
           sudo rm -rf --one-file-system build/tmp/work
