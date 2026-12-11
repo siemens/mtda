@@ -695,15 +695,23 @@ def test_ustreamer_devices(tmp_path):
 @pytest.fixture
 def usbf_commands(monkeypatch):
     """Commands run by the usbf storage driver (blockdev and dmsetup
-    succeed, losetup returns /dev/loop7). The device-mapper devices created
-    and removed with dmsetup are tracked (see _dm_exists())."""
+    succeed, losetup returns /dev/loop7, losetup -j the lines of
+    commands.loops for the file). The device-mapper devices created and
+    removed with dmsetup are tracked (see _dm_exists())."""
     import atexit
     import mtda.storage.usbf as usbf
-    commands = []
+
+    class Commands(list):
+        loops = {}
+
+    commands = Commands()
     mapped = set()
 
     def check_output(cmd, text=None):
         commands.append(cmd)
+        if 'losetup' in cmd[0] and cmd[1] == '-j':
+            return ''.join(f'{loop}: [2049]:12 ({cmd[2]})\n'
+                           for loop in commands.loops.get(cmd[2], []))
         return '/dev/loop7\n' if 'losetup' in cmd[0] else '2048\n'
 
     def check_call(cmd):
@@ -778,6 +786,90 @@ def test_usbf_cow_activation_failure(usbf_commands, monkeypatch):
     with pytest.raises(subprocess.CalledProcessError):
         storage.activate()
     assert cleanups == ['cleanup', 'cleanup']
+
+
+def test_usbf_leftover_loops_detached_on_configure(usbf_commands, tmp_path):
+    image = tmp_path / 'disk.img'
+    image.write_bytes(b'\0' * 512)
+    usbf_commands.loops[str(image)] = ['/dev/loop2', '/dev/loop5']
+    storage = _usbf_storage(f'[storage]\ndriver = usbf\ndevice = {image}\n')
+    assert usbf_commands == [
+        ['/usr/sbin/losetup', '-j', str(image)],
+        ['/usr/sbin/losetup', '-d', '/dev/loop2'],
+        ['/usr/sbin/losetup', '-d', '/dev/loop5'],
+        ['/usr/sbin/losetup', '-f', '--show', str(image)],
+    ]
+    assert storage.loop_device == '/dev/loop7'
+
+
+def test_usbf_leftover_loops_detach_failures_ignored(usbf_commands,
+                                                     monkeypatch, tmp_path):
+    import mtda.storage.usbf as usbf
+    image = tmp_path / 'disk.img'
+    image.write_bytes(b'\0' * 512)
+    usbf_commands.loops[str(image)] = ['/dev/loop2']
+
+    def fail(cmd):
+        usbf_commands.append(cmd)
+        raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(usbf.commands, 'check_call', fail)
+    storage = _usbf_storage(f'[storage]\ndriver = usbf\ndevice = {image}\n')
+    assert usbf_commands[-2:] == [
+        ['/usr/sbin/losetup', '-d', '/dev/loop2'],
+        ['/usr/sbin/losetup', '-f', '--show', str(image)],
+    ]
+    assert storage.loop_device == '/dev/loop7'
+
+
+def test_usbf_loops_released_on_deactivation(usbf_commands, tmp_path):
+    image = tmp_path / 'disk.img'
+    image.write_bytes(b'\0' * 512)
+    cow = tmp_path / 'cow.img'
+    storage = _usbf_storage('[storage.data]\ndriver = usbf\n'
+                            f'device = {image}\ncow = {cow}\n')
+    usbf_commands.clear()
+    usbf_commands.loops[str(cow)] = ['/dev/loop3']
+    storage.activate()
+    assert usbf_commands[:4] == [
+        ['/sbin/blockdev', '--getsz', '/dev/loop7'],
+        ['/usr/sbin/losetup', '-j', str(cow)],
+        ['/usr/sbin/losetup', '-d', '/dev/loop3'],
+        ['/usr/sbin/losetup', '-f', '--show', str(cow)],
+    ]
+    assert storage.cow_loop == '/dev/loop7'
+    usbf_commands.clear()
+    storage.deactivate()
+    assert usbf_commands == [
+        ['/sbin/dmsetup', 'remove', 'mtda-cow-data'],
+        ['/sbin/dmsetup', 'remove', 'mtda-base-data'],
+        ['/usr/sbin/losetup', '-d', '/dev/loop7'],
+        ['/usr/sbin/losetup', '-d', '/dev/loop7'],
+    ]
+    assert storage.cow_loop is None
+    assert storage.loop_device is None
+    # again when the agent exits (atexit): nothing left to release
+    usbf_commands.clear()
+    storage.cleanup()
+    assert usbf_commands == []
+
+
+def test_usbf_loop_released_on_deactivation_without_cow(usbf_commands,
+                                                        tmp_path):
+    image = tmp_path / 'disk.img'
+    image.write_bytes(b'\0' * 512)
+    storage = _usbf_storage(f'[storage]\ndriver = usbf\ndevice = {image}\n')
+    storage.activate()
+    usbf_commands.clear()
+    storage.deactivate()
+    assert usbf_commands == [['/usr/sbin/losetup', '-d', '/dev/loop7']]
+
+
+def test_usbf_device_deactivation_runs_no_command(usbf_commands):
+    storage = _usbf_storage('[storage]\ndriver = usbf\ndevice = /dev/sda\n')
+    storage.activate()
+    storage.deactivate()
+    assert usbf_commands == []
 
 
 def _usbf_cow_storage(usbf_commands, monkeypatch, tmp_path):

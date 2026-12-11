@@ -67,23 +67,61 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
         return f"mtda-cow{self.suffix}"
 
     def cleanup(self):
+        """Remove the copy-on-write device and detach the loop devices
+        (tolerates failures, may be called again: on deactivation and when
+        the agent exits)."""
         self.ctx.debug(3, "storage.usbf.cleanup()")
         result = None
 
-        self.cleanup_cow()
+        if self.has_cow():
+            self.cleanup_cow()
         for attr in ('cow_loop', 'loop_device'):
             device = getattr(self, attr)
             if device is not None:
                 self.ctx.debug(2, "storage.usbf.cleanup(): "
                                   f"removing {device}")
-                cmd = ['/usr/sbin/losetup', '-d', device]
-                commands.check_call(cmd)
+                self._detach_loop(device)
                 setattr(self, attr, None)
         if self.cow_file is not None:
             self.cow_device = None
 
         self.ctx.debug(3, f"storage.usbf.cleanup(): {result}")
         return result
+
+    def _detach_loop(self, device):
+        """Detach the loop device (a busy one is detached by the kernel
+        once released), failures are only logged."""
+        try:
+            commands.check_call(['/usr/sbin/losetup', '-d', device])
+        except (OSError, subprocess.CalledProcessError) as e:
+            self.ctx.debug(1, f"storage.usbf: {device} could not be "
+                              f"detached: {e}")
+
+    def _attach_loop(self, path):
+        """Attach path to a free loop device and return it, once the loop
+        devices left over by a previous run of the agent (that did not
+        detach them) were detached."""
+        self._detach_leftover_loops(path)
+        cmd = ['/usr/sbin/losetup', '-f', '--show', path]
+        return commands.check_output(cmd, text=True).strip()
+
+    def _detach_leftover_loops(self, path):
+        """Detach the loop devices backed by path: leftovers, as there is a
+        single agent per host."""
+        try:
+            cmd = ['/usr/sbin/losetup', '-j', path]
+            output = commands.check_output(cmd, text=True)
+        except (OSError, subprocess.CalledProcessError) as e:
+            self.ctx.debug(1, f"storage.usbf: loop devices of {path} could "
+                              f"not be listed: {e}")
+            return
+        # "/dev/loop3: [2049]:1234 (/var/lib/mtda/storage.img)"
+        for line in output.splitlines():
+            device, sep, _ = line.partition(':')
+            if sep and device.startswith('/dev/'):
+                self.ctx.debug(2, "storage.usbf: detaching leftover "
+                                  f"{device} of {path}")
+                self._detach_loop(device)
 
     def _dm_exists(self, name):
         """Whether the device-mapper device name exists."""
@@ -120,8 +158,7 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
 
         self.file = self.user_device
         if self.user_file:
-            cmd = ['/usr/sbin/losetup', '-f', '--show', self.user_file]
-            self.loop_device = commands.check_output(cmd, text=True).strip()
+            self.loop_device = self._attach_loop(self.user_file)
             self.file = self.loop_device
             self.ctx.debug(2, "storage.usbf.configure(): created loopback "
                               f"device {self.loop_device} for "
@@ -135,6 +172,7 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
             self.base_device = self.file
             self.file = f"/dev/mapper/{self.dm_cow}"
 
+        # released on deactivation, also on other exits of the agent
         if self.user_file or self.has_cow():
             atexit.register(self.cleanup)
 
@@ -171,8 +209,10 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
             self.setup_cow()
 
     def deactivate(self):
-        if self.has_cow():
-            self.cleanup_cow()
+        # the agent exits without running the atexit handlers (see
+        # mtda-service): the loop devices are detached here, the storage
+        # is not activated again
+        self.cleanup()
         super().deactivate()
 
     def setup_cow(self):
@@ -209,8 +249,7 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
         if os.path.getsize(self.cow_file) < size:
             os.truncate(self.cow_file, size)
         if self.cow_loop is None:
-            cmd = ['/usr/sbin/losetup', '-f', '--show', self.cow_file]
-            self.cow_loop = commands.check_output(cmd, text=True).strip()
+            self.cow_loop = self._attach_loop(self.cow_file)
             self.ctx.debug(2, "storage.usbf.setup_cow_file(): created "
                               f"loopback device {self.cow_loop} for "
                               f"{self.cow_file}")

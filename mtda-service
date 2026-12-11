@@ -161,7 +161,9 @@ class Application:
             except Exception:
                 pass
         # a gRPC handler still stuck in the pool must not block the exit
-        # (the interpreter joins the pool workers at exit)
+        # (the interpreter joins the pool workers at exit). The atexit
+        # handlers do not run: resources (e.g. loop devices) are released
+        # by agent.stop()
         sys.stdout.flush()
         sys.stderr.flush()
         os._exit(0)
