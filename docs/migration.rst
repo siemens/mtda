@@ -270,10 +270,19 @@ Python API, scripts and events
   storage is opened and only apply to that write. Opening fails with the
   error of the call (e.g. the storage is already being written, the
   target is on, the target is locked by another key) before any data is
-  sent. The write lives as long as the call: ending it before
-  ``finish()`` returned (``cancel()``, an interrupted or killed client, a
-  lost connection) aborts the write, even once the whole image was sent,
-  and releases the storage at once.
+  sent. ``finish()`` returns the number of bytes written. Any failure
+  fails the call and is raised by ``send()`` or ``finish()`` as a
+  ``grpc.RpcError``: a failed write (e.g. a corrupt image, no space left)
+  is ``ABORTED`` with the reason of the agent, requests ending without the
+  end of the image are ``INVALID_ARGUMENT``, a write aborted because the
+  target was locked by another key is ``CANCELLED``. The write lives as
+  long as the call: ending it before ``finish()`` returned (``cancel()``,
+  an interrupted or killed client, a lost connection) aborts the write,
+  even once the whole image was sent, and releases the storage at once.
+  A write ending while the client sends nothing (e.g. a stalled sender:
+  "too many retries") also releases the storage at once; the client
+  learns it once it sends more: a following ``send()`` or ``finish()``
+  raises the error.
 * Device and power scripts may no longer use the keyboard driver directly,
   they use the agent API instead: ``mtda.keyboard.esc(5)`` becomes
   ``mtda.keyboard_press('<esc>', repeat=5)``.

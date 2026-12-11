@@ -535,7 +535,6 @@ def test_client_write(server, grpc_stub, monkeypatch):
                 bmap=bmap) as u:
         u.send(gzip.compress(b'data' * 2))
         assert u.finish() == s.storage_service.writer.written
-        assert u.finished
     assert b''.join(written) == b'data' * 2
     assert bmaps[0] == bmap
     wait_free(s)
@@ -555,7 +554,6 @@ def test_client_write_failed(server, grpc_stub, monkeypatch):
         with pytest.raises(grpc.RpcError) as again:
             u.finish()
         assert again.value is e.value
-    assert not u.finished
     wait_free(s)
     assert events[-1] == f'default CORRUPTED {e.value.details()}'
 

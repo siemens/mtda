@@ -113,6 +113,17 @@ def _rpc_code(error):
     return error.code() if hasattr(error, 'code') else None
 
 
+def _error_text(error):
+    """Readable text of an error: the details of a gRPC error (the reason
+    given by the agent; str() of a call is a verbose repr), str() of
+    others."""
+    if isinstance(error, grpc.RpcError) and hasattr(error, 'details'):
+        details = error.details()
+        if details:
+            return details
+    return str(error)
+
+
 def rpc_error_response(error):
     """HTTP status and response (the "result" object sent to the browser)
     for the gRPC error of a remote call: the agent not answering in time
@@ -679,11 +690,14 @@ class StorageWriteHandler(tornado.websocket.WebSocketHandler):
     {"error": str, "lock"?: {...}} (as the result of the REST handlers)
     and the socket is closed. Binary frames are then the data of the image
     and an empty one ends it (the agent then completes the write; its
-    outcome is reported by the storage events). The text {"close": true}
-    releases the storage: once the write completed if the image was
-    ended, the write is aborted otherwise; {"closed": true} is sent and
-    the socket closed. If the socket is closed (e.g. lost) before the
-    write completed, the write is aborted and the storage released at
+    outcome is reported by the storage events). If the write ends before
+    the image was ended (e.g. it failed, the sender stalled, the target
+    was locked by another key), a following binary frame is answered with
+    {"error": str}, the storage released and the socket closed. The text
+    {"close": true} releases the storage: once the write completed if the
+    image was ended, the write is aborted otherwise; {"closed": true} is
+    sent and the socket closed. If the socket is closed (e.g. lost) before
+    the write completed, the write is aborted and the storage released at
     once, so that a truncated image is never taken as a complete write.
 
     The data are sent from a thread of this socket (in order, without
@@ -770,8 +784,12 @@ class StorageWriteHandler(tornado.websocket.WebSocketHandler):
                 await loop.run_in_executor(
                     self._executor, self._upload.send, message)
             except Exception as e:
-                logger.warning(f"write to storage {self._name} failed: {e}")
-                self._write({"error": str(e)})
+                logger.warning(f"write to storage {self._name} failed: "
+                               f"{_error_text(e)}")
+                if isinstance(e, grpc.RpcError):
+                    self._write(rpc_error_response(e)[1])
+                else:
+                    self._write({"error": str(e)})
                 await self._release()
                 self.close()
             return
@@ -802,20 +820,20 @@ class StorageWriteHandler(tornado.websocket.WebSocketHandler):
             logger.debug(f"www.storage-write: {future.result()} bytes "
                          f"written to storage {self._name}")
         else:
-            logger.warning(f"write to storage {self._name} failed: {e}")
+            logger.warning(f"write to storage {self._name} failed: "
+                           f"{_error_text(e)}")
 
     async def _release(self):
         """Release the storage (once): the write is aborted unless it
-        completed."""
+        completed (cancelling the call is a no-op once it ended)."""
         if self._released or self._upload is None:
             return
         self._released = True
-        if not self._upload.finished:
-            try:
-                self._upload.cancel()
-            except Exception as e:
-                logger.warning(f"cannot cancel write to storage "
-                               f"{self._name}: {e}")
+        try:
+            self._upload.cancel()
+        except Exception as e:
+            logger.warning(f"cannot cancel write to storage "
+                           f"{self._name}: {e}")
         self._executor.shutdown(wait=False)
 
     def on_close(self):

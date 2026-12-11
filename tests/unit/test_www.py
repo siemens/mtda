@@ -177,14 +177,18 @@ def test_storage_toggle_handler_default_name(mtda_www, www_client,
 
 
 class _Upload:
-    """Upload returned by storage_write (records what it is sent)."""
+    """Upload returned by storage_write (records what it is sent). As the
+    call of the client, cancel() is a no-op once the call ended (finish()
+    returned or raised): aborted tells whether a cancel() aborted the
+    write."""
 
     def __init__(self, name):
         self.name = name
         self.sent = []
         self.finishes = 0
         self.cancels = 0
-        self.finished = False
+        self.aborted = False
+        self.ended = False
         self.finish_error = None
 
     def send(self, data):
@@ -192,13 +196,15 @@ class _Upload:
 
     def finish(self):
         self.finishes += 1
+        self.ended = True
         if self.finish_error is not None:
             raise self.finish_error
-        self.finished = True
         return sum(len(d) for d in self.sent)
 
     def cancel(self):
         self.cancels += 1
+        if not self.ended:
+            self.aborted = True
 
 
 @pytest.fixture
@@ -398,7 +404,7 @@ def test_storage_write_data(mtda_www, www_client, write_handler):
     upload = www_client.uploads[0]
     assert upload.sent == [b'one', b'two', b'three']
     assert upload.finishes == 1
-    assert upload.cancels == 0
+    assert not upload.aborted
 
 
 def test_storage_write_close(mtda_www, www_client, write_handler):
@@ -432,8 +438,8 @@ def test_storage_write_close(mtda_www, www_client, write_handler):
     assert ws.sent == [{'opened': True}, {'closed': True}]
     assert ws.closed == 1
     assert upload.sent == [b'data']
-    assert upload.finished is True
-    assert upload.cancels == 0
+    assert upload.finishes == 1
+    assert not upload.aborted
 
 
 def test_storage_write_close_failed_write(mtda_www, www_client,
@@ -443,13 +449,15 @@ def test_storage_write_close_failed_write(mtda_www, www_client,
 
     async def run():
         await ws.open()
-        www_client.uploads[0].finish_error = IOError('bad image')
+        www_client.uploads[0].finish_error = _RpcError(
+            grpc.StatusCode.ABORTED, 'bad image')
         await ws.on_message(b'data')
         await ws.on_message(b'')
         await ws.on_message(json.dumps({'close': True}))
     asyncio.run(run())
     assert ws.sent == [{'opened': True}, {'closed': True}]
     assert ws.closed == 1
+    assert not www_client.uploads[0].aborted
 
 
 def test_storage_write_close_before_end(mtda_www, www_client,
@@ -468,6 +476,7 @@ def test_storage_write_close_before_end(mtda_www, www_client,
     assert ws.closed == 1
     assert upload.finishes == 0
     assert upload.cancels == 1
+    assert upload.aborted
 
 
 def test_storage_write_lost(mtda_www, www_client, write_handler):
@@ -486,12 +495,14 @@ def test_storage_write_lost(mtda_www, www_client, write_handler):
     upload = www_client.uploads[0]
     assert upload.sent == [b'data']
     assert upload.cancels == 1
+    assert upload.aborted
     assert upload.finishes == 0
 
 
 def test_storage_write_lost_after_finished(mtda_www, www_client,
                                            write_handler):
-    """Closed once the write completed: nothing to cancel."""
+    """Closed once the write completed: cancelling the ended call does not
+    abort anything."""
     ws = write_handler({'session': 'sess-123', 'name': 'usb'})
 
     async def run():
@@ -501,7 +512,8 @@ def test_storage_write_lost_after_finished(mtda_www, www_client,
         await ws._finishing
         await ws._release()
     asyncio.run(run())
-    assert www_client.uploads[0].cancels == 0
+    assert www_client.uploads[0].finishes == 1
+    assert not www_client.uploads[0].aborted
 
 
 def test_storage_write_ignores_other_text(mtda_www, www_client,
@@ -518,20 +530,59 @@ def test_storage_write_ignores_other_text(mtda_www, www_client,
     assert www_client.uploads[0].cancels == 0
 
 
-def test_storage_write_send_error(mtda_www, www_client, write_handler):
+@pytest.mark.parametrize('error, response', [
+    # the write failed (or ended) on the agent: its reason
+    (lambda: _RpcError(grpc.StatusCode.ABORTED, 'too many retries'),
+     {'error': 'too many retries'}),
+    (lambda: _RpcError(grpc.StatusCode.CANCELLED, 'Cancelled'),
+     {'error': 'Cancelled'}),
+    (lambda: ConnectionError('storage write ended'),
+     {'error': 'storage write ended'}),
+])
+def test_storage_write_send_error(mtda_www, www_client, write_handler,
+                                  error, response):
     ws = write_handler({'session': 'sess-123', 'name': 'usb'})
 
     async def run():
         await ws.open()
 
         def send(data):
-            raise ConnectionError('stream broken')
+            raise error()
         ws._upload.send = send
         await ws.on_message(b'data')
     asyncio.run(run())
-    assert ws.sent == [{'opened': True}, {'error': 'stream broken'}]
+    assert ws.sent == [{'opened': True}, response]
     assert ws.closed == 1
     assert www_client.uploads[0].cancels == 1
+
+
+def test_storage_write_logs_reason(mtda_www, www_client, write_handler,
+                                   caplog):
+    """A failed write is logged with the reason given by the agent."""
+    ws = write_handler({'session': 'sess-123', 'name': 'usb'})
+
+    async def run():
+        await ws.open()
+        www_client.uploads[0].finish_error = _RpcError(
+            grpc.StatusCode.ABORTED, 'bad image')
+        await ws.on_message(b'data')
+        await ws.on_message(b'')
+        try:
+            await ws._finishing
+        except grpc.RpcError:
+            pass
+    with caplog.at_level('WARNING'):
+        asyncio.run(run())
+    assert 'write to storage usb failed: bad image' in caplog.text
+
+
+def test_error_text(mtda_www):
+    assert mtda_www._error_text(
+        _RpcError(grpc.StatusCode.ABORTED, 'no space left')) == \
+        'no space left'
+    assert mtda_www._error_text(_RpcError(grpc.StatusCode.ABORTED, '')) == \
+        str(_RpcError(grpc.StatusCode.ABORTED, ''))
+    assert mtda_www._error_text(ValueError('bad')) == 'bad'
 
 
 def test_storage_write_parallel(mtda_www, www_client, write_handler):

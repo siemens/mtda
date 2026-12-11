@@ -606,11 +606,6 @@ class _ImageUpload:
             except queue.Full:
                 pass
 
-    @property
-    def finished(self):
-        """Whether finish() returned (the image was written)."""
-        return self._result is not None and self._result[1] is None
-
     def send(self, data):
         """Send data (bytes-like) of the image: blocks while the agent is
         behind, raises the error of the call once it ended (grpc.RpcError)
@@ -659,9 +654,9 @@ class _ImageUpload:
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        # leaving without (or failing in) finish() aborts the write
-        if not self.finished:
-            self.cancel()
+        # leaving without (or failing in) finish() aborts the write; no-op
+        # once finish() returned (the call ended)
+        self.cancel()
         return False
 
 
@@ -1035,8 +1030,10 @@ class Client:
         (BmapDict, None for none): returns the opened upload (see
         _ImageUpload: send(), finish(), cancel(), context manager), raises
         the error of the call (grpc.RpcError) if it could not be opened.
-        The write is aborted if the upload is cancelled or left without
-        finish()."""
+        finish() returns the number of bytes written; any failure of the
+        write fails the call, raised by send() or finish() (grpc.RpcError,
+        e.g. ABORTED with the reason of a failed write). The write is
+        aborted if the upload is cancelled or left without finish()."""
         return _ImageUpload(self._impl._stub, session or self._session,
                             size, name, compression, bmap)
 

@@ -671,9 +671,7 @@ def test_upload_opens_first():
     u.send(bytearray(b'cd'))
     u.send(memoryview(b'ef'))
     u.send(b'')  # ignored
-    assert not u.finished
     assert u.finish() == 42
-    assert u.finished
     assert call.kinds() == ['open', 'data', 'data', 'data', 'end']
     assert [r.data for r in call.requests[1:4]] == [b'ab', b'cd', b'ef']
     # the requests are closed after end
@@ -762,7 +760,6 @@ def test_upload_call_ended():
     assert e.value.details() == 'no space left'
     with pytest.raises(grpc.RpcError):
         u.finish()
-    assert not u.finished
     call.go.set()
     # no thread left
     assert call.stream_closed.wait(5)
