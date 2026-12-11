@@ -109,6 +109,42 @@ def foreign_owner(mtda, session):
     return owner if owner and not mine else None
 
 
+def storage_messages(mtda, session):
+    """State of all the configured storages as sent to the browser: the
+    "storage-list" (whether each is written included), their location as
+    STORAGE events and the "storage-default"."""
+    messages = []
+    storages = mtda.storage_list(details=True, session=session)
+    storage_list = []
+    default_storage = None
+    for name, driver, default, cow, hotplug, follow in storages:
+        try:
+            status, writing, _ = mtda.storage_status(name=name, session=session)
+        except Exception as e:
+            logger.debug(f"error getting status for storage {name}: {e}")
+            status, writing = CONSTS.STORAGE.UNKNOWN, False
+        storage_list.append({
+            "name": name,
+            "driver": driver,
+            "default": default,
+            "status": status,
+            "writing": bool(writing),
+            "cow": bool(cow),
+            "hotplug": bool(hotplug),
+            "follow": bool(follow),
+        })
+        if default:
+            default_storage = name
+
+    if storage_list:
+        messages.append({"storage-list": {"storages": storage_list}})
+        for item in storage_list:
+            messages.append({"STORAGE": {"event": f"{item['name']} {item['status']}"}})
+    if default_storage is not None:
+        messages.append({"storage-default": {"name": default_storage}})
+    return messages
+
+
 def _rpc_code(error):
     return error.code() if hasattr(error, 'code') else None
 
@@ -300,34 +336,7 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
                 "event": f"{power_status}"}})
 
             # the web UI shows all configured storages
-            storages = mtda.storage_list(details=True, session=session)
-            storage_list = []
-            default_storage = None
-            for name, driver, default, cow, hotplug, follow in storages:
-                try:
-                    status, writing, _ = mtda.storage_status(name=name, session=session)
-                except Exception as e:
-                    logger.debug(f"error getting status for storage {name}: {e}")
-                    status, writing = CONSTS.STORAGE.UNKNOWN, False
-                storage_list.append({
-                    "name": name,
-                    "driver": driver,
-                    "default": default,
-                    "status": status,
-                    "writing": bool(writing),
-                    "cow": bool(cow),
-                    "hotplug": bool(hotplug),
-                    "follow": bool(follow),
-                })
-                if default:
-                    default_storage = name
-
-            if storage_list:
-                messages.append({"storage-list": {"storages": storage_list}})
-                for item in storage_list:
-                    messages.append({"STORAGE": {"event": f"{item['name']} {item['status']}"}})
-            if default_storage is not None:
-                messages.append({"storage-default": {"name": default_storage}})
+            messages.extend(storage_messages(mtda, session))
 
             fmt = mtda.video_format(session=session)
             if fmt is not None:
@@ -390,6 +399,18 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
             logger.debug("lock query failed for session "
                          f"{self.credentials.name}: {e}")
 
+    async def _send_storages(self):
+        """Send the state of the storages to the browser."""
+        try:
+            messages = await self.blocking_call(remote_call(storage_messages),
+                                                self.session_id)
+        except Exception as e:
+            logger.debug("storage query failed for session "
+                         f"{self.credentials.name}: {e}")
+            return
+        for msg in messages:
+            self.send(msg)
+
     async def _remote(self, func, *args):
         try:
             await self.blocking_call(func, *args)
@@ -447,6 +468,9 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
         if not agent:
             return
         target = f"{agent._config.remote}:{agent._config.ctrlport}"
+        # events were received from a previous subscription: those
+        # published while resubscribing are lost
+        subscribed = False
         while not self._closed:
             lock_sent = False
             try:
@@ -460,9 +484,20 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
                     await self._send_lock()
                     lock_sent = True
 
+                    first = True
                     async for msg in stream:
                         if self._closed:
                             return
+                        if first:
+                            first = False
+                            if subscribed:
+                                # subscribed again (a first message was
+                                # received): resend the state of the
+                                # storages, the events received from now on
+                                # follow it (e.g. the end of a write
+                                # published while resubscribing)
+                                await self._send_storages()
+                            subscribed = True
                         topic = msg.topic
                         if isinstance(topic, str):
                             topic = topic.encode("utf-8")

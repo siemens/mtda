@@ -793,6 +793,66 @@ def test_websocket_subscribe_locked_out(mtda_www, www_client, make_handler,
     assert delays == [mtda_www.SUBSCRIBE_LOCKED_RETRY]
 
 
+class _EventStream:
+    """Subscription yielding the events given, then failing (lost) or
+    closing the handler (last)."""
+
+    def __init__(self, ws, events, last=False):
+        self._ws = ws
+        self._events = list(events)
+        self._last = last
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if self._events:
+            data = self._events.pop(0)
+            return SimpleNamespace(topic=CONSTS.CHANNEL.EVENTS,
+                                   data=data.encode('utf-8'))
+        if self._last:
+            self._ws._closed = True
+            raise StopAsyncIteration
+        raise grpc.aio.AioRpcError(grpc.StatusCode.UNAVAILABLE,
+                                   grpc.aio.Metadata(), grpc.aio.Metadata(),
+                                   details='keepalive watchdog timeout')
+
+
+def test_websocket_resubscribe_resends_storages(mtda_www, www_client,
+                                                make_handler, monkeypatch):
+    """Events published while the subscription is lost (e.g. the end of
+    a write) are missed: the state of the storages is sent again once
+    subscribed again, before the events received from then on."""
+    www_client._config = SimpleNamespace(remote='localhost', ctrlport=5556)
+    www_client.owner = None
+    monkeypatch.setattr(mtda_www.mtda.tls, 'build_aio_channel',
+                        lambda target, agent: _FakeChannel())
+    ws = make_handler(mtda_www.WebSocketHandler)
+    ws.session_id = 'web@127.0.0.1#key'
+    ws._closed = False
+    ws._pending = None
+    sent = []
+    ws._write = sent.append
+    streams = [_EventStream(ws, ['STORAGE usb ABORTING aborted']),
+               _EventStream(ws, ['SYSTEM 1.0'], last=True)]
+    stub = SimpleNamespace(
+        Subscribe=lambda request, metadata: streams.pop(0))
+    monkeypatch.setattr(mtda_www.mtda_pb2_grpc, 'MtdaServiceStub',
+                        lambda channel: stub)
+
+    async def sleep(delay):
+        pass
+    monkeypatch.setattr(mtda_www.asyncio, 'sleep', sleep)
+    asyncio.run(ws._subscribe_reader())
+
+    kinds = [next(iter(m)) for m in sent if 'target-lock' not in m]
+    # not resent on the first subscription
+    assert kinds[0] == 'STORAGE'
+    assert sent[1] == {'STORAGE': {'event': 'usb ABORTING aborted'}}
+    assert kinds[1:] == ['storage-list', 'STORAGE', 'STORAGE',
+                         'storage-default', 'SYSTEM']
+
+
 def test_target_lock_and_unlock_handlers(mtda_www, www_client, call_handler):
     code, resp = call_handler(mtda_www.TargetLockHandler, {
         'session': 'web@127.0.0.1#abc',
