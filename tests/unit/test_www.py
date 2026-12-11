@@ -202,16 +202,19 @@ class _Upload:
 
 
 @pytest.fixture
-def write_handler(mtda_www, www_client, make_handler):
+def write_handler(mtda_www, www_client, make_handler, monkeypatch):
     """Make /storage-write handlers: storage_write returns an _Upload per
     call (www_client.uploads), messages sent to the browser are recorded
     (handler.sent, handler.closed)."""
     www_client.uploads = []
+    www_client.bmaps = []
+    monkeypatch.setattr(mtda_www, '_pending_bmaps', {})
 
     def storage_write(size=0, name=None, compression=None, bmap=None,
                       session=None):
         www_client.calls.append(('storage_write', size, compression,
                                  session, name))
+        www_client.bmaps.append(bmap)
         upload = _Upload(name)
         www_client.uploads.append(upload)
         return upload
@@ -251,6 +254,72 @@ def test_storage_write_open_without_file(mtda_www, www_client,
     asyncio.run(ws.open())
     assert www_client.calls == [('storage_write', 0, None, 'sess-123', None)]
     assert ws.sent == [{'opened': True}]
+
+
+BMAP = '''<?xml version="1.0" ?>
+<bmap version="2.0">
+    <ImageSize> 8192 </ImageSize>
+    <BlockSize> 4096 </BlockSize>
+    <BlocksCount> 2 </BlocksCount>
+    <MappedBlocksCount> 1 </MappedBlocksCount>
+    <ChecksumType> sha256 </ChecksumType>
+    <BmapFileChecksum> 0 </BmapFileChecksum>
+    <BlockMap>
+        <Range chksum="abc"> 0 </Range>
+    </BlockMap>
+</bmap>
+'''
+
+
+def _set_bmap(mtda_www, make_handler, args):
+    handler = make_handler(mtda_www.StorageBmapHandler, args)
+    handler.request = SimpleNamespace(files={'filename': [
+        {'body': BMAP.encode(), 'filename': 'image.wic.bmap'}]})
+    return asyncio.run(handler._handle_remote_request())
+
+
+def test_storage_write_bmap(mtda_www, www_client, make_handler,
+                            write_handler):
+    """The bmap set with /storage-set-bmap is written along the next
+    image of the session to that storage (in its Open), once."""
+    assert _set_bmap(mtda_www, make_handler,
+                     {'session': 'sess-123', 'name': 'usb'}) == (204, None)
+    # no agent call: kept for the write
+    assert www_client.calls == []
+    # another session, another storage: not theirs
+    for args in ({'session': 'other', 'name': 'usb'},
+                 {'session': 'sess-123'}):
+        asyncio.run(write_handler(dict(args, file='image.wic')).open())
+    ws = write_handler({'session': 'sess-123', 'name': 'usb',
+                        'file': 'image.wic'})
+    asyncio.run(ws.open())
+    asyncio.run(write_handler({'session': 'sess-123', 'name': 'usb',
+                               'file': 'image.wic'}).open())
+    bmaps = www_client.bmaps
+    assert bmaps[0] is None and bmaps[1] is None and bmaps[3] is None
+    assert bmaps[2]['ImageSize'] == 8192
+    assert bmaps[2]['BlockMap'] == [{'first': 0, 'last': 0,
+                                     'chksum': 'abc'}]
+    assert mtda_www._pending_bmaps == {}
+
+
+def test_storage_write_bmap_default_storage(mtda_www, www_client,
+                                            make_handler, write_handler):
+    _set_bmap(mtda_www, make_handler, {'session': 'sess-123'})
+    asyncio.run(write_handler({'session': 'sess-123', 'name': '',
+                               'file': 'image.wic'}).open())
+    assert www_client.bmaps[0]['ImageSize'] == 8192
+
+
+def test_storage_write_bmap_pending_bounded(mtda_www, make_handler,
+                                            write_handler):
+    for i in range(mtda_www._PENDING_BMAPS_MAX + 5):
+        _set_bmap(mtda_www, make_handler, {'session': f's{i}'})
+    pending = mtda_www._pending_bmaps
+    assert len(pending) == mtda_www._PENDING_BMAPS_MAX
+    # the oldest ones were dropped
+    assert ('s0', None) not in pending
+    assert (f's{mtda_www._PENDING_BMAPS_MAX + 4}', None) in pending
 
 
 def test_storage_write_open_conflict(mtda_www, www_client, write_handler):

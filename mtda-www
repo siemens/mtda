@@ -641,9 +641,29 @@ class VideoWebSocketHandler(tornado.websocket.WebSocketHandler):
 
 
 @remote_call
-def _storage_write(mtda, size, compression, session, name=None):
+def _storage_write(mtda, size, compression, session, name=None, bmap=None):
     return mtda.storage_write(size, name=name, compression=compression,
-                              session=session)
+                              bmap=bmap, session=session)
+
+
+# bmaps set with /storage-set-bmap for the next write of a session to a
+# storage: {(session, storage name or None): BmapDict}, used (and dropped)
+# by the /storage-write socket of that write (at most _PENDING_BMAPS_MAX,
+# the oldest is dropped)
+_pending_bmaps = {}
+_PENDING_BMAPS_MAX = 32
+
+
+def _set_pending_bmap(session, name, bmap):
+    key = (session, name or None)
+    _pending_bmaps.pop(key, None)
+    _pending_bmaps[key] = bmap
+    while len(_pending_bmaps) > _PENDING_BMAPS_MAX:
+        del _pending_bmaps[next(iter(_pending_bmaps))]
+
+
+def _take_pending_bmap(session, name):
+    return _pending_bmaps.pop((session, name or None), None)
 
 
 class StorageWriteHandler(tornado.websocket.WebSocketHandler):
@@ -652,7 +672,8 @@ class StorageWriteHandler(tornado.websocket.WebSocketHandler):
 
     Arguments: session (required), name (storage, the default one if
     missing), file (its extension gives the compression, raw if missing)
-    and size (bytes).
+    and size (bytes). The bmap set with /storage-set-bmap for the session
+    and storage beforehand (if any) is written along the image.
 
     Opening the socket opens the storage: {"opened": true} is sent, or
     {"error": str, "lock"?: {...}} (as the result of the REST handlers)
@@ -710,11 +731,12 @@ class StorageWriteHandler(tornado.websocket.WebSocketHandler):
         logger.debug(f"www.storage-write.open(name={self._name}, "
                      f"file={file}, size={size})")
         compression = Compression.from_extension(file) if file else None
+        bmap = _take_pending_bmap(self._sid, self._name)
         try:
             upload = await self.blocking_call(_storage_write, size,
                                               compression=compression,
                                               session=self._sid,
-                                              name=self._name)
+                                              name=self._name, bmap=bmap)
         except grpc.RpcError as e:
             self._write(rpc_error_response(e)[1])
             self.close()
@@ -1300,7 +1322,8 @@ class PowerToggleHandler(RemoteCallHandler):
 
 class StorageBmapHandler(RemoteCallHandler):
     spec = {"post": {
-        "summary": "Set the bmap file corresponding to the current file",
+        "summary": "Set the bmap file of the next image written by the "
+                   "session to the storage (with /storage-write)",
         "requestBody": {
             "required": True,
             "content": {
@@ -1334,10 +1357,6 @@ class StorageBmapHandler(RemoteCallHandler):
         }}}
 
     async def _handle_remote_request(self):
-        @remote_call
-        def storage_bmap_dict(mtda, bmap, session, name=None):
-            mtda.storage_bmap_dict(bmap, session=session, name=name)
-
         sid = self.get_argument('session')
         name = self.get_argument('name', None)
         file_info = self.request.files.get('filename')[0]
@@ -1346,7 +1365,9 @@ class StorageBmapHandler(RemoteCallHandler):
 
         bmap_xml = SafeXml.fromstring(file_content)
         bmap = BmapUtils.parseBmap(bmap_xml, filename)
-        await self.blocking_call(storage_bmap_dict, bmap, session=sid, name=name)
+        # written along the image by the next /storage-write socket of the
+        # session to the storage (see StorageWriteHandler)
+        _set_pending_bmap(sid, name, bmap)
         return 204, None
 
 # ---------------------------------------------------------------------------
