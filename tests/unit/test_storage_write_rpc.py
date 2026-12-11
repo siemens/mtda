@@ -51,8 +51,9 @@ class WriteContext(RelayContext):
         raise Aborted(details)
 
 
-class Gone(Exception):
-    """The client of the call is gone."""
+class Gone(grpc.RpcError):
+    """The client of the call is gone (raised by the requests of a
+    cancelled call)."""
 
 
 class WriteRequests(Requests):
@@ -83,7 +84,7 @@ def end_msg():
 
 class Call:
     """A StorageWriteImage call handled by a thread, the responses
-    received (as ('opened',) or ('finished', ok, reason, written))."""
+    received (as ('opened',) or ('finished', written))."""
 
     def __init__(self, server, *messages, context=None):
         self.server = server
@@ -105,9 +106,8 @@ class Call:
                     self.responses.append(('opened',))
                     self.opened.set()
                 else:
-                    f = resp.finished
-                    self.responses.append(('finished', f.ok, f.reason,
-                                           f.written))
+                    self.responses.append(('finished',
+                                           resp.finished.written))
         except Exception as e:
             self.error = e
         finally:
@@ -189,8 +189,7 @@ def test_write(server, monkeypatch):
     responses = c.join()
     assert c.error is None
     assert responses == [('opened',),
-                         ('finished', True, '',
-                          s.storage_service.writer.written)]
+                         ('finished', s.storage_service.writer.written)]
     assert written == [b'data', b'more']
     assert free(s)
     assert events == [f'default OPENED {OWNER}', 'default INITIALIZED']
@@ -208,12 +207,12 @@ def test_compression_and_bmap(server, monkeypatch):
     bmap = {'BlockSize': 4096, 'Ranges': []}
     c = call(s, open_msg(0, compression=CONSTS.IMAGE.GZ, bmap=bmap),
              data_msg(gzip.compress(b'payload')), end_msg())
-    assert c.join()[-1][:2] == ('finished', True)
+    assert c.join()[-1][0] == 'finished'
     assert b''.join(written) == b'payload'
     assert bmaps == [bmap, None]
     # RAW without bmap by default
     c = call(s, open_msg(4), data_msg(b'data'), end_msg())
-    assert c.join()[-1][:2] == ('finished', True)
+    assert c.join()[-1][0] == 'finished'
     assert s.storage_service.writer.compression == CONSTS.IMAGE.RAW
     assert bmaps[-2:] == [None, None]
 
@@ -230,22 +229,24 @@ def test_named_storage(make_server, fake_nbd, monkeypatch):
                             raising=False)
         s.storage_to_host(name='second')
         c = call(s, open_msg(4, name='second'), data_msg(b'data'), end_msg())
-        assert c.join()[-1][:2] == ('finished', True)
+        assert c.join()[-1][0] == 'finished'
         assert written == [b'data']
     finally:
         s.stop()
 
 
 def test_writer_failure_reported(server, monkeypatch):
+    """A failed write fails the call (ABORTED) with its reason."""
     s = server
     writable(s, monkeypatch)
+    events = storage_events(s)
     c = call(s, open_msg(0, compression=CONSTS.IMAGE.GZ),
              data_msg(b'not gzip data'), end_msg())
-    responses = c.join()
-    assert responses[0] == ('opened',)
-    kind, ok, reason, _ = responses[1]
-    assert (kind, ok) == ('finished', False)
-    assert reason
+    assert c.join() == [('opened',)]
+    assert isinstance(c.error, Aborted)
+    assert c.context.code == grpc.StatusCode.ABORTED
+    assert c.context.details
+    assert events[-1] == f'default CORRUPTED {c.context.details}'
     assert free(s)
 
 
@@ -342,7 +343,9 @@ def test_requests_end_without_end(server, monkeypatch):
     c = call(s, open_msg(8), data_msg(b'data'))
     assert c.opened.wait(5)
     c.requests.end()
-    assert c.join() == [('opened',), ('finished', False, 'aborted', 0)]
+    assert c.join() == [('opened',)]
+    assert c.context.code == grpc.StatusCode.INVALID_ARGUMENT
+    assert 'not ended' in c.context.details
     assert free(s)
     assert events[-1] == 'default CORRUPTED aborted'
 
@@ -350,19 +353,24 @@ def test_requests_end_without_end(server, monkeypatch):
 def test_requests_fail(server, monkeypatch):
     s = server
     writable(s, monkeypatch)
+    events = storage_events(s)
     c = call(s, open_msg(8), data_msg(b'data'), Gone())
-    assert c.join() == [('opened',), ('finished', False, 'aborted', 0)]
+    assert c.join() == [('opened',)]
+    assert c.error is None
     assert free(s)
+    assert events[-1] == 'default CORRUPTED aborted'
 
 
 def test_opened_twice(server, monkeypatch):
     s = server
     writable(s, monkeypatch)
+    events = storage_events(s)
     c = call(s, open_msg(8), data_msg(b'data'), open_msg(8))
     assert c.join() == [('opened',)]
     assert c.context.code == grpc.StatusCode.INVALID_ARGUMENT
     assert 'already opened' in c.context.details
     assert free(s)
+    assert events[-1] == 'default CORRUPTED aborted'
 
 
 def test_cancel_frees_storage(server, monkeypatch):
@@ -379,12 +387,13 @@ def test_cancel_frees_storage(server, monkeypatch):
     assert c.join() == [('opened',)]
     assert c.error is None
     again = call(s, open_msg(4), data_msg(b'data'), end_msg())
-    assert again.join()[-1][:2] == ('finished', True)
+    assert again.join()[-1][0] == 'finished'
 
 
-def test_cancel_while_feeder_blocked(server, monkeypatch):
-    """A cancelled call ends while its feeder waits for the writer (full
-    queue): the storage is freed once the chunk being written was."""
+def test_cancel_while_push_blocked(server, monkeypatch):
+    """A cancelled call ends while its handler waits for the writer in
+    push() (full queue): the storage is freed once the chunk being written
+    was."""
     s = server
     entered, go = blocking(s, monkeypatch)
     c = call(s, open_msg(0), *[data_msg(b'x' * 1024) for _ in range(200)])
@@ -399,6 +408,7 @@ def test_cancel_while_feeder_blocked(server, monkeypatch):
     assert not canceller.is_alive()
     assert free(s)
     assert c.join() == [('opened',)]
+    assert c.error is None
 
 
 def test_cancel_after_end(server, monkeypatch):
@@ -419,11 +429,37 @@ def test_cancel_after_end(server, monkeypatch):
     assert events[-1] == 'default CORRUPTED aborted'
 
 
+@pytest.mark.parametrize('nxt', ['data', 'end'])
+def test_write_ended_while_waiting_for_request(server, monkeypatch, nxt):
+    """A write ending on its own while the handler waits for a request (a
+    stalled sender) frees the storage at once; the call fails with the
+    next request."""
+    s = server
+    writable(s, monkeypatch)
+    events = storage_events(s)
+    monkeypatch.setattr(CONSTS.WRITER, 'RECV_TIMEOUT', 0.05)
+    monkeypatch.setattr(CONSTS.WRITER, 'RECV_RETRIES', 1)
+    monkeypatch.setattr(CONSTS.WRITER, 'NOTIFY_SECONDS', 0.05)
+    c = call(s, open_msg(8), data_msg(b'data'))
+    assert c.opened.wait(5)
+    wait_free(s)
+    assert events[-1] == 'default CORRUPTED too many retries'
+    # the call is still open
+    assert c.thread.is_alive()
+    assert c.responses == [('opened',)]
+    c.requests.put(data_msg(b'more') if nxt == 'data' else end_msg())
+    assert c.join() == [('opened',)]
+    assert isinstance(c.error, Aborted)
+    assert c.context.code == grpc.StatusCode.ABORTED
+    assert c.context.details == 'too many retries'
+    assert free(s)
+
+
 def test_late_callback_leaves_new_write(server, monkeypatch):
     s = server
     written = writable(s, monkeypatch)
     old = call(s, open_msg(4), data_msg(b'old'), end_msg())
-    assert old.join()[-1][:2] == ('finished', True)
+    assert old.join()[-1][0] == 'finished'
     new = call(s, open_msg(4), data_msg(b'new'))
     assert new.opened.wait(5)
     write = s.storage_service._write
@@ -433,7 +469,7 @@ def test_late_callback_leaves_new_write(server, monkeypatch):
     assert s.storage_service._write is write
     assert not write.done.is_set()
     new.requests.put(end_msg())
-    assert new.join()[-1][:2] == ('finished', True)
+    assert new.join()[-1][0] == 'finished'
     assert written == [b'old', b'new']
 
 
@@ -499,6 +535,7 @@ def test_client_write(server, grpc_stub, monkeypatch):
                 bmap=bmap) as u:
         u.send(gzip.compress(b'data' * 2))
         assert u.finish() == s.storage_service.writer.written
+        assert u.finished
     assert b''.join(written) == b'data' * 2
     assert bmaps[0] == bmap
     wait_free(s)
@@ -507,10 +544,60 @@ def test_client_write(server, grpc_stub, monkeypatch):
 def test_client_write_failed(server, grpc_stub, monkeypatch):
     s = server
     writable(s, monkeypatch)
+    events = storage_events(s)
     with upload(grpc_stub, compression=CONSTS.IMAGE.GZ) as u:
         u.send(b'not gzip')
-        with pytest.raises(IOError):
+        with pytest.raises(grpc.RpcError) as e:
             u.finish()
+        assert e.value.code() == grpc.StatusCode.ABORTED
+        assert e.value.details()
+        # the same outcome again
+        with pytest.raises(grpc.RpcError) as again:
+            u.finish()
+        assert again.value is e.value
+    assert not u.finished
+    wait_free(s)
+    assert events[-1] == f'default CORRUPTED {e.value.details()}'
+
+
+def test_client_send_blocked_fails(server, grpc_stub, monkeypatch):
+    """A send() blocked on a full queue raises once the agent failed the
+    call."""
+    s = server
+    go = threading.Event()
+
+    def failing_write(data):
+        go.wait(10)
+        raise OSError('no space left')
+    writable(s, monkeypatch, failing_write)
+    u = upload(grpc_stub)
+    errors = []
+
+    def sender():
+        try:
+            for _ in range(1000):
+                u.send(b'x' * CONSTS.WRITER.READ_SIZE)
+        except Exception as e:
+            errors.append(e)
+    thread = threading.Thread(target=sender, daemon=True)
+    thread.start()
+    try:
+        import time
+        deadline = time.monotonic() + 10
+        while not u._queue.full():
+            assert time.monotonic() < deadline, 'send() not blocked'
+            time.sleep(0.01)
+        assert thread.is_alive()
+    finally:
+        go.set()
+    thread.join(10)
+    assert not thread.is_alive()
+    assert len(errors) == 1
+    assert isinstance(errors[0], grpc.RpcError)
+    assert errors[0].code() == grpc.StatusCode.ABORTED
+    assert errors[0].details() == 'no space left'
+    with pytest.raises(grpc.RpcError):
+        u.finish()
     wait_free(s)
 
 
@@ -563,8 +650,9 @@ def test_client_abort_frees_storage(server, grpc_stub, monkeypatch, how):
         go.set()
         wait_free(s)
         assert events[-1] == 'default CORRUPTED aborted'
-        with pytest.raises(ConnectionError, match='cancelled'):
+        with pytest.raises(grpc.RpcError) as e:
             u.send(b'x')
+        assert e.value.code() == grpc.StatusCode.CANCELLED
     finally:
         go.set()
     writable(s, monkeypatch)
@@ -583,7 +671,7 @@ def test_client_write_ended_by_lock(server, grpc_stub, monkeypatch):
         mtda_pb2.TargetLockRequest(force=True),
         metadata=[('mtda-session', 'other#key-other')], timeout=5).value
     wait_free(s)
-    with pytest.raises(ConnectionError):
+    with pytest.raises(grpc.RpcError):
         for _ in range(1000):
             u.send(b'x')
     with pytest.raises(grpc.RpcError) as e:

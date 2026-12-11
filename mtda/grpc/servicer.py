@@ -696,20 +696,22 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
         except Exception as e:
             _abort(context, e)
 
-    # longest wait of the end of a write between two checks of the call
-    WRITE_POLL_SECONDS = 1.0
-    # longest wait of the feeder of a write once it ended
-    FEEDER_JOIN_SECONDS = 1.0
-
     def StorageWriteImage(self, request_iterator, context):
         """Bidirectional streaming RPC: write of an image to a storage (see
         StorageWriteImageRequest in mtda.proto). The storage is opened by
         the first message (open): a failure fails the call, opened is sent
-        otherwise. The data received is fed to the writer by a thread
-        until the end of the image, finished is sent once the write ended.
+        otherwise. The data received is then pushed to the writer until
+        end, finished is sent once the image was written; any failure
+        (write failed: ABORTED with its reason, requests ended without
+        end or a second open: INVALID_ARGUMENT) fails the call.
+
         The write lives as long as the call: it is ended (aborted if it
-        was not complete) once the call ended, even while the handler or
-        the feeder wait (see context.add_callback())."""
+        was not complete) once the call ended (see context.add_callback()),
+        which also unblocks a push() waiting for the writer. A write ending
+        on its own while the handler waits for a request (nothing received
+        for too long, the storage given to the target...) frees the
+        storage at once, but is only reported to the client with its next
+        request (or once it closes its side or cancels the call)."""
         session = _session(context)
         first = next(request_iterator, None)
         if first is None:
@@ -736,12 +738,9 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
             end_write()
             return
 
-        errors = []
-
-        def feed():
-            """Data of the client to the writer, until the end of the
-            image: the write is ended if the requests end (or fail)
-            before or are not expected."""
+        try:
+            yield mtda_pb2.StorageWriteImageResponse(
+                opened=mtda_pb2.StorageWriteOpened())
             try:
                 for req in request_iterator:
                     kind = req.WhichOneof('msg')
@@ -749,38 +748,34 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
                         write.push(req.data)
                     elif kind == 'end':
                         write.end()
-                        return
-                    elif kind == 'open':
-                        errors.append('the image was already opened')
+                        # the requests are not read further
                         break
-            except Exception:
-                # the write ended (OSError of push()) or the call did
+                    elif kind == 'open':
+                        context.abort(grpc.StatusCode.INVALID_ARGUMENT,
+                                      'the image was already opened')
+                else:
+                    # the requests ended without end: the image is not
+                    # complete
+                    context.abort(grpc.StatusCode.INVALID_ARGUMENT,
+                                  'the image was not ended')
+            except OSError:
+                # the write ended (failed, cancelled, storage taken...):
+                # its outcome is reported below
                 pass
-            end_write()
-
-        feeder = threading.Thread(target=feed, daemon=True,
-                                  name='storage-write-feeder')
-        try:
-            feeder.start()
-            yield mtda_pb2.StorageWriteImageResponse(
-                opened=mtda_pb2.StorageWriteOpened())
-            result = None
-            while result is None:
-                result = write.wait(self.WRITE_POLL_SECONDS)
-                if not context.is_active():
-                    # cancelled: nobody to report the end to
-                    return
-            if errors:
-                context.abort(grpc.StatusCode.INVALID_ARGUMENT, errors[0])
-            ok, reason = result
+            except grpc.RpcError:
+                # the call was cancelled: nobody to report the end to
+                return
+            ok, reason = write.wait()
+            if not context.is_active():
+                return
+            if not ok:
+                context.abort(grpc.StatusCode.ABORTED,
+                              str(reason or 'image write failed'))
             yield mtda_pb2.StorageWriteImageResponse(
                 finished=mtda_pb2.StorageWriteFinished(
-                    ok=bool(ok), reason=str(reason) if reason else '',
                     written=int(write.written or 0)))
         finally:
             end_write()
-            if feeder.is_alive():
-                feeder.join(self.FEEDER_JOIN_SECONDS)
 
     # ------------------------------------------------------------------
     # Target / power

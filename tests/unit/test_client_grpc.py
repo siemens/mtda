@@ -13,6 +13,7 @@ import json
 import threading
 import time
 
+import grpc
 import pytest
 
 from mtda.client import Client, _GrpcImpl
@@ -514,73 +515,105 @@ def test_console_wait_result(impl, stub, lines, expected):
 
 # -- write of an image (StorageWriteImage) ------------------------------------
 
-class WriteCallError(Exception):
-    """Error of a StorageWriteImage call (as grpc.RpcError)."""
+class FakeWriteCall(grpc.RpcError):
+    """A StorageWriteImage call (as returned by grpc, also the RpcError
+    raised once it failed): its requests are read by a thread (each one
+    once go is set), finished (written) is answered to end, the call
+    failing instead (code, details) if result is a tuple, nothing if
+    None. The first
+    response is opened unless open_error (code, details) is given."""
 
-    def __init__(self, details):
-        super().__init__(details)
-        self._details = details
-
-    def details(self):
-        return self._details
-
-
-class FakeWriteCall:
-    """A StorageWriteImage call: its requests are read by a thread (each
-    one once go is set), finished (result) is answered to end. The first
-    response is opened unless open_error is given."""
-
-    def __init__(self, requests, metadata, open_error=None,
-                 result=(True, '', 42)):
+    def __init__(self, requests, metadata, open_error=None, result=42,
+                 delay=0):
         self.metadata = dict(metadata or ())
         self.requests = []
+        self.errors = []
         self.cancelled = False
         self.result = result
         self.go = threading.Event()
         self.go.set()
         self.stream_closed = threading.Event()
-        self._responses = __import__('queue').Queue()
+        self._lock = threading.Lock()
+        self._responses = []
+        self._status = None
+        self._details = ''
         if open_error is not None:
-            self._responses.put(open_error)
+            self.fail(*open_error)
         else:
-            self._responses.put(mtda_pb2.StorageWriteImageResponse(
+            self._responses.append(mtda_pb2.StorageWriteImageResponse(
                 opened=mtda_pb2.StorageWriteOpened()))
-        self._thread = threading.Thread(target=self._consume,
-                                        args=(requests,), daemon=True)
-        self._thread.start()
+        self.consumer = threading.Thread(target=self._consume,
+                                         args=(requests,), daemon=True)
+        self.consumer.start()
+        # the requests may be read before the call is returned
+        time.sleep(delay)
 
     def _consume(self, requests):
-        for req in requests:
-            self.go.wait(5)
-            self.requests.append(req)
-            if req.WhichOneof('msg') == 'end' and self.result is not None:
-                ok, reason, written = self.result
-                self.finish(ok, reason, written)
+        try:
+            for req in requests:
+                self.go.wait(5)
+                self.requests.append(req)
+                if req.WhichOneof('msg') == 'end':
+                    if isinstance(self.result, tuple):
+                        self.fail(*self.result)
+                    elif self.result is not None:
+                        self.finish(self.result)
+        except Exception as e:
+            self.errors.append(e)
         self.stream_closed.set()
 
-    def finish(self, ok, reason='', written=0):
-        self._responses.put(mtda_pb2.StorageWriteImageResponse(
-            finished=mtda_pb2.StorageWriteFinished(
-                ok=ok, reason=reason, written=written)))
+    def finish(self, written):
+        with self._lock:
+            if self._status is None:
+                self._responses.append(mtda_pb2.StorageWriteImageResponse(
+                    finished=mtda_pb2.StorageWriteFinished(written=written)))
+                self._status = grpc.StatusCode.OK
 
-    def fail(self, details):
-        """The agent ended the call."""
-        self._responses.put(WriteCallError(details))
+    def fail(self, code, details):
+        """The agent ended the call with an error."""
+        with self._lock:
+            if self._status is None:
+                self._status, self._details = code, details
 
     def cancel(self):
-        self.cancelled = True
-        self._responses.put(WriteCallError('Cancelled'))
+        with self._lock:
+            if self._status is not None:
+                return False
+            self.cancelled = True
+            self._status = grpc.StatusCode.CANCELLED
+            self._details = 'Locally cancelled by application!'
+            return True
+
+    def done(self):
+        # an OK end is only seen once its responses were read
+        with self._lock:
+            return self._status is not None and (
+                self._status != grpc.StatusCode.OK or not self._responses)
+
+    def code(self):
+        return self._status
+
+    def details(self):
+        return self._details
+
+    def trailing_metadata(self):
+        return ()
 
     def __iter__(self):
         return self
 
     def __next__(self):
-        resp = self._responses.get(timeout=5)
-        if isinstance(resp, Exception):
-            # the call is over: later reads end
-            self._responses.put(StopIteration())
-            raise resp
-        return resp
+        deadline = time.monotonic() + 5
+        while True:
+            with self._lock:
+                if self._status not in (None, grpc.StatusCode.OK):
+                    raise self
+                if self._responses:
+                    return self._responses.pop(0)
+                if self._status == grpc.StatusCode.OK:
+                    raise StopIteration
+            assert time.monotonic() < deadline, 'no response'
+            time.sleep(0.005)
 
     def kinds(self):
         return [r.WhichOneof('msg') for r in self.requests]
@@ -609,11 +642,15 @@ def wait_for(predicate, timeout=5):
         time.sleep(0.01)
 
 
+@pytest.fixture(autouse=True)
+def fast_poll(monkeypatch):
+    from mtda.client import _ImageUpload
+    monkeypatch.setattr(_ImageUpload, 'POLL_SECONDS', 0.01)
+
+
 def upload(stub, **kwargs):
     from mtda.client import _ImageUpload
-    u = _ImageUpload(stub, SESSION, **kwargs)
-    u.POLL_SECONDS = 0.01
-    return u
+    return _ImageUpload(stub, SESSION, **kwargs)
 
 
 def test_upload_opens_first():
@@ -634,12 +671,14 @@ def test_upload_opens_first():
     u.send(bytearray(b'cd'))
     u.send(memoryview(b'ef'))
     u.send(b'')  # ignored
+    assert not u.finished
     assert u.finish() == 42
     assert u.finished
     assert call.kinds() == ['open', 'data', 'data', 'data', 'end']
     assert [r.data for r in call.requests[1:4]] == [b'ab', b'cd', b'ef']
-    # the request stream is kept open until finished was received
+    # the requests are closed after end
     assert call.stream_closed.wait(5)
+    assert not call.errors
     assert not call.cancelled
     # finish() again returns the same result
     assert u.finish() == 42
@@ -657,15 +696,31 @@ def test_upload_defaults():
             first.bmap_json) == ('', 0, CONSTS.IMAGE.RAW.value, False, '')
 
 
+def test_upload_requests_before_call():
+    """The requests may be read before the call was returned: they wait
+    for the data."""
+    stub = FakeWriteStub(delay=0.1)
+    u = upload(stub)
+    call = stub.write_calls[0]
+    assert call.kinds() == ['open']
+    u.send(b'x')
+    assert u.finish() == 42
+    assert call.kinds() == ['open', 'data', 'end']
+    assert not call.errors
+
+
 def test_upload_open_error():
     # e.g. the storage is already opened or the target locked: the error
     # of the call is raised as is (mapped by the CLI and www)
-    error = WriteCallError('shared storage already opened')
-    stub = FakeWriteStub(open_error=error)
-    with pytest.raises(WriteCallError) as e:
+    stub = FakeWriteStub(open_error=(grpc.StatusCode.INTERNAL,
+                                     'shared storage already opened'))
+    with pytest.raises(grpc.RpcError) as e:
         upload(stub)
-    assert e.value is error
     call = stub.write_calls[0]
+    assert e.value is call
+    assert e.value.code() == grpc.StatusCode.INTERNAL
+    assert e.value.details() == 'shared storage already opened'
+    # no thread left
     assert call.stream_closed.wait(5)
     assert call.kinds() == ['open']
 
@@ -692,42 +747,90 @@ def test_upload_back_pressure():
 
 
 def test_upload_call_ended():
-    # the agent ended the call (e.g. the target got locked by another
-    # key): send() raises instead of blocking on the full queue
+    # the agent ended the call (e.g. the target got locked by another key
+    # or the write failed): send() raises its error instead of blocking on
+    # the full queue, also with room in the queue
     stub = FakeWriteStub()
     u = upload(stub)
     call = stub.write_calls[0]
+    wait_for(lambda: call.requests)
     call.go.clear()
-    call.fail('target locked by alice')
-    with pytest.raises(ConnectionError, match='target locked by alice'):
-        for _ in range(u._queue.maxsize + 3):
-            u.send(b'x')
-    with pytest.raises(WriteCallError, match='target locked by alice'):
+    call.fail(grpc.StatusCode.ABORTED, 'no space left')
+    with pytest.raises(grpc.RpcError) as e:
+        u.send(b'x')
+    assert e.value is call
+    assert e.value.details() == 'no space left'
+    with pytest.raises(grpc.RpcError):
         u.finish()
+    assert not u.finished
+    call.go.set()
+    # no thread left
+    assert call.stream_closed.wait(5)
+
+
+def test_upload_call_ended_ok():
+    # an OK end before end (not sent by the agent) is still an error
+    stub = FakeWriteStub()
+    u = upload(stub)
+    call = stub.write_calls[0]
+    with call._lock:
+        call._status = grpc.StatusCode.OK
+    with pytest.raises(ConnectionError):
+        u.send(b'x')
+
+
+def test_upload_send_blocked_call_ended():
+    stub = FakeWriteStub()
+    u = upload(stub)
+    call = stub.write_calls[0]
+    wait_for(lambda: call.requests)
+    call.go.clear()
+    errors = []
+
+    def sender():
+        try:
+            while True:
+                u.send(b'x')
+        except grpc.RpcError as e:
+            errors.append(e)
+    thread = threading.Thread(target=sender, daemon=True)
+    thread.start()
+    wait_for(u._queue.full)
+    call.fail(grpc.StatusCode.ABORTED, 'too many retries')
+    thread.join(5)
+    assert not thread.is_alive()
+    assert errors[0].details() == 'too many retries'
     call.go.set()
 
 
 def test_upload_write_failed():
-    stub = FakeWriteStub(result=(False, 'write or decompression error!', 3))
+    stub = FakeWriteStub(result=(grpc.StatusCode.ABORTED,
+                                 'write or decompression error!'))
     u = upload(stub)
     u.send(b'x')
-    with pytest.raises(IOError, match='decompression error'):
+    with pytest.raises(grpc.RpcError) as e:
         u.finish()
-    stub = FakeWriteStub(result=(False, '', 0))
-    with pytest.raises(IOError, match='image write failed'):
-        upload(stub).finish()
+    assert e.value.code() == grpc.StatusCode.ABORTED
+    assert e.value.details() == 'write or decompression error!'
+    # the same error again
+    with pytest.raises(grpc.RpcError) as again:
+        u.finish()
+    assert again.value is e.value
+    assert stub.write_calls[0].kinds() == ['open', 'data', 'end']
 
 
-def test_upload_failed_before_end():
-    # the write failed before the image was sent: send() raises with the
-    # reason, finish() reports it
-    stub = FakeWriteStub()
+def test_upload_no_result():
+    # the call ended without finished
+    stub = FakeWriteStub(result=None)
     u = upload(stub)
-    stub.write_calls[0].finish(False, 'no space left')
-    wait_for(lambda: u._done.is_set())
-    with pytest.raises(ConnectionError, match='no space left'):
-        u.send(b'x')
-    with pytest.raises(IOError, match='no space left'):
+    call = stub.write_calls[0]
+
+    def end():
+        wait_for(lambda: 'end' in call.kinds())
+        with call._lock:
+            call._status = grpc.StatusCode.OK
+    threading.Thread(target=end, daemon=True).start()
+    with pytest.raises(ConnectionError, match='no result'):
         u.finish()
 
 
@@ -739,11 +842,16 @@ def test_upload_cancel():
     u.cancel()
     u.cancel()
     assert call.cancelled
+    # no thread left
     assert call.stream_closed.wait(5)
-    with pytest.raises(ConnectionError, match='cancelled'):
+    call.consumer.join(5)
+    assert not call.consumer.is_alive()
+    with pytest.raises(grpc.RpcError) as e:
         u.send(b'x')
-    with pytest.raises(ConnectionError, match='cancelled'):
+    assert e.value.code() == grpc.StatusCode.CANCELLED
+    with pytest.raises(grpc.RpcError) as e:
         u.finish()
+    assert e.value.code() == grpc.StatusCode.CANCELLED
 
 
 def test_upload_cancel_unblocks_send():
@@ -758,7 +866,7 @@ def test_upload_cancel_unblocks_send():
         try:
             while True:
                 u.send(b'x')
-        except ConnectionError as e:
+        except grpc.RpcError as e:
             errors.append(e)
     thread = threading.Thread(target=sender, daemon=True)
     thread.start()
@@ -768,6 +876,25 @@ def test_upload_cancel_unblocks_send():
     assert not thread.is_alive()
     assert errors
     call.go.set()
+
+
+def test_upload_cancel_unblocks_finish():
+    stub = FakeWriteStub(result=None)
+    u = upload(stub)
+    errors = []
+
+    def finisher():
+        try:
+            u.finish()
+        except grpc.RpcError as e:
+            errors.append(e)
+    thread = threading.Thread(target=finisher, daemon=True)
+    thread.start()
+    wait_for(lambda: 'end' in stub.write_calls[0].kinds())
+    u.cancel()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert errors[0].code() == grpc.StatusCode.CANCELLED
 
 
 def test_upload_cancel_after_finish():
@@ -797,6 +924,13 @@ def test_upload_context_cancels_without_finish():
     with upload(stub) as u:
         u.finish()
     assert not stub.write_calls[0].cancelled
+
+
+def test_upload_context_does_not_swallow_failed_finish():
+    stub = FakeWriteStub(result=(grpc.StatusCode.ABORTED, 'failed'))
+    with pytest.raises(grpc.RpcError):
+        with upload(stub) as u:
+            u.finish()
 
 
 def test_client_storage_write(write_config):
@@ -866,12 +1000,14 @@ def test_storage_write_image(write_config, tmp_path, bmap_name):
 def test_storage_write_image_failed(write_config, tmp_path):
     image = tmp_path / 'image.wic.gz'
     image.write_bytes(b'not gzip')
-    stub = FakeWriteStub(result=(False, 'write or decompression error!', 0))
+    stub = FakeWriteStub(result=(grpc.StatusCode.ABORTED,
+                                 'write or decompression error!'))
     c = Client('192.0.2.1', session=SESSION, config_files=write_config(''))
     c._impl._stub = stub
     try:
-        with pytest.raises(IOError, match='decompression error'):
+        with pytest.raises(grpc.RpcError) as e:
             c.storage_write_image(str(image))
+        assert e.value.details() == 'write or decompression error!'
     finally:
         c.stop()
     call = stub.write_calls[0]

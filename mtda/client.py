@@ -22,9 +22,10 @@ import queue
 import re
 import socket
 import tempfile
-import threading
 import time
 import zstandard as zstd
+
+import grpc
 
 from mtda import __version__
 from mtda.config import default_config_files, load_config_files
@@ -526,14 +527,17 @@ class _ImageUpload:
 
     send() feeds the data of the image (blocking on back-pressure),
     finish() ends the image and waits for the end of the write, cancel()
-    aborts it. The write lives as long as the call: cancelling it (or
-    leaving the "with" block without finish()) aborts the write and frees
-    the storage at once, even after the end of the image was sent.
+    aborts it. Any failure fails the call: send() and finish() then raise
+    it (grpc.RpcError, e.g. ABORTED with the reason of a failed write,
+    CANCELLED once cancelled or the target locked by another key). The
+    write lives as long as the call: cancelling it (or leaving the "with"
+    block without finish()) aborts the write and frees the storage at
+    once, even after the end of the image was sent.
 
     send() and finish() are meant to be called by one thread at a time;
     cancel() may be called from any thread (e.g. to unblock them)."""
 
-    # how often a blocked send() / finish() checks the call
+    # how often a blocked send() / the requests check the call
     POLL_SECONDS = 0.5
 
     # end of the image in the queue of requests
@@ -543,12 +547,10 @@ class _ImageUpload:
                  bmap=None):
         hwm = int(CONSTS.WRITER.HIGH_WATER_MARK / CONSTS.WRITER.READ_SIZE)
         self._queue = queue.Queue(maxsize=hwm)
-        # the call ended (finished received, failed or cancelled)
-        self._done = threading.Event()
-        self._cancelled = False
         self._ended = False
-        self._finished = None
-        self._error = None
+        self._end_sent = False
+        # outcome of finish(): (written, None) or (None, error)
+        self._result = None
         if compression is None:
             compression = CONSTS.IMAGE.RAW
         if isinstance(compression, CONSTS.IMAGE):
@@ -558,6 +560,8 @@ class _ImageUpload:
             compression=int(compression), has_bmap=bmap is not None,
             bmap_json=json.dumps(bmap) if bmap is not None else '')
         meta = (('mtda-session', session),) if session else ()
+        # the requests may be consumed before the call is assigned
+        self._call = None
         # no timeout: the call lasts as long as the write
         self._call = stub.StorageWriteImage(self._requests(), metadata=meta)
         try:
@@ -566,57 +570,36 @@ class _ImageUpload:
                 raise ConnectionError('storage write ended: '
                                       'the storage was not opened')
         except BaseException:
-            self.cancel()
+            self._call.cancel()
             raise
-        self._reader = threading.Thread(target=self._read, daemon=True,
-                                        name='storage-write-image')
-        self._reader.start()
+
+    def _done(self):
+        return self._call is not None and self._call.done()
 
     def _requests(self):
-        """Requests of the call: open, the data then end. The stream is
-        kept open until the call ended: closing it earlier would abort
-        the write."""
+        """Requests of the call: open, the data, end, then the requests
+        are closed. They also end once the call ended (no thread left
+        waiting for data)."""
         yield mtda_pb2.StorageWriteImageRequest(open=self._open)
-        while not self._done.is_set():
+        while True:
             try:
                 item = self._queue.get(timeout=self.POLL_SECONDS)
             except queue.Empty:
+                if self._done():
+                    return
                 continue
             if item is self._END:
                 yield mtda_pb2.StorageWriteImageRequest(end=True)
-            else:
-                yield mtda_pb2.StorageWriteImageRequest(data=item)
-
-    def _read(self):
-        """Wait for the end of the write (finished) or of the call."""
-        try:
-            for resp in self._call:
-                if resp.WhichOneof('msg') == 'finished':
-                    self._finished = resp.finished
-                    break
-            else:
-                self._error = ConnectionError('storage write ended: '
-                                              'no result received')
-        except Exception as e:
-            self._error = e
-        finally:
-            self._done.set()
-
-    def _ended_error(self):
-        if self._cancelled:
-            return ConnectionError('storage write cancelled')
-        if self._finished is not None:
-            reason = self._finished.reason or 'write finished'
-        else:
-            e = self._error
-            details = getattr(e, 'details', None)
-            reason = (details() if callable(details) else None) or str(e)
-        return ConnectionError(f'storage write ended: {reason}')
+                return
+            yield mtda_pb2.StorageWriteImageRequest(data=item)
 
     def _put(self, item):
         while True:
-            if self._done.is_set():
-                raise self._ended_error()
+            if self._done():
+                if self._call.code() == grpc.StatusCode.OK:
+                    raise ConnectionError('storage write ended')
+                # the call is the grpc.RpcError (code, details, metadata)
+                raise self._call
             try:
                 self._queue.put(item, timeout=self.POLL_SECONDS)
                 return
@@ -625,15 +608,16 @@ class _ImageUpload:
 
     @property
     def finished(self):
-        """Whether the write ended and its result was received."""
-        return self._finished is not None
+        """Whether finish() returned (the image was written)."""
+        return self._result is not None and self._result[1] is None
 
     def send(self, data):
-        """Send data (bytes-like) of the image: blocks while the agent
-        is behind, raises ConnectionError once the call ended (e.g.
-        cancelled or ended by the agent as the target got locked by
-        another key) and ValueError after finish(). Empty data is
-        ignored (finish() ends the image)."""
+        """Send data (bytes-like) of the image: blocks while the agent is
+        behind, raises the error of the call once it ended (grpc.RpcError)
+        and ValueError after finish(). Empty data is ignored (finish()
+        ends the image). A write ending while nothing is sent is reported
+        once the agent received more: this send() may still return, a
+        later one (or finish()) raises."""
         if self._ended:
             raise ValueError('the image was already ended')
         data = bytes(data)
@@ -641,43 +625,42 @@ class _ImageUpload:
             self._put(data)
 
     def finish(self):
-        """End the image and wait for the end of the write: the number
-        of bytes written if it succeeded, IOError with the reason given by
-        the agent if it failed. The error of the call is raised if it
-        failed (grpc.RpcError), ConnectionError if it was cancelled."""
-        if not self._ended:
+        """End the image and wait for the end of the write: returns the
+        number of bytes written, raises the error of the call if it failed
+        (grpc.RpcError: ABORTED with the reason of a failed write,
+        CANCELLED if cancelled...). Further calls give the same outcome."""
+        if self._result is None:
             self._ended = True
             try:
-                self._put(self._END)
-            except ConnectionError:
-                # the call ended meanwhile: its outcome is reported below
-                pass
-        while not self._done.wait(self.POLL_SECONDS):
-            pass
-        result = self._finished
-        if result is None:
-            if self._cancelled or self._error is None:
-                raise self._ended_error()
-            raise self._error
-        if not result.ok:
-            raise IOError(result.reason or 'image write failed!')
-        return result.written
+                if not self._end_sent:
+                    self._put(self._END)
+                    self._end_sent = True
+                written = None
+                for resp in self._call:
+                    if resp.WhichOneof('msg') == 'finished':
+                        written = resp.finished.written
+                if written is None:
+                    raise ConnectionError('storage write ended: '
+                                          'no result received')
+                self._result = (written, None)
+            except Exception as e:
+                self._result = (None, e)
+        written, error = self._result
+        if error is not None:
+            raise error
+        return written
 
     def cancel(self):
-        """Abort the write (no-op once it finished): the agent frees the
-        storage at once. Idempotent, may be called from any thread."""
-        if self._done.is_set():
-            return
-        self._cancelled = True
+        """Abort the write (no-op once the call ended): the agent frees
+        the storage at once. Idempotent, may be called from any thread."""
         self._call.cancel()
-        self._done.set()
 
     def __enter__(self):
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         # leaving without (or failing in) finish() aborts the write
-        if self._finished is None:
+        if not self.finished:
             self.cancel()
         return False
 

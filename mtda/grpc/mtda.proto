@@ -310,6 +310,8 @@ message StorageWriteOpen {
     string bmap_json   = 5;
 }
 
+// open, data..., end: only end completes the image, requests ending
+// without it abort the write and fail the call
 message StorageWriteImageRequest {
     oneof msg {
         StorageWriteOpen open = 1;  // first message, exactly once
@@ -321,12 +323,9 @@ message StorageWriteImageRequest {
 // The storage was opened: the image data may be sent
 message StorageWriteOpened {}
 
-// The write ended: ok if the image was completely written, reason why it
-// failed otherwise, written the bytes written to the storage
+// The write completed: written the bytes written to the storage
 message StorageWriteFinished {
-    bool   ok      = 1;
-    string reason  = 2;
-    int64  written = 3;
+    int64 written = 1;
 }
 
 message StorageWriteImageResponse {
@@ -575,10 +574,14 @@ service MtdaService {
     rpc StorageToTarget    (StorageRequest)          returns (BoolResponse);
     rpc StorageToggle      (StorageRequest)          returns (StorageToggleResponse);
     rpc StorageUnmount     (StorageUnmountRequest)   returns (BoolResponse);
-    // Bidirectional: the client sends open, data..., end; the agent answers
-    // opened (or fails the call if the storage may not be written), then
-    // finished once the write ended. The write lives as long as the call:
-    // ending the call before finished aborts it (and frees the storage).
+    // Bidirectional: the client sends open, data..., end, then closes its
+    // side. The agent answers opened, then finished once the image was
+    // written; any failure (open refused, write failed: ABORTED with the
+    // reason, requests ended without end, target locked by another key)
+    // fails the call. The write lives as long as the call: cancelling it
+    // aborts the write (and frees the storage), also once the image is
+    // complete. A write ending while the client sends nothing fails the
+    // call with its next message.
     rpc StorageWriteImage  (stream StorageWriteImageRequest)
         returns (stream StorageWriteImageResponse);
 
