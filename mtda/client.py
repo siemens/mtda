@@ -426,10 +426,9 @@ class _GrpcImpl:
         r = self._call(self._stub.TargetFirmware, req, **kwargs)
         return r.value if r.has_value else None
 
-    def target_lock(self, duration=None, reason=None, force=False, **kwargs):
+    def target_lock(self, duration=None, reason=None, **kwargs):
         req = mtda_pb2.TargetLockRequest(duration=duration or 0,
-                                         reason=reason or '',
-                                         force=bool(force))
+                                         reason=reason or '')
         return self._call(self._stub.TargetLock, req, **kwargs).value
 
     def target_locked(self, **kwargs):
@@ -1196,13 +1195,13 @@ class Client:
         """Public identity of this client's session (<user>@<host>)."""
         return self._credentials.name or 'mtda'
 
-    def target_lock(self, duration=None, retries=0, session=None, reason=None,
-                    force=False):
+    def target_lock(self, duration=None, retries=0, session=None,
+                    reason=None):
         status = False
         session = session or self._session
         while status is False:
             status = self._impl.target_lock(duration=duration, reason=reason,
-                                            force=force, session=session)
+                                            session=session)
             if retries <= 0 or status is True:
                 break
             retries = retries - 1

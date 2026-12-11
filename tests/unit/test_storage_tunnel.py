@@ -233,8 +233,8 @@ def test_tunnel_closed_by_target_lock(agent, write_config, tmp_path):
     conn.connect(path)
     try:
         assert conn.recv(8) == b'NBDMAGIC'
-        assert agent.target_lock(session=Session('other', 'key-other'),
-                                 force=True) is True
+        assert agent.target_lock(
+            session=Session('other', 'key-other')) is True
         assert tunnel.closed.wait(10)
         assert wait_for(lambda: not os.path.exists(
             agent.storage_service.socket_path))

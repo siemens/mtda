@@ -55,18 +55,6 @@ class KeyRequired(Denied):
         super().__init__(self.MESSAGE)
 
 
-class TargetInUse(Denied):
-    """Refusal raised when the target is locked while sessions of other
-    keys are using it. users lists (name, why) for each of them, e.g.
-    ("bob@pc2", "active 40s ago") or ("bob@pc2", "storage sd exported")."""
-
-    def __init__(self, users):
-        self.users = list(users)
-        who = ', '.join(f"{name} ({why})" for name, why in self.users)
-        super().__init__(f"target in use by {who}; force the lock to take "
-                         "it over")
-
-
 # RPCs permitted to every key while the target is locked: unlocking (the
 # handler verifies the ownership) and read-only queries of the agent, the
 # lock and the recorded status of the target, its outlets and storages

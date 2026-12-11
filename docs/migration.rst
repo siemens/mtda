@@ -184,8 +184,7 @@ Target lock and session keys
   ``MTDA_SESSION_KEY``, else ``[main] session-key``.
 * Sessions without a key (or with the key ``default``) may not lock the
   target anymore.
-* Locking the target while sessions of other keys use it fails
-  (``TargetInUse``) unless ``--force`` is given.
+* Locking the target ends the calls of the sessions of other keys.
 * While the target is locked, calls of other keys are refused, and their
   calls in progress are cancelled when the target gets locked.
 * ``SESSION ACTIVE`` / ``INACTIVE`` events carry ``<name>#<hash>`` instead

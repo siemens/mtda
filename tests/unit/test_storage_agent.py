@@ -524,8 +524,7 @@ def test_target_lock_keeps_mount(server, fake_nbd):
     another session locks the target."""
     s = server
     s.storage_mount(session=Session('owner', 'key-owner'))
-    assert s.target_lock(session=Session('other', 'key-other'),
-                         force=True) is True
+    assert s.target_lock(session=Session('other', 'key-other')) is True
     assert s.storage_service._mount is not None
 
 

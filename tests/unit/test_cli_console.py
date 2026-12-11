@@ -181,25 +181,6 @@ def test_interactive_unlock_fails(client):
     assert _printed(client) == ['\r\n*** agent unreachable ***\r\n']
 
 
-def test_interactive_lock_forced(client):
-    from mtda.access import TargetInUse
-    console = interactive.InteractiveConsole(client, 'agent')
-    console.active = 'serial'
-
-    def target_lock(force=False):
-        if not force:
-            raise TargetInUse([('alice@pc2', 'active 40s ago')])
-        return True
-    client.results.update(target_lock=target_lock)
-    console.menu_key(b'l')
-    assert [c for c in client.calls if c[0] == 'target_lock'] == [
-        ('target_lock', (), {}), ('target_lock', (), {'force': True})]
-    assert _printed(client) == [
-        '\r\n*** warning: target was in use by alice@pc2 (active 40s ago); '
-        'their calls and streams were ended ***\r\n',
-        '\r\n*** Target was locked ***\r\n']
-
-
 @pytest.mark.parametrize('owner_info,expected', [
     (('alice@host', 600, None, False),
      'the target is already locked by alice@host until '),

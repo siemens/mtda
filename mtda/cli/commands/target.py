@@ -138,19 +138,15 @@ def target_uptime(ctx):
               help='Lock duration in minutes (1..240, default 30)')
 @click.option('-r', '--reason', metavar='REASON', default=None,
               help='Reason for the lock (optional)')
-@click.option('-f', '--force', is_flag=True,
-              help='Lock even if other sessions are using the target '
-                   '(does not take over a lock of another key)')
 @pass_context
-def target_lock(ctx, duration, reason, force):
+def target_lock(ctx, duration, reason):
     """Lock the target for this session (other sessions may then not
     control it). The session key is given with the global -k option: a
-    key is required, anonymous sessions may not lock the target. The lock
-    is refused while sessions of other keys use the target (active within
-    the session timeout or holding a storage) unless --force is given:
-    their calls and their uses of the storages are then ended."""
+    key is required, anonymous sessions may not lock the target. Locking
+    ends the calls of the sessions of other keys and their uses of the
+    storages."""
     client = ctx.client
-    if client.target_lock(duration=duration, reason=reason, force=force):
+    if client.target_lock(duration=duration, reason=reason):
         return 0
     lock = lock_record(client)
     if lock['mine']:

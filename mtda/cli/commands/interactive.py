@@ -19,7 +19,7 @@ from mtda import __version__
 from mtda.cli.commands.console import console_group, console_option, \
     select_console
 from mtda.cli.commands.target import lock_details, lock_record
-from mtda.cli.errors import CliError, describe, in_use_by, lock_hint
+from mtda.cli.errors import CliError, describe, lock_hint
 from mtda.cli.options import pass_context
 from mtda.cli.output import ProgressOutput, format_uptime, human_bytes
 
@@ -140,24 +140,12 @@ class InteractiveConsole:
                                   name=self.active)
 
     def lock(self):
-        """Lock the target, forcing the lock when sessions of other keys use
-        the target (their calls are ended) with a warning naming them.
-        Reports why it was not locked (locked by another key, key
+        """Lock the target (the calls of the sessions of other keys are
+        ended). Reports why it was not locked (locked by another key, key
         required...) on the console."""
         client = self.client
-        users = None
         try:
-            try:
-                locked = client.target_lock()
-            except Exception as e:
-                users = in_use_by(describe(e))
-                if users is None:
-                    raise
-                locked = client.target_lock(force=True)
-            if locked is True:
-                if users is not None:
-                    self.message(f"warning: target was in use by {users}; "
-                                 "their calls and streams were ended")
+            if client.target_lock() is True:
                 self.message("Target was locked")
                 return
             lock = lock_record(client)

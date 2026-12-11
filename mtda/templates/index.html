@@ -1209,16 +1209,8 @@ SPDX-License-Identifier: MIT
           params.reason = reason;
         }
         try {
-          let resp = await request('target-lock', params);
-          let res = await responseResult(resp);
-          if (resp.status === 409 && res.in_use) {
-            if (!await confirmDialog({ title: 'Target in use', text: res.error + '\n\nLock anyway?',
-                                       okLabel: 'Lock anyway', danger: true })) {
-              return;
-            }
-            resp = await request('target-lock', { ...params, force: 1 });
-            res = await responseResult(resp);
-          }
+          const resp = await request('target-lock', params);
+          const res = await responseResult(resp);
           if (!resp.ok) {
             toast(errorText(res, 'Lock failed'));
           } else {

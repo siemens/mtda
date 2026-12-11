@@ -837,7 +837,6 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
             return _bool_response(
                 self._agent.target_lock(duration=duration,
                                         reason=reason,
-                                        force=request.force,
                                         session=_session(context)))
         except Exception as e:
             _abort(context, e)

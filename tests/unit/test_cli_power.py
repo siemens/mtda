@@ -166,23 +166,11 @@ def test_target_lock(client):
                     client)
     assert result.exit_code == 0
     assert client.calls == [('target_lock', (),
-                             {'duration': 45, 'reason': 'flashing',
-                              'force': False})]
-
-
-def test_target_lock_force(client):
-    client.results['target_lock'] = True
-    for flag in ('-f', '--force'):
-        client.calls.clear()
-        assert invoke(['target', 'lock', flag], client).exit_code == 0
-        assert client.calls == [('target_lock', (),
-                                 {'duration': None, 'reason': None,
-                                  'force': True})]
+                             {'duration': 45, 'reason': 'flashing'})]
 
 
 def test_target_lock_refused(client):
-    """Refusals of the agent (anonymous session, target in use) are
-    reported as errors."""
+    """Refusals of the agent are reported as errors."""
     import grpc
 
     class Refused(grpc.RpcError):
@@ -190,14 +178,12 @@ def test_target_lock_refused(client):
             return grpc.StatusCode.FAILED_PRECONDITION
 
         def details(self):
-            return 'target in use by bob@pc2 (active 40s ago); force ' \
-                   'the lock to take it over'
+            return 'target refused the lock'
 
     client.results['target_lock'] = Refused()
     result = invoke(['target', 'lock'], client)
     assert result.exit_code == 1
-    assert 'target in use by bob@pc2 (active 40s ago)' in result.stderr
-    assert "mtda-cli target lock --force" in result.stderr
+    assert 'target refused the lock' in result.stderr
 
 
 def test_target_lock_key_required(client):

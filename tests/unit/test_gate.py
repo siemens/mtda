@@ -323,19 +323,18 @@ def test_gate_lock_enforcement_and_permission_denied(grpc_gate):
     assert 590 <= lock['remaining'] <= 600
 
 
-@pytest.mark.parametrize('force', [False, True])
-def test_gate_anonymous_lock_denied(grpc_gate, force):
+def test_gate_anonymous_lock_denied(grpc_gate):
     s, stub, _ = grpc_gate
     meta = [('mtda-session', 'alice#default')]
     with pytest.raises(grpc.RpcError) as exc:
-        stub.TargetLock(mtda_pb2.TargetLockRequest(force=force),
+        stub.TargetLock(mtda_pb2.TargetLockRequest(),
                         metadata=meta, timeout=5)
     assert exc.value.code() == grpc.StatusCode.PERMISSION_DENIED
     assert exc.value.details() == KeyRequired.MESSAGE
     assert s.target_locked() is False
 
 
-def test_gate_lock_refused_while_in_use(grpc_gate):
+def test_gate_lock_while_in_use(grpc_gate):
     s, stub, _ = grpc_gate
     alice_meta = [('mtda-session', 'alice#key-alice')]
     bob_meta = [('mtda-session', 'bob#key-bob')]
@@ -344,27 +343,18 @@ def test_gate_lock_refused_while_in_use(grpc_gate):
     assert stub.TargetLocked(mtda_pb2.Empty(), metadata=alice_meta,
                              timeout=5).value is False
 
-    # Bob may not lock it unless he forces it
-    with pytest.raises(grpc.RpcError) as exc:
-        stub.TargetLock(mtda_pb2.TargetLockRequest(), metadata=bob_meta,
-                        timeout=5)
-    assert exc.value.code() == grpc.StatusCode.FAILED_PRECONDITION
-    assert 'target in use by alice (active' in exc.value.details()
-    assert 'key-alice' not in exc.value.details()
-    assert s.target_locked() is False
-
-    assert stub.TargetLock(mtda_pb2.TargetLockRequest(force=True),
+    # Bob may lock it nonetheless
+    assert stub.TargetLock(mtda_pb2.TargetLockRequest(),
                            metadata=bob_meta, timeout=5).value is True
     assert s.state.lock.owner.name == 'bob'
 
-    # Alice cannot take the lock over, even with force (the gate refuses
-    # her calls while Bob holds the lock)
-    for force in (False, True):
-        with pytest.raises(grpc.RpcError) as exc:
-            stub.TargetLock(mtda_pb2.TargetLockRequest(force=force),
-                            metadata=alice_meta, timeout=5)
-        assert exc.value.code() == grpc.StatusCode.PERMISSION_DENIED
-        assert s.state.lock.owner.name == 'bob'
+    # Alice cannot take the lock over (the gate refuses her calls while
+    # Bob holds the lock)
+    with pytest.raises(grpc.RpcError) as exc:
+        stub.TargetLock(mtda_pb2.TargetLockRequest(),
+                        metadata=alice_meta, timeout=5)
+    assert exc.value.code() == grpc.StatusCode.PERMISSION_DENIED
+    assert s.state.lock.owner.name == 'bob'
 
 
 def test_gate_lock_with_reason(grpc_gate):
@@ -465,8 +455,7 @@ def test_gate_cancels_stream_on_lock_taken(grpc_gate):
 
         # Bob locks the target (taking it over from Alice who just
         # subscribed)
-        assert stub.TargetLock(mtda_pb2.TargetLockRequest(duration=5,
-                                                          force=True),
+        assert stub.TargetLock(mtda_pb2.TargetLockRequest(duration=5),
                                metadata=bob_meta, timeout=5).value is True
 
         # Alice's stream must be cancelled

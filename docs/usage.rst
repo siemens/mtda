@@ -275,32 +275,17 @@ every key; the console, video and storage contents are not::
     locked by user@mtda until 2026-11-24 18:53:58 (30 minutes remaining, reason: debugging kernel crash)
 
 Locking requires a session key (see `Command line`_): anonymous sessions are
-refused, with or without ``--force``::
+refused::
 
     $ mtda-cli target lock
     a session key is required to lock the target
     set a session key with -k, $MTDA_SESSION_KEY or the session-key setting of [main]
 
-The lock is also refused while sessions of other keys (anonymous sessions
-included) are using the target, i.e. sent a request within the ``session``
-timeout (see the ``[timeouts]`` section of the configuration). A client mount
-of a shared storage (``storage mount``, ``storage connect``) keeps its session
-active while it is mounted. Merely receiving events (e.g. an idle
-``mtda-cli`` console or web UI) or a video stream does not count. The refusal
-lists the sessions in use and why::
-
-    $ mtda-cli -k my-secret-key target lock
-    target in use by bob@pc2 (active 40s ago), web@10.0.0.5 (active 2s ago); force the lock to take it over
-    lock with 'mtda-cli target lock --force' to end their calls and streams
-
-``target lock -f`` / ``--force`` locks the target anyway: the calls and streams
-of the other keys are then ended, their client mounts of shared storages
-included (see `Storage commands`_).
-``--force`` never takes over a
-lock held by another key, and renewing one's own lock never requires it. The
-lock button of the web UI asks for a confirmation before locking with force.
-The web UI behavior while the target is locked by another key is described in
-`Target lock in the web UI`_.
+Locking the target ends the calls and streams of the sessions of other keys
+(anonymous sessions included), their client mounts of shared storages
+included (see `Storage commands`_). Locking never takes over a lock held by
+another key. The web UI behavior while the target is locked by another key is
+described in `Target lock in the web UI`_.
 
 .. code-block:: bash
 
@@ -309,9 +294,6 @@ The web UI behavior while the target is locked by another key is described in
 
     # Lock with a custom duration (1 to 240 minutes) and optional reason
     $ mtda-cli -k my-secret-key target lock -d 60 -r "debugging kernel crash"
-
-    # Lock even though other sessions are using the target (ends their use)
-    $ mtda-cli -k my-secret-key target lock --force
 
     # Check whether the target is locked and by whom
     $ mtda-cli -k my-secret-key target locked
@@ -322,9 +304,9 @@ The web UI behavior while the target is locked by another key is described in
 
 The target lock uses a fixed deadline: client activity does not extend it.
 Re-locking the target with the same key before the deadline expires re-arms the
-deadline (whether or not other keys are using the target). If the target is
+deadline. If the target is
 already locked by another key, ``target lock`` fails with an error detailing
-the owner and remaining time, with or without ``--force``. Only the owner key
+the owner and remaining time. Only the owner key
 may explicitly unlock the target before the deadline expires. The lock is
 released when its deadline expires or when it is unlocked, not when its owner
 goes idle.
@@ -1032,8 +1014,8 @@ The following key bindings may be used to control MTDA from the interactive cons
  * ``Ctrl-a`` + ``b``: paste console buffer to pastebin.com
  * ``Ctrl-a`` + ``c``: start/stop screen capture to "screen.cast"
  * ``Ctrl-a`` + ``i``: print target information (power status, shared storages, etc.)
- * ``Ctrl-a`` + ``l``: lock the target (forced: the calls of other sessions
-   using the target are ended, with a warning naming them)
+ * ``Ctrl-a`` + ``l``: lock the target (the calls of other sessions using
+   the target are ended)
  * ``Ctrl-a`` + ``m``: switch to the next console
  * ``Ctrl-a`` + ``o``: toggle a power outlet on/off (with several outlets,
    choose one with ``1``-``9`` from the list shown, any other key cancels)

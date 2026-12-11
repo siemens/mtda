@@ -1754,14 +1754,6 @@ class TargetLockHandler(RemoteCallHandler):
             "required": False,
             "schema": {"type": "string"},
             "description": "lock reason (optional)"
-        }, {
-            "name": "force",
-            "in": "query",
-            "required": False,
-            "schema": {"type": "boolean"},
-            "description": "lock even if other sessions are using the "
-                           "target (does not take over a lock of another "
-                           "session)"
         }], "responses": {
             "200": {
                 "description": "Target locked"
@@ -1770,16 +1762,15 @@ class TargetLockHandler(RemoteCallHandler):
                 "description": "Permission denied (e.g. no session key)"
             },
             "409": {
-                "description": "Target already locked, or in use by other "
-                               "sessions (in_use is set, retry with force)"
+                "description": "Target already locked"
             }
         }}}
 
     async def _handle_remote_request(self):
         @remote_call
-        def target_lock(mtda, session, duration, reason=None, force=False):
+        def target_lock(mtda, session, duration, reason=None):
             return mtda.target_lock(duration=duration, session=session,
-                                    reason=reason, force=force)
+                                    reason=reason)
 
         sid = self.get_argument('session')
         raw_duration = self.get_argument('duration', None)
@@ -1794,18 +1785,8 @@ class TargetLockHandler(RemoteCallHandler):
         reason = self.get_argument('reason', None)
         if reason:
             reason = reason.strip() or None
-        force = self.get_argument('force', '0').lower() in ('1', 'true')
-        try:
-            locked = await self.blocking_call(target_lock, session=sid,
-                                              duration=duration,
-                                              reason=reason, force=force)
-        except grpc.RpcError as e:
-            code = e.code() if hasattr(e, 'code') else None
-            if code != grpc.StatusCode.FAILED_PRECONDITION:
-                raise
-            # other sessions are using the target: may lock with force
-            return 409, {"error": e.details() or "Target in use",
-                         "in_use": True}
+        locked = await self.blocking_call(target_lock, session=sid,
+                                          duration=duration, reason=reason)
         if not locked:
             return 409, {"error": "Target already locked"}
         return 200, {"locked": True}

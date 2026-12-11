@@ -41,14 +41,6 @@ SECTIONS = (
 )
 
 
-def _idle_str(seconds):
-    """Human-readable idle time (e.g. "40s", "2m")."""
-    seconds = int(seconds)
-    if seconds < 60:
-        return f"{seconds}s"
-    return f"{seconds // 60}m"
-
-
 class Server:
     """The MTDA agent: the composition root of the machine and the
     services, arbitrates access to the device between sessions.
@@ -611,29 +603,16 @@ class Server:
     def target_uptime(self, **kwargs):
         return self.machine.power.uptime()
 
-    def _users(self, session):
-        """(name, why) of the sessions of other owners than session using
-        the target: active within the session timeout."""
-        users = []
-        seen_active = set()
-        for s, idle in self.sessions.active_sessions(exclude=session):
-            if s.name not in seen_active:
-                seen_active.add(s.name)
-                users.append((s.name, f"active {_idle_str(idle)} ago"))
-        # each (name, why) once, in order
-        return list(dict.fromkeys(users))
-
     def target_lock(self, duration=None, session=None, reason=None,
-                    force=False, **kwargs):
+                    **kwargs):
         """Lock the target for session. Anonymous sessions may not lock it
-        (KeyRequired). The lock is refused (TargetInUse) while sessions of
-        other keys use the target (see _users()), unless force is set: the
-        lock then ends their calls (their storage exports included). A lock
-        held by another key is never taken over (False), renewing one's own lock is always
+        (KeyRequired). Locking ends the calls of the sessions of other keys
+        (their storage exports included). A lock held by another key is
+        never taken over (False), renewing one's own lock is always
         allowed."""
-        from mtda.access import KeyRequired, TargetInUse
+        from mtda.access import KeyRequired
 
-        self.debug(3, f"server.target_lock(force={force})")
+        self.debug(3, "server.target_lock()")
 
         result = False
         if self.session_ping(session):
@@ -644,10 +623,6 @@ class Server:
             if lock is not None and not lock.owner.same_owner(session):
                 result = False
             else:
-                if lock is None and not force:
-                    users = self._users(session)
-                    if users:
-                        raise TargetInUse(users)
                 duration = self._lock_duration(duration)
                 if lock is not None and reason is None:
                     # renewed: the reason is kept unless a new one is given

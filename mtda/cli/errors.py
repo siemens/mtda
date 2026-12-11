@@ -31,28 +31,13 @@ def _context():
 
 
 def lock_hint(message):
-    """Hint for a refusal of the target lock by the agent (no session key,
-    or the target used by other sessions), None otherwise."""
+    """Hint for a refusal of the target lock by the agent (no session key),
+    None otherwise."""
     from mtda.access import KeyRequired
     if message == KeyRequired.MESSAGE:
         return "set a session key with -k, $MTDA_SESSION_KEY or the " \
                "session-key setting of [main]"
-    if message.startswith('target in use by ') and \
-            message.endswith('force the lock to take it over'):
-        return "lock with 'mtda-cli target lock --force' to end their " \
-               "calls and streams"
     return None
-
-
-def in_use_by(message):
-    """Users of the target ("<name> (<why>), ...") told by a refusal of the
-    target lock because other sessions use it, None for other messages."""
-    prefix = 'target in use by '
-    suffix = '; force the lock to take it over'
-    if message is None or not message.startswith(prefix) or \
-            not message.endswith(suffix):
-        return None
-    return message[len(prefix):-len(suffix)]
 
 
 def error(message, context=None):

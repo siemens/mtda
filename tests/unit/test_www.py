@@ -84,13 +84,10 @@ class FakeClient:
     def video_format(self, session=None, **kwargs):
         return 'MJPG'
 
-    def target_lock(self, duration=None, session=None, reason=None,
-                    force=False):
+    def target_lock(self, duration=None, session=None, reason=None):
         call = ('target_lock', session, duration)
         if reason:
             call += (reason,)
-        if force:
-            call += ('force',)
         self.calls.append(call)
         return True
 
@@ -873,39 +870,8 @@ class _RpcError(grpc.RpcError):
         return self._trailing
 
 
-def test_target_lock_handler_force(mtda_www, www_client, call_handler):
-    for value in ('1', 'true'):
-        www_client.calls.clear()
-        code, resp = call_handler(mtda_www.TargetLockHandler, {
-            'session': 'web@127.0.0.1#abc',
-            'force': value,
-        })
-        assert code == 200
-        assert www_client.calls == [('target_lock', 'web@127.0.0.1#abc', None,
-                                     'force')]
-    www_client.calls.clear()
-    call_handler(mtda_www.TargetLockHandler, {
-        'session': 'web@127.0.0.1#abc', 'force': '0'})
-    assert www_client.calls == [('target_lock', 'web@127.0.0.1#abc', None)]
-
-
-def test_target_lock_handler_in_use(mtda_www, www_client, call_handler):
-    """A lock refused because other sessions use the target is reported
-    with in_use set (the UI then offers to lock with force)."""
-    details = 'target in use by bob@pc2 (active 40s ago); force the lock ' \
-              'to take it over'
-
-    def target_lock(**kwargs):
-        raise _RpcError(grpc.StatusCode.FAILED_PRECONDITION, details)
-
-    www_client.target_lock = target_lock
-    code, resp = call_handler(mtda_www.TargetLockHandler, {
-        'session': 'web@127.0.0.1#abc',
-    })
-    assert code == 409
-    assert resp == {'error': details, 'in_use': True}
-
-    # other refusals are left to RemoteCallHandler.get()
+def test_target_lock_handler_refused(mtda_www, www_client, call_handler):
+    """Refusals of the agent are left to RemoteCallHandler.get()."""
     def target_lock(**kwargs):
         raise _RpcError(grpc.StatusCode.PERMISSION_DENIED, 'no key')
 

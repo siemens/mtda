@@ -57,8 +57,7 @@ class SessionManager:
     hold the operation lock of a resource (e.g. a power script using the
     console). New sessions are announced by the next check.
 
-    The sessions that were active within the session timeout are given by
-    active_sessions(). Sessions are tracked as Session objects (see
+    The sessions are tracked as Session objects (see
     get_session()): the keys of the callers are hashed with a secret of the
     manager, new for each instance (sessions are not kept across restarts
     of the agent)."""
@@ -73,8 +72,6 @@ class SessionManager:
         self._subscriptions = []
         self._timer = None
         self._sessions = {}
-        # time (time.monotonic()) of the last activity of the sessions
-        self._last_seen = {}
         # sessions not announced yet
         self._new = []
 
@@ -151,25 +148,6 @@ class SessionManager:
                 self._new.append(session)
                 result = True
             self._sessions[session] = now + self._timeout
-            self._last_seen[session] = now
-        return result
-
-    def active_sessions(self, exclude=None):
-        """(session, idle seconds) of the sessions active within the
-        session timeout (whether or not check() already removed the
-        expired ones), least idle first. The sessions of the owner of
-        exclude (see Session.same_owner()) are left out."""
-        now = time.monotonic()
-        result = []
-        with self._lock:
-            for s, deadline in self._sessions.items():
-                if deadline <= now:
-                    continue
-                if exclude is not None and exclude.same_owner(s):
-                    continue
-                idle = max(0.0, now - self._last_seen.get(s, now))
-                result.append((s, idle))
-        result.sort(key=lambda item: item[1])
         return result
 
     # -- checks and callbacks ------------------------------------------------
@@ -218,7 +196,6 @@ class SessionManager:
             for s in inactive:
                 events.append((SESSION.INACTIVE, s))
                 self._sessions.pop(s, "")
-                self._last_seen.pop(s, None)
                 # Check if this was the last session so we tell subscribers
                 # when the last session is removed (and do not repeat that
                 # event unlike RUNNING that we want to periodically send)

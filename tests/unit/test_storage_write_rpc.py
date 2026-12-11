@@ -666,7 +666,7 @@ def test_client_write_ended_by_lock(server, grpc_stub, monkeypatch):
     u = upload(grpc_stub)
     u.send(b'data')
     assert grpc_stub.TargetLock(
-        mtda_pb2.TargetLockRequest(force=True),
+        mtda_pb2.TargetLockRequest(),
         metadata=[('mtda-session', 'other#key-other')], timeout=5).value
     wait_free(s)
     with pytest.raises(grpc.RpcError):
