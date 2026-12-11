@@ -1210,7 +1210,10 @@ following settings are supported:
   the agent waits for block devices on start-up (see
   ``device-wait-timeout``). A file is created on start-up if it does not
   exist (sparse, as large as ``device``) and exposed through a loopback
-  device.
+  device. Images written with ``storage write`` bypass the copy-on-write
+  layer: its changes are dropped and it is removed while the image is
+  written to ``device`` (no data is copied to ``cow``), then created again
+  (empty) once the image is closed.
 
 * ``size``: size [optional]
   Size of the image file of ``device`` when created (defaults to ``1GiB``),

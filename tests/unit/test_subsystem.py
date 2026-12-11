@@ -695,20 +695,29 @@ def test_ustreamer_devices(tmp_path):
 @pytest.fixture
 def usbf_commands(monkeypatch):
     """Commands run by the usbf storage driver (blockdev and dmsetup
-    succeed, losetup returns /dev/loop7)."""
+    succeed, losetup returns /dev/loop7). The device-mapper devices created
+    and removed with dmsetup are tracked (see _dm_exists())."""
     import atexit
     import mtda.storage.usbf as usbf
     commands = []
+    mapped = set()
 
     def check_output(cmd, text=None):
         commands.append(cmd)
         return '/dev/loop7\n' if 'losetup' in cmd[0] else '2048\n'
 
+    def check_call(cmd):
+        commands.append(cmd)
+        if cmd[0] == '/sbin/dmsetup' and cmd[1] == 'create':
+            mapped.add(cmd[2])
+        elif cmd[0] == '/sbin/dmsetup' and cmd[1] == 'remove':
+            mapped.discard(cmd[2])
+
     monkeypatch.setattr(usbf.commands, 'check_output', check_output)
-    monkeypatch.setattr(usbf.commands, 'check_call',
-                        lambda cmd: commands.append(cmd))
-    monkeypatch.setattr(usbf.commands, 'run',
-                        lambda cmd: commands.append(cmd))
+    monkeypatch.setattr(usbf.commands, 'check_call', check_call)
+    monkeypatch.setattr(usbf.commands, 'run', check_call)
+    monkeypatch.setattr(usbf.UsbFunctionController, '_dm_exists',
+                        lambda self, name: name in mapped)
     monkeypatch.setattr(atexit, 'register', lambda func: None)
     return commands
 
@@ -769,6 +778,151 @@ def test_usbf_cow_activation_failure(usbf_commands, monkeypatch):
     with pytest.raises(subprocess.CalledProcessError):
         storage.activate()
     assert cleanups == ['cleanup', 'cleanup']
+
+
+def _usbf_cow_storage(usbf_commands, monkeypatch, tmp_path):
+    """Activated usbf storage with a copy-on-write device, images are
+    written to a file of tmp_path (opened paths are recorded)."""
+    import mtda.storage.helpers.image as image
+    storage = _usbf_storage('[storage.data]\ndriver = usbf\n'
+                            'device = /dev/sda\ncow = /dev/sdb\n')
+    storage.activate()
+    usbf_commands.clear()
+    medium = tmp_path / 'medium'
+    medium.write_bytes(b'\0' * 1024)
+    storage.opened = []
+
+    def fake_open(path, mode):
+        storage.opened.append(path)
+        return open(medium, mode)
+
+    monkeypatch.setattr(image, 'open', fake_open, raising=False)
+    return storage
+
+
+DD_COW = ['/bin/dd', 'if=/dev/zero', 'of=/dev/sdb', 'bs=1M', 'count=4',
+          'conv=fsync']
+REMOVE_COW = ['/sbin/dmsetup', 'remove', 'mtda-cow-data']
+CREATE_COW = ['/sbin/dmsetup', 'create', 'mtda-cow-data', '--table',
+              '0 2048 snapshot /dev/sda /dev/sdb P 8']
+
+
+def test_usbf_cow_removed_while_writing(usbf_commands, monkeypatch,
+                                        tmp_path):
+    storage = _usbf_cow_storage(usbf_commands, monkeypatch, tmp_path)
+    assert storage.open() is True
+    # written to the origin without the snapshot: no copy-on-write
+    assert storage.opened == ['/dev/mapper/mtda-base-data']
+    assert usbf_commands == [REMOVE_COW, DD_COW]
+    assert storage.write(b'data') == 4
+    usbf_commands.clear()
+    # the snapshot is created again (empty) once closed
+    assert storage.close() is True
+    assert usbf_commands == [DD_COW, CREATE_COW]
+    assert storage._dm_exists('mtda-cow-data')
+
+
+def test_usbf_cow_restored_when_written_to_target(usbf_commands, monkeypatch,
+                                                  tmp_path):
+    storage = _usbf_cow_storage(usbf_commands, monkeypatch, tmp_path)
+    storage.usb = type('Usb', (), {'set_medium': lambda self, on: True})()
+    assert storage.open() is True
+    assert not storage._dm_exists('mtda-cow-data')
+    assert storage.to_target() is True
+    assert storage._dm_exists('mtda-cow-data')
+
+
+def test_usbf_cow_restored_when_open_fails(usbf_commands, monkeypatch,
+                                           tmp_path):
+    import mtda.storage.helpers.image as image
+    storage = _usbf_cow_storage(usbf_commands, monkeypatch, tmp_path)
+
+    def fail(path, mode):
+        raise PermissionError(13, 'denied', path)
+
+    monkeypatch.setattr(image, 'open', fail, raising=False)
+    with pytest.raises(PermissionError):
+        storage.open()
+    assert usbf_commands == [REMOVE_COW, DD_COW, CREATE_COW]
+    assert storage.handle is None
+    assert storage._dm_exists('mtda-cow-data')
+
+
+def test_usbf_cow_restored_when_reset_fails(usbf_commands, monkeypatch,
+                                            tmp_path):
+    import mtda.storage.usbf as usbf
+    storage = _usbf_cow_storage(usbf_commands, monkeypatch, tmp_path)
+    check_call = usbf.commands.check_call
+
+    def fail_dd(cmd):
+        if cmd[0] == '/bin/dd':
+            raise subprocess.CalledProcessError(1, cmd)
+        check_call(cmd)
+
+    monkeypatch.setattr(usbf.commands, 'check_call', fail_dd)
+    with pytest.raises(subprocess.CalledProcessError):
+        storage.open()
+    assert usbf_commands == [REMOVE_COW, CREATE_COW]
+    assert storage._dm_exists('mtda-cow-data')
+    assert storage.opened == []
+
+
+def test_usbf_cow_rollback_and_commit(usbf_commands, monkeypatch, tmp_path):
+    storage = _usbf_cow_storage(usbf_commands, monkeypatch, tmp_path)
+    assert storage.rollback() is True
+    assert usbf_commands == [REMOVE_COW, DD_COW, CREATE_COW]
+    usbf_commands.clear()
+    assert storage.commit() is True
+    assert usbf_commands == [
+        ['/sbin/dmsetup', 'suspend', 'mtda-base-data'],
+        REMOVE_COW,
+        ['/sbin/dmsetup', 'reload', 'mtda-base-data', '--table',
+         '0 2048 snapshot-merge /dev/sda /dev/sdb P 8'],
+        ['/sbin/dmsetup', 'resume', 'mtda-base-data'],
+        ['/sbin/dmsetup', 'status', 'mtda-base-data'],
+        ['/sbin/dmsetup', 'suspend', 'mtda-base-data'],
+        ['/sbin/dmsetup', 'reload', 'mtda-base-data', '--table',
+         '0 2048 snapshot-origin /dev/sda'],
+        ['/sbin/dmsetup', 'resume', 'mtda-base-data'],
+        CREATE_COW,
+    ]
+    # without the copy-on-write device, it is only created
+    storage._remove_cow()
+    usbf_commands.clear()
+    assert storage.rollback() is True
+    assert usbf_commands == [DD_COW, CREATE_COW]
+
+
+def test_usbf_image_file_cow_rebuilt_after_write(usbf_commands, monkeypatch,
+                                                 tmp_path):
+    import mtda.storage.helpers.image as image
+    image_file = tmp_path / 'disk.img'
+    image_file.write_bytes(b'\0' * 1024)
+    storage = _usbf_storage('[storage.data]\ndriver = usbf\n'
+                            f'device = {image_file}\ncow = /dev/sdb\n')
+    storage.activate()
+    usbf_commands.clear()
+    monkeypatch.setattr(image, 'open', open, raising=False)
+    assert storage.open() is True
+    assert storage.handle.name == str(image_file)
+    assert usbf_commands == [REMOVE_COW, DD_COW]
+    usbf_commands.clear()
+    assert storage.close() is True
+    assert usbf_commands == [
+        DD_COW,
+        ['/sbin/dmsetup', 'create', 'mtda-cow-data', '--table',
+         '0 2048 snapshot /dev/loop7 /dev/sdb P 8'],
+        # _refresh(): the devices pick up the new image
+        REMOVE_COW,
+        ['/sbin/dmsetup', 'remove', 'mtda-base-data'],
+        ['/usr/sbin/losetup', '-c', '/dev/loop7'],
+        ['/sbin/blockdev', '--flushbufs', '/dev/loop7'],
+        ['/sbin/blockdev', '--getsz', '/dev/loop7'],
+        ['/sbin/dmsetup', 'create', 'mtda-base-data', '--table',
+         '0 2048 snapshot-origin /dev/loop7'],
+        ['/sbin/dmsetup', 'create', 'mtda-cow-data', '--table',
+         '0 2048 snapshot /dev/loop7 /dev/sdb P 8'],
+    ]
 
 
 # -- driver context ----------------------------------------------------------

@@ -85,11 +85,15 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
         self.ctx.debug(3, f"storage.usbf.cleanup(): {result}")
         return result
 
+    def _dm_exists(self, name):
+        """Whether the device-mapper device name exists."""
+        return os.path.exists(f"/dev/mapper/{name}")
+
     def cleanup_cow(self):
-        if os.path.exists(f"/dev/mapper/{self.dm_cow}"):
+        if self._dm_exists(self.dm_cow):
             commands.run(['/sbin/dmsetup', 'remove', self.dm_cow])
 
-        if os.path.exists(f"/dev/mapper/{self.dm_base}"):
+        if self._dm_exists(self.dm_base):
             commands.run(['/sbin/dmsetup', 'remove', self.dm_base])
 
     """ Configure this storage controller from the provided configuration"""
@@ -223,18 +227,41 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
                 return True
             raise MissingCowDeviceError('rollback')
 
-        cmd = ['/sbin/dmsetup', 'remove', self.dm_cow]
-        commands.check_call(cmd)
+        self._remove_cow()
+        self._reset_cow_store()
+        self._create_cow()
+        return True
 
+    def _remove_cow(self):
+        """Remove the copy-on-write device (if present): the origin is then
+        a plain pass-through, its writes are not copied to the exception
+        store."""
+        if self._dm_exists(self.dm_cow):
+            cmd = ['/sbin/dmsetup', 'remove', self.dm_cow]
+            commands.check_call(cmd)
+
+    def _reset_cow_store(self):
+        """Drop the exceptions of the copy-on-write store (its header)."""
         cmd = ['/bin/dd', 'if=/dev/zero', f'of={self.cow_device}',
                'bs=1M', 'count=4', 'conv=fsync']
         commands.check_call(cmd)
 
+    def _create_cow(self):
+        """Create the copy-on-write device on top of the base device."""
         cmd = ['/sbin/dmsetup', 'create', self.dm_cow, '--table',
                f"0 {self.base_size} snapshot "
                f"{self.base_device} {self.cow_device} P 8"]
         commands.check_call(cmd)
-        return True
+
+    def _write_failed(self):
+        # the gadget provides the copy-on-write device: restore it if the
+        # write could not be started (see _write_medium())
+        if self.has_cow() and not self._dm_exists(self.dm_cow):
+            try:
+                self._create_cow()
+            except (OSError, subprocess.CalledProcessError) as e:
+                self.ctx.error(f"copy-on-write device of {what(self.name)} "
+                               f"could not be restored: {e}")
 
     def commit(self, ignore_missing=False):
         if not self.has_cow():
@@ -383,14 +410,23 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
     def _write_medium(self):
         # images are written to the image file (which grows with images
         # larger than it, unlike its loop device), else to the origin of
-        # the copy-on-write device (once its changes were dropped), else
-        # to the medium
+        # the copy-on-write device, else to the medium. The copy-on-write
+        # device is removed while an image is written (and its store
+        # emptied first: a write that did not complete never shows stale
+        # changes on top of the new image), else every first write to a
+        # chunk of the origin would copy the chunk to the exception store.
+        # It is created again once the image is closed (see rollback()) or
+        # if the write could not be started (see _write_failed()).
+        if self.has_cow():
+            try:
+                self._remove_cow()
+                self._reset_cow_store()
+            except (OSError, subprocess.CalledProcessError):
+                self._write_failed()
+                raise
         if self.user_file is not None:
-            if self.has_cow():
-                self.rollback()
             return Medium(self.user_file, 'raw')
         if self.has_cow():
-            self.rollback()
             return Medium(f"/dev/mapper/{self.dm_base}", 'raw')
         return self._medium()
 

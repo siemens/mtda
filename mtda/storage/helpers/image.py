@@ -187,22 +187,28 @@ class Image(StorageController):
         written directly, others (qcow2) through a NBD device of the agent
         so their format is preserved."""
         medium = self._write_medium()
-        path = medium.path
-        if medium.format != 'raw':
-            self._attachment = NbdAttachment(medium, readonly=False)
-            path = self._attachment.attach()
-        self.ctx.debug(2, "storage.helpers.image._open(): "
-                          f"writing {medium} through {path}")
         try:
+            path = medium.path
+            if medium.format != 'raw':
+                self._attachment = NbdAttachment(medium, readonly=False)
+                path = self._attachment.attach()
+            self.ctx.debug(2, "storage.helpers.image._open(): "
+                              f"writing {medium} through {path}")
             self.handle = open(path, "r+b")
-        except OSError:
+        except (OSError, RuntimeError):
             if self._attachment is not None:
                 self._attachment.detach()
                 self._attachment = None
+            self._write_failed()
             raise
         self.handle.seek(0, 0)
         self._rollback = True
         return True
+
+    def _write_failed(self):
+        """Called when the medium returned by _write_medium() could not be
+        opened (to undo what it prepared for the write)."""
+        pass
 
     def status(self):
         self.ctx.debug(3, "storage.helpers.image.status()")
