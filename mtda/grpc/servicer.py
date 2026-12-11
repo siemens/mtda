@@ -777,6 +777,92 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
             _abort(context, e)
         return mtda_pb2.StorageWriteResponse(ok=ok)
 
+    # longest wait of the end of a write between two checks of the call
+    WRITE_POLL_SECONDS = 1.0
+    # longest wait of the feeder of a write once it ended
+    FEEDER_JOIN_SECONDS = 1.0
+
+    def StorageWriteImage(self, request_iterator, context):
+        """Bidirectional streaming RPC: write of an image to a storage (see
+        StorageWriteImageRequest in mtda.proto). The storage is opened by
+        the first message (open): a failure fails the call, opened is sent
+        otherwise. The data received is fed to the writer by a thread
+        until the end of the image, finished is sent once the write ended.
+        The write lives as long as the call: it is ended (aborted if it
+        was not complete) once the call ended, even while the handler or
+        the feeder wait (see context.add_callback())."""
+        session = _session(context)
+        first = next(request_iterator, None)
+        if first is None:
+            return
+        if first.WhichOneof('msg') != 'open':
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT,
+                          'the image shall be opened first')
+        request = first.open
+        name = _name(request)
+        try:
+            compression = CONSTS.IMAGE(request.compression)
+            bmap = json.loads(request.bmap_json) if request.has_bmap else None
+            write = self._agent.storage_begin_write(
+                request.size, compression, bmap, session=session, name=name)
+        except Exception as e:
+            _abort(context, e)
+
+        def end_write():
+            return self._agent.storage_end_write(write, session=session,
+                                                 name=name)
+
+        if context.add_callback(end_write) is False:
+            # the call already ended
+            end_write()
+            return
+
+        errors = []
+
+        def feed():
+            """Data of the client to the writer, until the end of the
+            image: the write is ended if the requests end (or fail)
+            before or are not expected."""
+            try:
+                for req in request_iterator:
+                    kind = req.WhichOneof('msg')
+                    if kind == 'data':
+                        write.push(req.data)
+                    elif kind == 'end':
+                        write.end()
+                        return
+                    elif kind == 'open':
+                        errors.append('the image was already opened')
+                        break
+            except Exception:
+                # the write ended (OSError of push()) or the call did
+                pass
+            end_write()
+
+        feeder = threading.Thread(target=feed, daemon=True,
+                                  name='storage-write-feeder')
+        try:
+            feeder.start()
+            yield mtda_pb2.StorageWriteImageResponse(
+                opened=mtda_pb2.StorageWriteOpened())
+            result = None
+            while result is None:
+                result = write.wait(self.WRITE_POLL_SECONDS)
+                if not context.is_active():
+                    # cancelled: nobody to report the end to
+                    return
+            if errors:
+                context.abort(grpc.StatusCode.INVALID_ARGUMENT, errors[0])
+            ok, reason = result
+            yield mtda_pb2.StorageWriteImageResponse(
+                finished=mtda_pb2.StorageWriteFinished(
+                    ok=bool(ok), reason=str(reason) if reason else '',
+                    written=int(write.written or 0)))
+        finally:
+            end_write()
+            if feeder.is_alive():
+                feeder.join(self.FEEDER_JOIN_SECONDS)
+
     # ------------------------------------------------------------------
     # Target / power
     # ------------------------------------------------------------------

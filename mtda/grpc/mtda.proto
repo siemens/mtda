@@ -335,6 +335,45 @@ message StorageWriteResponse {
     bool ok = 1;
 }
 
+// Write of an image to a storage, one StorageWriteImage call per image.
+// compression is the CONSTS.IMAGE value of the image (0: RAW), bmap_json
+// the bmap of the image (a BmapDict serialised as JSON, as for
+// StorageBmapDictRequest) written along it if has_bmap is set (all the
+// data is written otherwise). Both only apply to this write.
+message StorageWriteOpen {
+    string name        = 1;  // storage, the default storage if empty
+    int64  size        = 2;  // bytes to be sent, 0 if unknown
+    int32  compression = 3;  // CONSTS.IMAGE value
+    bool   has_bmap    = 4;
+    string bmap_json   = 5;
+}
+
+message StorageWriteImageRequest {
+    oneof msg {
+        StorageWriteOpen open = 1;  // first message, exactly once
+        bytes            data = 2;
+        bool             end  = 3;  // the image is complete
+    }
+}
+
+// The storage was opened: the image data may be sent
+message StorageWriteOpened {}
+
+// The write ended: ok if the image was completely written, reason why it
+// failed otherwise, written the bytes written to the storage
+message StorageWriteFinished {
+    bool   ok      = 1;
+    string reason  = 2;
+    int64  written = 3;
+}
+
+message StorageWriteImageResponse {
+    oneof msg {
+        StorageWriteOpened   opened   = 1;
+        StorageWriteFinished finished = 2;
+    }
+}
+
 message StorageStatusResponse {
     string status  = 1;
     bool   writing = 2;
@@ -582,6 +621,12 @@ service MtdaService {
     // Client-streaming RPC: client sends image chunks, server writes to storage.
     // An empty StorageChunkRequest.data signals end-of-transfer.
     rpc StorageWrite       (stream StorageChunkRequest) returns (StorageWriteResponse);
+    // Bidirectional: the client sends open, data..., end; the agent answers
+    // opened (or fails the call if the storage may not be written), then
+    // finished once the write ended. The write lives as long as the call:
+    // ending the call before finished aborts it (and frees the storage).
+    rpc StorageWriteImage  (stream StorageWriteImageRequest)
+        returns (stream StorageWriteImageResponse);
 
     // --- Power outlets ---
     rpc PowerList          (Empty)                   returns (PowerListResponse);
