@@ -981,7 +981,8 @@ change, once it was made and only if the value changed:
   the target.
 * ``STORAGE <name> OPENED <session>``: an image is about to be written,
   ``INITIALIZED`` or ``CORRUPTED [reason]`` (the write failed) the end of
-  the write.
+  the write, sent once the storage was closed (``INITIALIZED``: the image
+  was flushed to the medium).
 * ``SESSION LOCKED|UNLOCKED <name>``: the target lock was taken or
   released (also when its deadline expired), ``<name>`` being the public
   identity of the owner (without its key).

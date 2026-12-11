@@ -409,25 +409,40 @@ class StorageService(InstanceService):
 
     def write_finished(self, ok, reason=None):
         """Called by the writer (from its thread) once the write of the
-        image ended: publishes INITIALIZED if ok, CORRUPTED [reason]
-        otherwise, and closes the storage if the write was not closed yet
-        (its outcome recorded, see ImageWrite.wait()). Never waits for the
-        writer (the storage may be being closed, waiting for it)."""
+        image ended: closes the storage if the write was not closed yet
+        (its outcome recorded, see ImageWrite.wait()) and publishes
+        INITIALIZED if ok, CORRUPTED [reason] otherwise, once the storage
+        was closed: the image is on the medium once INITIALIZED is
+        received. Never waits for the writer (the storage may be being
+        closed, waiting for it)."""
+        with self._write_lock:
+            # with the lock held: published before the OPENED of a write
+            # waiting for the storage
+            if self._write is not None:
+                self._release_write(ok, reason, publish=True)
+            else:
+                self._publish_end(ok, reason)
+
+    def _publish_end(self, ok, reason=None):
         if ok:
             self.event(CONSTS.STORAGE.INITIALIZED)
         else:
             self.event(CONSTS.STORAGE.CORRUPTED, reason or "")
-        with self._write_lock:
-            if self._write is not None:
-                self._release_write(ok, reason)
 
-    def _release_write(self, ok, reason=None):
+    def _release_write(self, ok, reason=None, publish=False):
         """End the current write (with _write_lock held): the storage is
-        closed, its bmap reset and the outcome recorded on the write.
-        Returns whether the driver was closed."""
+        closed, its bmap reset, the end of the write published if publish
+        and the outcome recorded on the write (after the event: the
+        caller waiting for it sees it published). Returns whether the
+        driver was closed."""
         write, self._write = self._write, None
         result = self._close_medium()
         self._reset_bmap()
+        if ok and not result:
+            # the image may not be on the medium
+            ok, reason = False, 'storage could not be closed'
+        if publish:
+            self._publish_end(ok, reason)
         written = self.writer.written if self.writer is not None else None
         write._finish(ok, reason, written)
         return result

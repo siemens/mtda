@@ -873,6 +873,46 @@ def test_close_failure_ends_write(server, fake_nbd, monkeypatch, capsys):
     run_with_timeout(lambda: s.storage_end_write(again))
 
 
+def test_end_of_write_published_once_closed(server, fake_nbd, monkeypatch):
+    """INITIALIZED is published once the storage was closed (the image on
+    the medium), before the caller of the write learns its outcome."""
+    s = server
+    writable(s, monkeypatch)
+    s.storage_to_host()
+    order = []
+    monkeypatch.setattr(s.storage_service.driver, 'close',
+                        lambda: order.append('close') or True)
+    write = s.storage_begin_write(4, session=OWNER)
+    finish = write._finish
+
+    def record_finish(*args):
+        order.append('finish')
+        finish(*args)
+    monkeypatch.setattr(write, '_finish', record_finish)
+    s.notify = lambda what, info: (
+        order.append(info.split()[1]) if what == CONSTS.EVENTS.STORAGE
+        and 'WRITING' not in info else None)
+    assert end_of_write(write, b'data') == (True, None)
+    assert order == ['close', 'INITIALIZED', 'finish']
+
+
+def test_close_failure_fails_write(server, fake_nbd, monkeypatch, capsys):
+    """A complete image the storage could not be closed with (e.g. not
+    flushed to the medium) is not reported as written."""
+    s = server
+    writable(s, monkeypatch)
+    s.storage_to_host()
+    events = storage_events(s)
+    write = s.storage_begin_write(4, session=OWNER)
+    monkeypatch.setattr(s.storage_service.driver, 'close', lambda: False)
+    assert end_of_write(write, b'data') == (False,
+                                            'storage could not be closed')
+    assert events[-1] == 'default CORRUPTED storage could not be closed'
+    assert 'INITIALIZED' not in ' '.join(events)
+    assert s.storage_service._write is None
+    s.storage_end_write(write, session=OWNER)
+
+
 # -- write lifecycle (begin_write / end_write) --------------------------------
 
 def test_begin_push_end_wait(server, fake_nbd, monkeypatch):

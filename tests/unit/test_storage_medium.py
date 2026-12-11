@@ -519,16 +519,42 @@ def test_image_written_through_nbd(monkeypatch, tmp_path, fmt, through_nbd):
             events.append('rollback')
 
     monkeypatch.setattr(image, 'NbdAttachment', Attachment)
-    monkeypatch.setattr(image.commands, 'check_output', lambda cmd: b'')
+    fsync = os.fsync
+    monkeypatch.setattr(image.os, 'fsync',
+                        lambda fd: (events.append('fsync'), fsync(fd)))
     driver = Driver()
     assert driver.open() is True
     driver.write(b'data')
     assert driver.close() is True
     assert target.read_bytes() == b'data'
-    expected = ['rollback']
+    # the image is flushed to the medium before it is detached
+    expected = ['fsync', 'rollback']
     if through_nbd:
-        expected = [('attach', driver.file, False), 'detach', 'rollback']
+        expected = [('attach', driver.file, False), 'fsync', 'detach',
+                    'rollback']
     assert events == expected
+
+
+def test_image_flush_failure(monkeypatch, tmp_path):
+    """A medium the image could not be flushed to is reported (close()
+    returns False), the storage is closed anyway."""
+    import errno
+    from mtda.storage.helpers import image
+
+    errors = []
+    driver = _image_driver(tmp_path, 8)
+    driver.ctx.error = errors.append
+    handle = driver.handle
+
+    def fsync(fd):
+        raise OSError(errno.EIO, 'Input/output error')
+
+    monkeypatch.setattr(image.os, 'fsync', fsync)
+    assert driver.close() is False
+    assert driver.handle is None
+    assert handle.file.closed
+    assert errors == ['storage could not be flushed: '
+                      '[Errno 5] Input/output error']
 
 
 class FixedSizeHandle:
@@ -560,6 +586,9 @@ class FixedSizeHandle:
         if self.tell() + len(data) > self.size:
             raise OSError(errno.ENOSPC, 'No space left on device')
         return self.file.write(data)
+
+    def flush(self):
+        self.file.flush()
 
     def close(self):
         self.file.close()

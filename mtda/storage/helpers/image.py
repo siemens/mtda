@@ -14,11 +14,9 @@ import errno
 import hashlib
 import io
 import os
-import subprocess
 import threading
 
 # Local imports
-from mtda import commands
 import mtda.constants as CONSTS
 from mtda.storage.controller import StorageController
 from mtda.storage.medium import Medium, is_block_device
@@ -125,9 +123,15 @@ class Image(StorageController):
 
         result = True
         if self.handle is not None:
-            self.handle.close()
-            self.handle = None
+            handle, self.handle = self.handle, None
             self.bmapDict = None
+            if self._flush(handle) is not True:
+                result = False
+            try:
+                handle.close()
+            except OSError as e:
+                self.ctx.error(f"storage could not be closed: {e}")
+                result = False
             if self._attachment is not None:
                 if self._attachment.detach() is True:
                     self._attachment = None
@@ -136,13 +140,21 @@ class Image(StorageController):
             if self._rollback and hasattr(self, 'rollback'):
                 self.rollback(ignore_missing=True)
             self._rollback = False
-            try:
-                commands.check_output(["sync"])
-            except subprocess.CalledProcessError:
-                result = False
 
         self.ctx.debug(3, f"storage.helpers.image._close(): {str(result)}")
         return result
+
+    def _flush(self, handle):
+        """Write the image (handle) to the medium, returns whether it was
+        written: only its data is waited for, not all the data written on
+        the system (as a sync would)."""
+        try:
+            handle.flush()
+            os.fsync(handle.fileno())
+        except OSError as e:
+            self.ctx.error(f"storage could not be flushed: {e}")
+            return False
+        return True
 
     def close(self):
         self.ctx.debug(3, "storage.helpers.image.close()")
