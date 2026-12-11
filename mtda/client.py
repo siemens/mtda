@@ -618,6 +618,175 @@ class _GrpcStorageSocket:
         self._thread.join()
 
 
+class _ImageUpload:
+    """Write of an image to a storage of the agent: one StorageWriteImage
+    call (see mtda.proto), returned opened by Client.storage_write().
+
+    The constructor opens the storage (name, the default one if None) for
+    an image of size bytes (0 if unknown) compressed with compression (a
+    CONSTS.IMAGE, RAW if None) and written with bmap (BmapDict, None for
+    none): it blocks until the agent opened it and raises the error of the
+    call otherwise (grpc.RpcError, e.g. storage already opened, target
+    powered on, target locked by another key).
+
+    send() feeds the data of the image (blocking on back-pressure),
+    finish() ends the image and waits for the end of the write, cancel()
+    aborts it. The write lives as long as the call: cancelling it (or
+    leaving the "with" block without finish()) aborts the write and frees
+    the storage at once, even after the end of the image was sent.
+
+    send() and finish() are meant to be called by one thread at a time;
+    cancel() may be called from any thread (e.g. to unblock them)."""
+
+    # how often a blocked send() / finish() checks the call
+    POLL_SECONDS = 0.5
+
+    # end of the image in the queue of requests
+    _END = object()
+
+    def __init__(self, stub, session, size=0, name=None, compression=None,
+                 bmap=None):
+        hwm = int(CONSTS.WRITER.HIGH_WATER_MARK / CONSTS.WRITER.READ_SIZE)
+        self._queue = queue.Queue(maxsize=hwm)
+        # the call ended (finished received, failed or cancelled)
+        self._done = threading.Event()
+        self._cancelled = False
+        self._ended = False
+        self._finished = None
+        self._error = None
+        if compression is None:
+            compression = CONSTS.IMAGE.RAW
+        if isinstance(compression, CONSTS.IMAGE):
+            compression = compression.value
+        self._open = mtda_pb2.StorageWriteOpen(
+            name=name or '', size=int(size or 0),
+            compression=int(compression), has_bmap=bmap is not None,
+            bmap_json=json.dumps(bmap) if bmap is not None else '')
+        meta = (('mtda-session', session),) if session else ()
+        # no timeout: the call lasts as long as the write
+        self._call = stub.StorageWriteImage(self._requests(), metadata=meta)
+        try:
+            first = next(self._call, None)
+            if first is None or first.WhichOneof('msg') != 'opened':
+                raise ConnectionError('storage write ended: '
+                                      'the storage was not opened')
+        except BaseException:
+            self.cancel()
+            raise
+        self._reader = threading.Thread(target=self._read, daemon=True,
+                                        name='storage-write-image')
+        self._reader.start()
+
+    def _requests(self):
+        """Requests of the call: open, the data then end. The stream is
+        kept open until the call ended: closing it earlier would abort
+        the write."""
+        yield mtda_pb2.StorageWriteImageRequest(open=self._open)
+        while not self._done.is_set():
+            try:
+                item = self._queue.get(timeout=self.POLL_SECONDS)
+            except queue.Empty:
+                continue
+            if item is self._END:
+                yield mtda_pb2.StorageWriteImageRequest(end=True)
+            else:
+                yield mtda_pb2.StorageWriteImageRequest(data=item)
+
+    def _read(self):
+        """Wait for the end of the write (finished) or of the call."""
+        try:
+            for resp in self._call:
+                if resp.WhichOneof('msg') == 'finished':
+                    self._finished = resp.finished
+                    break
+            else:
+                self._error = ConnectionError('storage write ended: '
+                                              'no result received')
+        except Exception as e:
+            self._error = e
+        finally:
+            self._done.set()
+
+    def _ended_error(self):
+        if self._cancelled:
+            return ConnectionError('storage write cancelled')
+        if self._finished is not None:
+            reason = self._finished.reason or 'write finished'
+        else:
+            e = self._error
+            details = getattr(e, 'details', None)
+            reason = (details() if callable(details) else None) or str(e)
+        return ConnectionError(f'storage write ended: {reason}')
+
+    def _put(self, item):
+        while True:
+            if self._done.is_set():
+                raise self._ended_error()
+            try:
+                self._queue.put(item, timeout=self.POLL_SECONDS)
+                return
+            except queue.Full:
+                pass
+
+    @property
+    def finished(self):
+        """Whether the write ended and its result was received."""
+        return self._finished is not None
+
+    def send(self, data):
+        """Send data (bytes-like) of the image: blocks while the agent
+        is behind, raises ConnectionError once the call ended (e.g.
+        cancelled or ended by the agent as the target got locked by
+        another key) and ValueError after finish(). Empty data is
+        ignored (finish() ends the image)."""
+        if self._ended:
+            raise ValueError('the image was already ended')
+        data = bytes(data)
+        if data:
+            self._put(data)
+
+    def finish(self):
+        """End the image and wait for the end of the write: the number
+        of bytes written if it succeeded, IOError with the reason given by
+        the agent if it failed. The error of the call is raised if it
+        failed (grpc.RpcError), ConnectionError if it was cancelled."""
+        if not self._ended:
+            self._ended = True
+            try:
+                self._put(self._END)
+            except ConnectionError:
+                # the call ended meanwhile: its outcome is reported below
+                pass
+        while not self._done.wait(self.POLL_SECONDS):
+            pass
+        result = self._finished
+        if result is None:
+            if self._cancelled or self._error is None:
+                raise self._ended_error()
+            raise self._error
+        if not result.ok:
+            raise IOError(result.reason or 'image write failed!')
+        return result.written
+
+    def cancel(self):
+        """Abort the write (no-op once it finished): the agent frees the
+        storage at once. Idempotent, may be called from any thread."""
+        if self._done.is_set():
+            return
+        self._cancelled = True
+        self._call.cancel()
+        self._done.set()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        # leaving without (or failing in) finish() aborts the write
+        if self._finished is None:
+            self.cancel()
+        return False
+
+
 DEFAULT_REMOTE = 'localhost'
 DEFAULT_PREFIX_KEY = 'ctrl-a'
 DEFAULT_VIEWER = '/usr/bin/vncviewer'
@@ -981,6 +1150,19 @@ class Client:
         tunnel.open()
         return tunnel
 
+    def storage_write(self, size=0, name=None, compression=None, bmap=None,
+                      session=None):
+        """Open the name storage (the default one if None) for the write
+        of an image of size bytes (0 if unknown) compressed with
+        compression (a CONSTS.IMAGE or its value, RAW if None) with bmap
+        (BmapDict, None for none): returns the opened upload (see
+        _ImageUpload: send(), finish(), cancel(), context manager), raises
+        the error of the call (grpc.RpcError) if it could not be opened.
+        The write is aborted if the upload is cancelled or left without
+        finish()."""
+        return _ImageUpload(self._impl._stub, session or self._session,
+                            size, name, compression, bmap)
+
     def storage_open(self, size=0, name=None, **kwargs):
         session = kwargs.get('session', self._session)
         self._impl.storage_open(size, name=name, session=session)
@@ -1069,55 +1251,38 @@ class Client:
         return StoragePath(dst_spec.name, dst_spec.part, path), size
 
     def storage_write_image(self, path, name=None):
-        blksz = self._config.blksz
-        impl = self._impl
-        session = self._session
+        """Write the image at path (local file or s3://bucket/key) to the
+        name storage (the default one if None), with the bmap found next
+        to it (<image>.bmap, also without its extensions), in a single
+        call (see storage_write())."""
+        file = ImageFile.new(path, self._impl, self._session,
+                             self._config.blksz, name)
 
-        # Get file handler from specified path
-        file = ImageFile.new(path, impl, session, blksz, name)
-
-        # Open the shared storage device so we own it
-        # It also prevents us from loading a new bmap file while
-        # another transfer may be on-going
-        self.storage_open(file.size, name=name)
-
-        try:
-            # Automatically discover the bmap file
-            bmap = None
-            image_path = file.path()
-            image_size = None
-            while True:
-                bmap_path = image_path + '.bmap'
-                try:
-                    bmap = file.bmap(bmap_path)
+        # Automatically discover the bmap file
+        bmap = None
+        image_path = file.path()
+        while True:
+            bmap_path = image_path + '.bmap'
+            try:
+                xml = file.bmap(bmap_path)
+                if xml is not None:
+                    xml = SafeXml.fromstring(xml)
+                    print(f"Discovered bmap file '{bmap_path}'")
+                    bmap = BmapUtils.parseBmap(xml, bmap_path)
                     if bmap is not None:
-                        bmap = SafeXml.fromstring(bmap)
-                        print(f"Discovered bmap file '{bmap_path}'")
-                        bmapDict = BmapUtils.parseBmap(bmap, bmap_path)
-                        self._impl.storage_bmap_dict(bmapDict, name=name,
-                                                     session=session)
-                        image_size = bmapDict['ImageSize']
                         break
-                except Exception:
-                    pass
-                image_path, ext = os.path.splitext(image_path)
-                if ext == "":
-                    print("No bmap file found at location of image")
-                    break
+            except Exception:
+                pass
+            image_path, ext = os.path.splitext(image_path)
+            if ext == "":
+                print("No bmap file found at location of image")
+                break
 
-            # Prepare for download/copy
-            file.prepare(self._data, image_size)
-
-            # Copy image to shared storage
-            file.copy()
-
-            # Wait for background writes to complete
-            file.flush()
-
-        finally:
-            # Storage may be closed now
-            self.storage_close(name=name)
-            self._impl.storage_bmap_dict(None, name=name, session=session)
+        file.prepare(bmap['ImageSize'] if bmap else None)
+        with self.storage_write(file.size, name, file.compression(),
+                                bmap) as upload:
+            file.copy(upload)
+            upload.finish()
 
     def stop(self):
         """Stop streaming and close the connection to the agent."""
@@ -1251,43 +1416,35 @@ class ImageFile:
     def bmap(self, path):
         return None
 
-    def flush(self):
-        # Signal end-of-transfer, then wait for background writes to complete
-        agent = self._agent
-        self._socket.send(b'')
-        self._socket.close()
-        self._socket = None
-        writing = True
-        while writing:
-            _, writing, written = agent.storage_status(name=self._storage)
-            time.sleep(0.5)
-        success = agent.storage_flush(self._totalsent, name=self._storage)
-        if not success:
-            raise IOError('image write failed!')
-
     def path(self):
         return self._path
 
-    def prepare(self, socket, output_size=None, compression=None):
-        compr = None
-        if compression is None:
-            compr = Compression.from_extension(self._path)
-        self._inputsize = self.size
-        self._outputsize = output_size
-        self._socket = socket
-        # if image is uncompressed, we compress on the fly
+    def compression(self):
+        """Compression of the data sent (CONSTS.IMAGE value): that of
+        the image from its extension, ZST for an uncompressed image
+        (compressed on the fly by copy())."""
+        compr = Compression.from_extension(self._path)
         if compr == CONSTS.IMAGE.RAW.value:
             compr = CONSTS.IMAGE.ZST.value
-        self._agent.storage_compression(compr, name=self._storage)
+        return compr
+
+    def prepare(self, output_size=None):
+        self._inputsize = self.size
+        self._outputsize = output_size
         self._lastreport = time.time()
         self._totalread = 0
+        self._totalsent = 0
 
     @property
     def size(self):
         return 0
 
+    def copy(self, upload):
+        """Send the image to upload (see _ImageUpload.send())."""
+        self._upload = upload
+
     def _write_to_storage(self, data):
-        self._socket.send(data)
+        self._upload.send(data)
         self._totalsent += len(data)
 
 
@@ -1304,7 +1461,8 @@ class ImageLocal(ImageFile):
                 return f.read()
         return None
 
-    def copy(self):
+    def copy(self, upload):
+        super().copy(upload)
         if os.path.exists(self._path) is False:
             raise IOError(f'{self._path}: image not found!')
 
@@ -1372,7 +1530,8 @@ class ImageS3(ImageFile):
 
         return result
 
-    def copy(self):
+    def copy(self, upload):
+        super().copy(upload)
         if self._object is None:
             self._object = self._open()
 

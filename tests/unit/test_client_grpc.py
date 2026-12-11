@@ -9,12 +9,15 @@
 # SPDX-License-Identifier: MIT
 # ---------------------------------------------------------------------------
 
+import json
 import threading
+import time
 
 import pytest
 
 from mtda.client import Client, _GrpcImpl
 from mtda.grpc import mtda_pb2
+import mtda.constants as CONSTS
 
 SESSION = 'default-session'
 TIMEOUT = 7
@@ -583,14 +586,22 @@ def test_client_storage_name(client, stub):
     assert stub.last[0] == 'StorageList'
 
 
-def test_image_file_names_storage(impl, stub, tmp_path):
+@pytest.mark.parametrize('path,expected', [
+    ('image.wic', CONSTS.IMAGE.ZST),  # compressed on the fly
+    ('image.wic.zst', CONSTS.IMAGE.ZST),
+    ('image.wic.gz', CONSTS.IMAGE.GZ),
+    ('image.wic.bz2', CONSTS.IMAGE.BZ2),
+    ('image.wic.xz', CONSTS.IMAGE.XZ),
+])
+def test_image_file_compression(impl, stub, tmp_path, path, expected):
     from mtda.client import ImageFile
-    image = tmp_path / 'image.wic'
+    image = tmp_path / path
     image.write_bytes(b'x')
     file = ImageFile.new(str(image), impl, SESSION, 512, 'data')
-    file.prepare(None)
-    assert stub.last[0] == 'StorageCompression'
-    assert stub.last[1].name == 'data'
+    file.prepare()
+    assert file.compression() == expected.value
+    # no call: the compression is sent when the storage is opened
+    assert stub.calls == []
 
 
 @pytest.mark.parametrize('lines,expected', [
@@ -603,3 +614,408 @@ def test_console_wait_result(impl, stub, lines, expected):
     stub.ConsoleWait = lambda request, metadata=None, timeout=None: iter(
         mtda_pb2.ConsoleLineResponse(line=line) for line in lines)
     assert impl.console_wait('login:', 1) is expected
+
+
+# -- write of an image (StorageWriteImage) ------------------------------------
+
+class WriteCallError(Exception):
+    """Error of a StorageWriteImage call (as grpc.RpcError)."""
+
+    def __init__(self, details):
+        super().__init__(details)
+        self._details = details
+
+    def details(self):
+        return self._details
+
+
+class FakeWriteCall:
+    """A StorageWriteImage call: its requests are read by a thread (each
+    one once go is set), finished (result) is answered to end. The first
+    response is opened unless open_error is given."""
+
+    def __init__(self, requests, metadata, open_error=None,
+                 result=(True, '', 42)):
+        self.metadata = dict(metadata or ())
+        self.requests = []
+        self.cancelled = False
+        self.result = result
+        self.go = threading.Event()
+        self.go.set()
+        self.stream_closed = threading.Event()
+        self._responses = __import__('queue').Queue()
+        if open_error is not None:
+            self._responses.put(open_error)
+        else:
+            self._responses.put(mtda_pb2.StorageWriteImageResponse(
+                opened=mtda_pb2.StorageWriteOpened()))
+        self._thread = threading.Thread(target=self._consume,
+                                        args=(requests,), daemon=True)
+        self._thread.start()
+
+    def _consume(self, requests):
+        for req in requests:
+            self.go.wait(5)
+            self.requests.append(req)
+            if req.WhichOneof('msg') == 'end' and self.result is not None:
+                ok, reason, written = self.result
+                self.finish(ok, reason, written)
+        self.stream_closed.set()
+
+    def finish(self, ok, reason='', written=0):
+        self._responses.put(mtda_pb2.StorageWriteImageResponse(
+            finished=mtda_pb2.StorageWriteFinished(
+                ok=ok, reason=reason, written=written)))
+
+    def fail(self, details):
+        """The agent ended the call."""
+        self._responses.put(WriteCallError(details))
+
+    def cancel(self):
+        self.cancelled = True
+        self._responses.put(WriteCallError('Cancelled'))
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        resp = self._responses.get(timeout=5)
+        if isinstance(resp, Exception):
+            # the call is over: later reads end
+            self._responses.put(StopIteration())
+            raise resp
+        return resp
+
+    def kinds(self):
+        return [r.WhichOneof('msg') for r in self.requests]
+
+
+class FakeWriteStub(FakeStub):
+    """FakeStub also answering StorageWriteImage (with FakeWriteCall)."""
+
+    def __init__(self, **kwargs):
+        super().__init__()
+        self.write_kwargs = kwargs
+        self.write_calls = []
+
+    def StorageWriteImage(self, requests, metadata=None, timeout=None):
+        self.calls.append(('StorageWriteImage', None, dict(metadata or ()),
+                           timeout))
+        c = FakeWriteCall(requests, metadata, **self.write_kwargs)
+        self.write_calls.append(c)
+        return c
+
+
+def wait_for(predicate, timeout=5):
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        assert time.monotonic() < deadline, 'timed out'
+        time.sleep(0.01)
+
+
+def upload(stub, **kwargs):
+    from mtda.client import _ImageUpload
+    u = _ImageUpload(stub, SESSION, **kwargs)
+    u.POLL_SECONDS = 0.01
+    return u
+
+
+def test_upload_opens_first():
+    stub = FakeWriteStub()
+    bmap = {'ImageSize': 8, 'BlockMap': []}
+    u = upload(stub, size=8, name='data', compression=CONSTS.IMAGE.GZ,
+               bmap=bmap)
+    call = stub.write_calls[0]
+    assert call.metadata == {'mtda-session': SESSION}
+    # no timeout: the call lasts as long as the write
+    assert stub.last[3] is None
+    wait_for(lambda: call.requests)
+    first = call.requests[0].open
+    assert (first.name, first.size, first.compression, first.has_bmap) == \
+        ('data', 8, CONSTS.IMAGE.GZ.value, True)
+    assert json.loads(first.bmap_json) == bmap
+    u.send(b'ab')
+    u.send(bytearray(b'cd'))
+    u.send(memoryview(b'ef'))
+    u.send(b'')  # ignored
+    assert u.finish() == 42
+    assert u.finished
+    assert call.kinds() == ['open', 'data', 'data', 'data', 'end']
+    assert [r.data for r in call.requests[1:4]] == [b'ab', b'cd', b'ef']
+    # the request stream is kept open until finished was received
+    assert call.stream_closed.wait(5)
+    assert not call.cancelled
+    # finish() again returns the same result
+    assert u.finish() == 42
+    with pytest.raises(ValueError, match='already ended'):
+        u.send(b'x')
+
+
+def test_upload_defaults():
+    stub = FakeWriteStub()
+    u = upload(stub)
+    call = stub.write_calls[0]
+    u.finish()
+    first = call.requests[0].open
+    assert (first.name, first.size, first.compression, first.has_bmap,
+            first.bmap_json) == ('', 0, CONSTS.IMAGE.RAW.value, False, '')
+
+
+def test_upload_open_error():
+    # e.g. the storage is already opened or the target locked: the error
+    # of the call is raised as is (mapped by the CLI and www)
+    error = WriteCallError('shared storage already opened')
+    stub = FakeWriteStub(open_error=error)
+    with pytest.raises(WriteCallError) as e:
+        upload(stub)
+    assert e.value is error
+    call = stub.write_calls[0]
+    assert call.stream_closed.wait(5)
+    assert call.kinds() == ['open']
+
+
+def test_upload_back_pressure():
+    stub = FakeWriteStub()
+    u = upload(stub)
+    call = stub.write_calls[0]
+    wait_for(lambda: call.requests)
+    call.go.clear()
+    sent = threading.Event()
+
+    def sender():
+        for _ in range(u._queue.maxsize + 3):
+            u.send(b'x')
+        sent.set()
+    thread = threading.Thread(target=sender, daemon=True)
+    thread.start()
+    # blocked while the agent does not read
+    assert not sent.wait(0.3)
+    call.go.set()
+    assert sent.wait(5)
+    assert u.finish() == 42
+
+
+def test_upload_call_ended():
+    # the agent ended the call (e.g. the target got locked by another
+    # key): send() raises instead of blocking on the full queue
+    stub = FakeWriteStub()
+    u = upload(stub)
+    call = stub.write_calls[0]
+    call.go.clear()
+    call.fail('target locked by alice')
+    with pytest.raises(ConnectionError, match='target locked by alice'):
+        for _ in range(u._queue.maxsize + 3):
+            u.send(b'x')
+    with pytest.raises(WriteCallError, match='target locked by alice'):
+        u.finish()
+    call.go.set()
+
+
+def test_upload_write_failed():
+    stub = FakeWriteStub(result=(False, 'write or decompression error!', 3))
+    u = upload(stub)
+    u.send(b'x')
+    with pytest.raises(IOError, match='decompression error'):
+        u.finish()
+    stub = FakeWriteStub(result=(False, '', 0))
+    with pytest.raises(IOError, match='image write failed'):
+        upload(stub).finish()
+
+
+def test_upload_failed_before_end():
+    # the write failed before the image was sent: send() raises with the
+    # reason, finish() reports it
+    stub = FakeWriteStub()
+    u = upload(stub)
+    stub.write_calls[0].finish(False, 'no space left')
+    wait_for(lambda: u._done.is_set())
+    with pytest.raises(ConnectionError, match='no space left'):
+        u.send(b'x')
+    with pytest.raises(IOError, match='no space left'):
+        u.finish()
+
+
+def test_upload_cancel():
+    stub = FakeWriteStub()
+    u = upload(stub)
+    call = stub.write_calls[0]
+    u.send(b'x')
+    u.cancel()
+    u.cancel()
+    assert call.cancelled
+    assert call.stream_closed.wait(5)
+    with pytest.raises(ConnectionError, match='cancelled'):
+        u.send(b'x')
+    with pytest.raises(ConnectionError, match='cancelled'):
+        u.finish()
+
+
+def test_upload_cancel_unblocks_send():
+    stub = FakeWriteStub()
+    u = upload(stub)
+    call = stub.write_calls[0]
+    wait_for(lambda: call.requests)
+    call.go.clear()
+    errors = []
+
+    def sender():
+        try:
+            while True:
+                u.send(b'x')
+        except ConnectionError as e:
+            errors.append(e)
+    thread = threading.Thread(target=sender, daemon=True)
+    thread.start()
+    time.sleep(0.1)
+    u.cancel()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert errors
+    call.go.set()
+
+
+def test_upload_cancel_after_finish():
+    stub = FakeWriteStub()
+    u = upload(stub)
+    u.finish()
+    u.cancel()
+    assert not stub.write_calls[0].cancelled
+
+
+@pytest.mark.parametrize('error', [RuntimeError, KeyboardInterrupt])
+def test_upload_context_cancels_on_error(error):
+    stub = FakeWriteStub()
+    with pytest.raises(error):
+        with upload(stub) as u:
+            u.send(b'x')
+            raise error()
+    assert stub.write_calls[0].cancelled
+
+
+def test_upload_context_cancels_without_finish():
+    stub = FakeWriteStub()
+    with upload(stub) as u:
+        u.send(b'x')
+    assert stub.write_calls[0].cancelled
+    stub = FakeWriteStub()
+    with upload(stub) as u:
+        u.finish()
+    assert not stub.write_calls[0].cancelled
+
+
+def test_client_storage_write(write_config):
+    stub = FakeWriteStub()
+    c = Client('192.0.2.1', session=SESSION, config_files=write_config(''))
+    c._impl._stub = stub
+    try:
+        u = c.storage_write(4, name='data', session='other')
+        assert stub.write_calls[0].metadata == {'mtda-session': 'other'}
+        u.finish()
+        u = c.storage_write()
+        assert stub.write_calls[1].metadata == {'mtda-session': SESSION}
+        u.finish()
+    finally:
+        c.stop()
+
+
+BMAP = '''<?xml version="1.0" ?>
+<bmap version="2.0">
+    <ImageSize> 8192 </ImageSize>
+    <BlockSize> 4096 </BlockSize>
+    <BlocksCount> 2 </BlocksCount>
+    <MappedBlocksCount> 1 </MappedBlocksCount>
+    <ChecksumType> sha256 </ChecksumType>
+    <BmapFileChecksum> 0 </BmapFileChecksum>
+    <BlockMap>
+        <Range chksum="abc"> 0 </Range>
+    </BlockMap>
+</bmap>
+'''
+
+
+@pytest.mark.parametrize('bmap_name', [None, 'image.wic.bmap',
+                                       'image.bmap'])
+def test_storage_write_image(write_config, tmp_path, bmap_name):
+    # one call: compression and bmap in open, no other storage RPC
+    import zstandard as zstd
+    image = tmp_path / 'image.wic'
+    data = b'0123456789' * 1000
+    image.write_bytes(data)
+    if bmap_name:
+        (tmp_path / bmap_name).write_text(BMAP)
+    stub = FakeWriteStub()
+    c = Client('192.0.2.1', session=SESSION, config_files=write_config(''))
+    c._impl._stub = stub
+    try:
+        assert c.storage_write_image(str(image), name='data') is None
+    finally:
+        c.stop()
+    assert [name for name, *_ in stub.calls] == ['StorageWriteImage']
+    call = stub.write_calls[0]
+    first = call.requests[0].open
+    assert (first.name, first.size, first.compression) == \
+        ('data', len(data), CONSTS.IMAGE.ZST.value)
+    assert first.has_bmap is bool(bmap_name)
+    if bmap_name:
+        bmap = json.loads(first.bmap_json)
+        assert bmap['ImageSize'] == 8192
+        assert bmap['BlockMap'] == [{'first': 0, 'last': 0,
+                                     'chksum': 'abc'}]
+    assert call.kinds()[-1] == 'end'
+    assert not call.cancelled
+    sent = b''.join(r.data for r in call.requests[1:-1])
+    assert zstd.ZstdDecompressor().decompressobj().decompress(sent) == data
+
+
+def test_storage_write_image_failed(write_config, tmp_path):
+    image = tmp_path / 'image.wic.gz'
+    image.write_bytes(b'not gzip')
+    stub = FakeWriteStub(result=(False, 'write or decompression error!', 0))
+    c = Client('192.0.2.1', session=SESSION, config_files=write_config(''))
+    c._impl._stub = stub
+    try:
+        with pytest.raises(IOError, match='decompression error'):
+            c.storage_write_image(str(image))
+    finally:
+        c.stop()
+    call = stub.write_calls[0]
+    assert call.requests[0].open.compression == CONSTS.IMAGE.GZ.value
+    assert call.requests[1].data == b'not gzip'
+
+
+def test_storage_write_image_missing(write_config, tmp_path):
+    # the image is missing: the storage is not opened
+    stub = FakeWriteStub()
+    c = Client('192.0.2.1', session=SESSION, config_files=write_config(''))
+    c._impl._stub = stub
+    try:
+        with pytest.raises(OSError):
+            c.storage_write_image(str(tmp_path / 'image.wic.zst'))
+    finally:
+        c.stop()
+    assert stub.write_calls == []
+
+
+@pytest.mark.parametrize('error', [OSError, KeyboardInterrupt])
+def test_storage_write_image_copy_fails(write_config, tmp_path, monkeypatch,
+                                        error):
+    # reading the image fails (or Ctrl-C): the write is aborted
+    from mtda.client import ImageLocal
+
+    def copy(self, upload):
+        upload.send(b'x')
+        raise error('read error')
+    monkeypatch.setattr(ImageLocal, 'copy', copy)
+    image = tmp_path / 'image.wic.zst'
+    image.write_bytes(b'x')
+    stub = FakeWriteStub()
+    c = Client('192.0.2.1', session=SESSION, config_files=write_config(''))
+    c._impl._stub = stub
+    try:
+        with pytest.raises(error):
+            c.storage_write_image(str(image))
+    finally:
+        c.stop()
+    call = stub.write_calls[0]
+    assert call.cancelled
+    assert 'end' not in call.kinds()
