@@ -41,10 +41,8 @@ class AsyncImageWriter:
         self._fail_reason = None
         self._session = None
         self._size = 0
-        self._socket = None
         self._stream = None
         self._thread = None
-        self._receiving = False
         # an image is being written (from start() until its end was
         # reported to the service)
         self._writing = False
@@ -86,16 +84,6 @@ class AsyncImageWriter:
         result = compression
         self.mtda.debug(3, f"storage.writer.compression.set(): {str(result)}")
 
-    def enqueue(self, data, callback=None):
-        self.mtda.debug(3, "mtda.storage.writer.enqueue()")
-
-        result = None
-        if self._stream is not None:
-            result = self._stream.push(data, callback)
-
-        self.mtda.debug(3, f"storage.writer.enqueue(): {result}")
-        return result
-
     @property
     def failed(self):
         return self._failed
@@ -111,20 +99,6 @@ class AsyncImageWriter:
         """Why the last write failed, None if it did not or for no known
         reason."""
         return self._fail_reason
-
-    def flush(self, size):
-        self.mtda.debug(3, "mtda.storage.writer.flush()")
-
-        self._receiving = False
-        self._size = size
-
-        if self._thread is not None:
-            self.mtda.debug(2, "storage.writer.flush(): waiting on thread...")
-            self._thread.join()
-        result = not self._failed
-
-        self.mtda.debug(3, f"storage.writer.flush(): {result}")
-        return result
 
     def start(self, session, size, stream):
         self.mtda.debug(3, "mtda.storage.writer.start()")
@@ -224,7 +198,6 @@ class AsyncImageWriter:
         self._last_notification = time.monotonic()
         self._last_written = 0
         self._received = 0
-        self._receiving = True
         self._reported = (0, 0)
         self._written = 0
         idle_since = time.monotonic()
@@ -252,20 +225,14 @@ class AsyncImageWriter:
             except RetryException:
                 if self._reported != (self._received, self._written):
                     self.notify_write(force=True)
-                if self._receiving is True:
-                    now = time.monotonic()
-                    if now - idle_since < CONSTS.WRITER.RECV_TIMEOUT:
-                        continue
-                    idle_since = now
+                # nothing received for too long: the sender is stalled
+                # (one that went away ends the write at once, see
+                # StorageService.end_write())
+                now = time.monotonic()
+                if now - idle_since < CONSTS.WRITER.RECV_TIMEOUT:
+                    continue
+                idle_since = now
                 tries = tries - 1
-                if self._receiving is False:
-                    if self._size > 0 and self._received == self._size:
-                        mtda.debug(2, "storage.writer.worker(): "
-                                      "transfer complete")
-                        break
-                    mtda.debug(1, "storage.writer.worker(): "
-                                  "incomplete transfer")
-                    tries = 0
 
                 retries = ""
                 if tries > 0:
@@ -291,7 +258,6 @@ class AsyncImageWriter:
                 mtda.debug(1, traceback.format_exc())
                 break
 
-        self._receiving = False
         if self._failed and self._exiting and not fail_reason:
             fail_reason = "aborted"
         self._fail_reason = (fail_reason or None) if self._failed else None

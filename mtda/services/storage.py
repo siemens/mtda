@@ -172,13 +172,13 @@ class StorageService(InstanceService):
     attached (location: ON_HOST, ON_TARGET or UNKNOWN).
 
     The service owns the write of an image: begin_write() starts it for
-    its caller (an ImageWrite), it ends when the writer ends (the end of
-    the image was written, the write failed or nothing was received for
-    too long), when its caller ends it (end_write()) or when the storage
-    is closed (close(), the stop of the agent, the storage given to the
-    target): the storage is then closed, whether the client closes it or
-    not. open(), write(), flush() and close() are the former API, on top
-    of it."""
+    its caller (an ImageWrite, for the StorageWriteImage call of a client:
+    the write lives as long as the call), it ends when the writer ends
+    (the end of the image was written, the write failed or nothing was
+    received for too long), when its caller ends it (end_write(), aborted
+    if not complete) or when the storage is taken from it (the stop of
+    the agent, the storage given to the target): the storage is then
+    closed."""
 
     kind = 'storage'
     event_kind = CONSTS.EVENTS.STORAGE
@@ -444,29 +444,6 @@ class StorageService(InstanceService):
 
     # -- operations ----------------------------------------------------------
 
-    def compression(self, compression, session=None):
-        self.debug(3, "storage.compression()")
-
-        if self.driver is None:
-            result = None
-        else:
-            result = self.writer.compression.value
-            self.writer.compression = compression
-
-        self.debug(3, f"storage.compression(): {result}")
-        return result
-
-    def bmap_dict(self, bmapDict, session=None):
-        self.debug(3, "storage.bmap_dict()")
-
-        result = None
-        if self.driver is not None:
-            self.driver.setBmap(bmapDict)
-            result = True
-
-        self.debug(3, f"storage.bmap_dict(): {result}")
-        return result
-
     def _close_medium(self):
         """Close the driver (the image written to it), returns whether it
         was closed: the failure is reported, the write is over anyway."""
@@ -499,21 +476,6 @@ class StorageService(InstanceService):
                     return self._close_medium()
             # a write was started meanwhile: stopped as well
 
-    def close(self, session=None):
-        """Stop the write of an image (aborted if not complete) and close
-        the storage, returns whether the driver was closed: the storage
-        may be opened again either way."""
-        self.debug(3, "storage.close()")
-
-        self.ping(session)
-        if self.driver is None:
-            result = False
-        else:
-            result = self._close_driver()
-
-        self.debug(3, f"storage.close(): {result}")
-        return result
-
     def _change(self, what, change):
         """Commit or roll back the changes made to the storage."""
         if not hasattr(self.driver, what):
@@ -545,23 +507,6 @@ class StorageService(InstanceService):
             result = self._change('rollback', lambda: self.driver.rollback())
 
         self.debug(3, f"storage.rollback(): {result}")
-        return result
-
-    def flush(self, size, session=None):
-        """Wait for the end of the write of the image (size bytes were
-        sent): returns whether it was written, raises RuntimeError with the
-        reason if it failed for a known one."""
-        self.debug(3, f"storage.flush({size})")
-
-        self.ping(session)
-        if self.driver is None:
-            result = False
-        else:
-            result = self.writer.flush(size)
-            if result is False and self.writer.fail_reason:
-                raise RuntimeError(self.writer.fail_reason)
-
-        self.debug(3, f"storage.flush(): {result}")
         return result
 
     def _attach(self, mount, readonly):
@@ -848,19 +793,6 @@ class StorageService(InstanceService):
         self.debug(3, f"storage.export(): {result}")
         return result
 
-    def open(self, size=0, session=None):
-        """Open the storage (attached to the host if needed) to write an
-        image to it for session, until it is closed (former API, see
-        begin_write(): the compression and bmap set beforehand with
-        compression() and bmap_dict() are kept)."""
-        self.debug(3, 'storage.open()')
-
-        self._begin_write(size, session)
-        result = None
-
-        self.debug(3, f'storage.open(): {result}')
-        return result
-
     def begin_write(self, size, compression=None, bmap=None, session=None):
         """Start the write of an image of size bytes (0 if unknown) to the
         storage (attached to the host if needed) for session, compressed
@@ -874,14 +806,6 @@ class StorageService(InstanceService):
 
         if compression is None:
             compression = CONSTS.IMAGE.RAW
-        result = self._begin_write(size, session, (compression, bmap))
-
-        self.debug(3, f'storage.begin_write(): {result}')
-        return result
-
-    def _begin_write(self, size, session, settings=None):
-        """Start the write of an image for session with settings
-        (compression, bmap), the current ones if None."""
         self.ping(session)
         self._check_power()
         with self._write_lock:
@@ -897,10 +821,8 @@ class StorageService(InstanceService):
             from mtda.storage.datastream import QueueDataStream
             write = ImageWrite(session, QueueDataStream())
             try:
-                if settings is not None:
-                    compression, bmap = settings
-                    self.writer.compression = compression
-                    self.driver.setBmap(bmap)
+                self.writer.compression = compression
+                self.driver.setBmap(bmap)
                 self.event(CONSTS.STORAGE.OPENED,
                            '' if session is None else str(session))
                 self._write = write
@@ -908,10 +830,11 @@ class StorageService(InstanceService):
             except BaseException:
                 self._write = None
                 self._close_medium()
-                if settings is not None:
-                    self._reset_bmap()
+                self._reset_bmap()
                 write._finish(False, 'aborted')
                 raise
+
+        self.debug(3, f'storage.begin_write(): {write}')
         return write
 
     def end_write(self, write):
@@ -1021,22 +944,4 @@ class StorageService(InstanceService):
         result, _, _ = self.status(session=session)
 
         self.debug(3, f"storage.swap(): {str(result)}")
-        return result
-
-    def write(self, data, session=None):
-        """Write data to the image being written (former API, see
-        ImageWrite.push()): an empty chunk ends it. Nothing is done if no
-        image is being written, raises OSError if its write ended."""
-        self.debug(3, "storage.write()")
-
-        self.ping(session)
-        write = self._write
-        result = None
-        if write is not None:
-            if data:
-                write.push(data)
-            else:
-                write.end()
-
-        self.debug(3, f"storage.write(): {result}")
         return result

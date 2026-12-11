@@ -38,12 +38,15 @@ class DataStream(object):
 
 
 class QueueDataStream(DataStream):
-    """In-process queue-based data stream used by the gRPC StorageWrite RPC.
+    """In-process queue-based data stream of the write of an image (see
+    StorageService.begin_write() and ImageWrite).
 
-    The server-side servicer pushes chunks onto the queue via push(); the
-    background writer thread consumes them via pop().  An empty bytes object
-    (b'') signals end-of-transfer — the writer thread will stop cleanly when
-    it dequeues that sentinel."""
+    The data received by the StorageWriteImage call is pushed onto the
+    queue via push() (ImageWrite.push()); the background writer thread
+    consumes it via pop().  An empty bytes object (b'') signals the end of
+    the image (ImageWrite.end()) — the writer thread will stop cleanly when
+    it dequeues that sentinel.  close() ends the stream early (the write
+    is aborted)."""
 
     def __init__(self):
         self._queue = queue.Queue(

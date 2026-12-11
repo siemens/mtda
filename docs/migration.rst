@@ -256,6 +256,24 @@ Python API, scripts and events
   ``console_toggle`` and ``start``.
 * ``mtda.main`` was removed without alias, the agent is
   ``mtda.server.Server``.
+* An image is written to a storage in a single ``StorageWriteImage`` gRPC
+  call: ``Client.storage_write(size, name, compression, bmap)`` returns
+  the upload (``send()``, ``finish()``, ``cancel()``, context manager),
+  ``Client.storage_write_image(path, name)`` writes a file with it. It
+  replaces ``storage_open()`` (and the socket it returned),
+  ``storage_compression()``, ``storage_bmap_dict()``, ``storage_flush()``
+  and ``storage_close()``, which were removed along with the
+  ``StorageOpen``, ``StorageWrite``, ``StorageCompression``,
+  ``StorageBmapDict``, ``StorageFlush`` and ``StorageClose`` calls (and
+  the matching ``storage_*`` methods of ``mtda.server.Server``). The
+  compression (a ``CONSTS.IMAGE`` value) and the bmap are given when the
+  storage is opened and only apply to that write. Opening fails with the
+  error of the call (e.g. the storage is already being written, the
+  target is on, the target is locked by another key) before any data is
+  sent. The write lives as long as the call: ending it before
+  ``finish()`` returned (``cancel()``, an interrupted or killed client, a
+  lost connection) aborts the write, even once the whole image was sent,
+  and releases the storage at once.
 * Device and power scripts may no longer use the keyboard driver directly,
   they use the agent API instead: ``mtda.keyboard.esc(5)`` becomes
   ``mtda.keyboard_press('<esc>', repeat=5)``.
@@ -276,6 +294,10 @@ Web UI
 
 * The ``/storage-open`` and ``/storage-close`` REST endpoints were removed,
   images are written over the ``/storage-write`` WebSocket.
+* The bmap set with ``/storage-set-bmap`` is no longer a setting of the
+  storage: it is kept by ``mtda-www`` for the next ``/storage-write``
+  WebSocket of the same session to the same storage, and written along
+  that image only.
 * ``/whl/...`` was removed. Video is served over the ``/video`` WebSocket.
 * The UI uses a tiled layout: tools scraping or embedding the former UI
   need to be updated.

@@ -539,6 +539,10 @@ Images may also be downloaded from a S3 bucket::
 It should be noted that MTDA supports ``.gz``, ``.bz2``, ``.zst`` and
 raw images.
 
+Interrupting ``storage write`` (e.g. with ``Ctrl-C``) aborts the write: the
+storage may be written again at once, the image written so far is reported as
+corrupted.
+
 The format, partitions and file systems of the shared storage (attached to
 the host) are printed by the ``storage info`` command::
 

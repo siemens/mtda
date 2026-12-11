@@ -126,13 +126,13 @@ def test_start_reads_storage_position(make_server):
         s.stop()
 
 
-def test_storage_closed_on_stop(make_server, monkeypatch):
+def test_storage_write_ended_on_stop(make_server, monkeypatch):
     s = make_storage_server(make_server)
     writable(s.storage_service, monkeypatch)
     assert s.start() is True
     try:
-        s.storage_open(4, session=OWNER)
-        assert s.storage_service._write is not None
+        write = s.storage_begin_write(4, session=OWNER)
+        assert s.storage_service._write is write
     finally:
         s.stop()
     assert s.storage_service._write is None
@@ -148,13 +148,14 @@ def test_storage_attached_on_power_on(storage_server):
     assert s.storage_service.driver.calls == ['to_host', 'to_target']
 
 
-def test_opened_storage_closed_on_power_on(storage_server, monkeypatch):
+def test_storage_write_ended_on_power_on(storage_server, monkeypatch):
     s = storage_server
     writable(s.storage_service, monkeypatch)
     assert s.storage_to_host() is True
-    s.storage_open(4, session=OWNER)
+    write = s.storage_begin_write(4, session=OWNER)
     assert run_with_timeout(lambda: s.target_on(session=OTHER)) is True
     assert s.storage_service._write is None
+    assert write.wait(0) == (False, 'aborted')
     assert s.storage_status()[0] == CONSTS.STORAGE.ON_TARGET
 
 
@@ -450,20 +451,3 @@ def test_servicer_routes_storage_by_name(two_storages):
     with pytest.raises(RuntimeError, match="unknown storage 'nope'"):
         servicer.StorageStatus(mtda_pb2.StorageRequest(name='nope'),
                                FakeContext())
-
-
-def test_servicer_storage_write_named_by_first_chunk(two_storages,
-                                                     monkeypatch):
-    from mtda.grpc import mtda_pb2
-    from mtda.grpc.servicer import MtdaServicer
-    s = two_storages
-    written = []
-    monkeypatch.setattr(s, 'storage_write',
-                        lambda data, session=None, name=None:
-                        written.append((data, name)))
-    chunks = [mtda_pb2.StorageChunkRequest(data=b'a', name='data'),
-              mtda_pb2.StorageChunkRequest(data=b'b'),
-              mtda_pb2.StorageChunkRequest(data=b'')]
-    r = MtdaServicer(s).StorageWrite(iter(chunks), FakeContext())
-    assert r.ok is True
-    assert written == [(b'a', 'data'), (b'b', 'data'), (b'', 'data')]

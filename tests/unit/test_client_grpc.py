@@ -47,14 +47,9 @@ class FakeStub:
         'KeyboardPress': mtda_pb2.StringResponse(has_value=True, value='ok'),
         'KeyboardWrite': mtda_pb2.StringResponse(has_value=True, value='ok'),
         'MouseMove': mtda_pb2.StringResponse(has_value=True, value='ok'),
-        'StorageBmapDict': mtda_pb2.BoolResponse(value=True),
-        'StorageClose': mtda_pb2.BoolResponse(value=True),
         'StorageCommit': mtda_pb2.BoolResponse(value=True),
-        'StorageCompression': mtda_pb2.StringResponse(
-            has_value=True, value='ok'),
         'StorageCopy': mtda_pb2.StorageCopyResponse(path='/b', size=3),
         'StorageCopyTo': mtda_pb2.StorageCopyResponse(path='/b/x', size=3),
-        'StorageFlush': mtda_pb2.BoolResponse(value=True),
         'StorageLayout': mtda_pb2.StorageLayoutResponse(
             format='qcow2', size=100, table='gpt', partitions=[
                 mtda_pb2.StoragePartition(number=1, size=10, fstype='vfat',
@@ -67,7 +62,6 @@ class FakeStub:
                                  hotplug=True)]),
         'StorageMount': mtda_pb2.StorageMountResponse(
             mountpoints=['/media/mtda/storage/p1']),
-        'StorageOpen': mtda_pb2.StorageOpenResponse(),
         'StorageUnmount': mtda_pb2.BoolResponse(value=True),
         'StorageRollback': mtda_pb2.BoolResponse(value=True),
         'StorageStatus': mtda_pb2.StorageStatusResponse(
@@ -170,13 +164,10 @@ CALLS = [
     ('keyboard_press', ('a',), 'KeyboardPress'),
     ('keyboard_write', ('a',), 'KeyboardWrite'),
     ('mouse_move', (1, 2, 0), 'MouseMove'),
-    ('storage_close', (), 'StorageClose'),
     ('storage_commit', (), 'StorageCommit'),
-    ('storage_flush', (10,), 'StorageFlush'),
     ('storage_layout', (), 'StorageLayout'),
     ('storage_list', (), 'StorageList'),
     ('storage_mount', (), 'StorageMount'),
-    ('storage_open', (10,), 'StorageOpen'),
     ('storage_unmount', (), 'StorageUnmount'),
     ('storage_rollback', (), 'StorageRollback'),
     ('storage_status', (), 'StorageStatus'),
@@ -311,15 +302,9 @@ def test_console_name(impl, stub, method, args):
 
 # (method, args) of the calls taking a storage name
 STORAGE_CALLS = [
-    ('storage_bmap_dict', (None,)),
-    ('storage_bmap_dict', ({'ImageSize': 1},)),
-    ('storage_close', ()),
     ('storage_commit', ()),
-    ('storage_compression', (1,)),
-    ('storage_flush', (10,)),
     ('storage_layout', ()),
     ('storage_mount', ()),
-    ('storage_open', (10,)),
     ('storage_unmount', ()),
     ('storage_rollback', ()),
     ('storage_status', ()),
@@ -388,14 +373,6 @@ def test_storage_layout(impl):
             {'number': 2, 'size': 90, 'fstype': None, 'label': None}]}
 
 
-def test_storage_bmap_dict(impl, stub):
-    impl.storage_bmap_dict(None)
-    assert stub.last[1].has_dict is False
-    impl.storage_bmap_dict({'ImageSize': 1})
-    assert stub.last[1].has_dict is True
-    assert '"ImageSize": 1' in stub.last[1].json
-
-
 def test_keyboard_press_request(impl, stub):
     impl.keyboard_press('x', repeat=2, ctrl=True)
     req = stub.last[1]
@@ -421,87 +398,6 @@ def test_client_explicit_session_wins(client, stub):
 def test_console_send_bytes_like(impl, stub, data):
     impl.console_send(data)
     assert stub.last[1].data == b'ab'
-
-
-def test_storage_chunks_bytes_like():
-    from mtda.client import _GrpcStorageSocket
-
-    class Stub:
-        def StorageWrite(self, chunks, metadata=None, timeout=None):
-            self.data = [c.data for c in chunks]
-            return mtda_pb2.StorageWriteResponse(ok=True)
-
-    stub = Stub()
-    sock = _GrpcStorageSocket(stub, SESSION, TIMEOUT)
-    sock.send(bytearray(b'a'))
-    sock.send(memoryview(b'b'))
-    sock.send(b'')
-    sock.close()
-    assert stub.data == [b'a', b'b', b'']
-    assert sock._result is True
-
-
-def test_storage_chunks_name_storage():
-    from mtda.client import _GrpcStorageSocket
-
-    class Stub:
-        def StorageWrite(self, chunks, metadata=None, timeout=None):
-            self.names = [c.name for c in chunks]
-            return mtda_pb2.StorageWriteResponse(ok=True)
-
-    stub = Stub()
-    sock = _GrpcStorageSocket(stub, SESSION, TIMEOUT, 'data')
-    sock.send(b'a')
-    sock.send(b'b')
-    sock.send(b'')
-    sock.close()
-    # the first chunk names the storage
-    assert stub.names == ['data', '', '']
-
-
-def test_storage_chunks_call_ended():
-    # once the call ended (e.g. cancelled by the agent as the target got
-    # locked by another key), send() raises instead of blocking forever on
-    # the full queue
-    from mtda.client import _GrpcStorageSocket
-
-    class Cancelled(Exception):
-        def details(self):
-            return 'target locked by alice'
-
-    class Stub:
-        def StorageWrite(self, chunks, metadata=None, timeout=None):
-            next(chunks)
-            raise Cancelled()
-
-    sock = _GrpcStorageSocket(Stub(), SESSION, TIMEOUT)
-    sock.POLL_SECONDS = 0.01
-    sock.send(b'a')
-    sock._thread.join(5)
-    with pytest.raises(ConnectionError, match='target locked by alice'):
-        for _ in range(sock._queue.maxsize + 2):
-            sock.send(b'b')
-    assert sock._result is False
-
-
-def test_storage_chunks_call_ended_while_blocked():
-    from mtda.client import _GrpcStorageSocket
-
-    release = threading.Event()
-
-    class Stub:
-        def StorageWrite(self, chunks, metadata=None, timeout=None):
-            release.wait(5)
-            raise RuntimeError('cancelled')
-
-    sock = _GrpcStorageSocket(Stub(), SESSION, TIMEOUT)
-    sock.POLL_SECONDS = 0.01
-    for _ in range(sock._queue.maxsize):
-        sock.send(b'a')
-    release.set()
-    # the queue is full: blocked until the call ended
-    with pytest.raises(ConnectionError, match='cancelled'):
-        sock.send(b'b')
 
 
 def test_storage_copy(impl, stub):

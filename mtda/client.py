@@ -280,30 +280,9 @@ class _GrpcImpl:
         return self._call(method, mtda_pb2.StorageRequest(name=name or ''),
                           **kwargs)
 
-    def storage_bmap_dict(self, bmapDict, name=None, **kwargs):
-        if bmapDict is None:
-            req = mtda_pb2.StorageBmapDictRequest(has_dict=False, json='',
-                                                  name=name or '')
-        else:
-            req = mtda_pb2.StorageBmapDictRequest(
-                has_dict=True, json=json.dumps(bmapDict), name=name or '')
-        return self._call(self._stub.StorageBmapDict, req, **kwargs).value
-
-    def storage_close(self, name=None, **kwargs):
-        return self._storage_call(self._stub.StorageClose, name,
-                                  **kwargs).value
-
     def storage_commit(self, name=None, **kwargs):
         return self._storage_call(self._stub.StorageCommit, name,
                                   **kwargs).value
-
-    def storage_compression(self, compression, name=None, **kwargs):
-        r = self._call(self._stub.StorageCompression,
-                       mtda_pb2.StorageCompressionRequest(
-                           compression=str(int(compression)) if compression is not None else '',
-                           name=name or ''),
-                       **kwargs)
-        return r.value if r.has_value else None
 
     def storage_copy(self, src_part, src_path, dst_part, dst_path,
                      src_name=None, owner=None, group=None, perms=None,
@@ -350,12 +329,6 @@ class _GrpcImpl:
             kwargs.get('session')))
         return r.path, r.size
 
-    def storage_flush(self, size, name=None, **kwargs):
-        return self._call(self._stub.StorageFlush,
-                          mtda_pb2.StorageFlushRequest(size=size,
-                                                       name=name or ''),
-                          **kwargs).value
-
     def storage_layout(self, name=None, **kwargs):
         """Format, partitions and file systems of the storage (dict)."""
         r = self._storage_call(self._stub.StorageLayout, name, **kwargs)
@@ -388,12 +361,6 @@ class _GrpcImpl:
             has_part=(part is not None), readonly=readonly, name=name or '')
         return list(self._call(self._stub.StorageMount, req,
                                **kwargs).mountpoints)
-
-    def storage_open(self, size=0, name=None, **kwargs):
-        self._call(self._stub.StorageOpen,
-                   mtda_pb2.StorageOpenRequest(size=size, name=name or ''),
-                   **kwargs)
-        return None
 
     def storage_rollback(self, name=None, **kwargs):
         return self._storage_call(self._stub.StorageRollback, name,
@@ -544,78 +511,6 @@ class _GrpcImpl:
     def close(self):
         if hasattr(self, '_channel'):
             self._channel.close()
-
-
-class _GrpcStorageSocket:
-    """Socket-like adapter that streams image chunks to the server via the
-    gRPC StorageWrite client-streaming RPC.
-
-    A background thread drives the streaming call; chunks are fed to it via
-    an internal queue.  send() enqueues a chunk (blocking on back-pressure);
-    an empty bytes sentinel (b'') signals end-of-transfer and causes the
-    stream to be closed when close() is called. The first chunk names the
-    storage written to (name, the default storage if None). Once the call
-    ended (e.g. cancelled by the agent when the target got locked by
-    another key), send() raises ConnectionError instead of blocking."""
-
-    # how often a send() blocked by back-pressure checks the call
-    POLL_SECONDS = 0.5
-
-    def __init__(self, stub, session, timeout, name=None):
-        self._stub = stub
-        self._session = session
-        self._timeout = timeout
-        self._name = name
-        hwm = int(CONSTS.WRITER.HIGH_WATER_MARK / CONSTS.WRITER.READ_SIZE)
-        self._queue = queue.Queue(maxsize=hwm)
-        self._result = None
-        self._error = None
-        self._thread = threading.Thread(target=self._run, daemon=True,
-                                        name='grpc-storage-write')
-        self._thread.start()
-
-    def _chunk_iter(self):
-        name = self._name or ''
-        while True:
-            chunk = self._queue.get()
-            yield mtda_pb2.StorageChunkRequest(data=bytes(chunk), name=name)
-            name = ''
-            if not chunk:
-                break
-
-    def _run(self):
-        meta = (('mtda-session', self._session),) if self._session else ()
-        try:
-            resp = self._stub.StorageWrite(
-                self._chunk_iter(),
-                metadata=meta,
-                timeout=None,  # no timeout for streaming bulk transfer
-            )
-            self._result = resp.ok
-        except Exception as e:
-            details = getattr(e, 'details', None)
-            self._error = (details() if callable(details) else None) or str(e)
-            self._result = False
-
-    def _check(self):
-        if not self._thread.is_alive():
-            raise ConnectionError('storage write ended: '
-                                  f'{self._error or "call completed"}')
-
-    def send(self, data, flags=0):
-        """Enqueue a chunk. Blocks if the queue is full (back-pressure)
-        while the call is running, raises ConnectionError once it ended."""
-        while True:
-            self._check()
-            try:
-                self._queue.put(data, timeout=self.POLL_SECONDS)
-                return
-            except queue.Full:
-                pass
-
-    def close(self):
-        """Wait for the streaming RPC to finish."""
-        self._thread.join()
 
 
 class _ImageUpload:
@@ -1021,7 +916,6 @@ class Client:
         self._credentials = creds
         self._session = session
         self._config.session = session
-        self._data = None
         self._console_input = None
         self._console_output = None
         self._tunnel = None
@@ -1162,20 +1056,6 @@ class Client:
         finish()."""
         return _ImageUpload(self._impl._stub, session or self._session,
                             size, name, compression, bmap)
-
-    def storage_open(self, size=0, name=None, **kwargs):
-        session = kwargs.get('session', self._session)
-        self._impl.storage_open(size, name=name, session=session)
-        self._data = self._storage_socket(session, name)
-        return self._data
-
-    def _storage_socket(self, session=None, name=None):
-        return _GrpcStorageSocket(
-            self._impl._stub,
-            session or self._session,
-            self._impl._timeout,
-            name,
-        )
 
     def storage_copy(self, src, dst, owner=None, group=None, perms=None,
                      name=None):

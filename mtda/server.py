@@ -449,18 +449,8 @@ class Server:
         return self._storage_service(name).begin_write(size, compression,
                                                        bmap, session)
 
-    def storage_bmap_dict(self, bmapDict, session=None, name=None, **kwargs):
-        return self._storage_service(name).bmap_dict(bmapDict, session)
-
-    def storage_close(self, session=None, name=None, **kwargs):
-        return self._storage_service(name).close(session)
-
     def storage_commit(self, session=None, name=None, **kwargs):
         return self._storage_service(name).commit(session)
-
-    def storage_compression(self, compression, session=None, name=None,
-                            **kwargs):
-        return self._storage_service(name).compression(compression, session)
 
     def storage_copy(self, src_part, src_path, dst_part, dst_path,
                      src_name=None, owner=None, group=None, perms=None,
@@ -484,9 +474,6 @@ class Server:
         """Write a file of the storage (see StorageService.copy_to())."""
         return self._storage_service(name).copy_to(
             part, path, chunks, size, src_name, owner, group, perms, session)
-
-    def storage_flush(self, size, session=None, name=None, **kwargs):
-        return self._storage_service(name).flush(size, session)
 
     def storage_layout(self, session=None, name=None, **kwargs):
         """Format, partitions and file systems of the storage (see
@@ -529,9 +516,6 @@ class Server:
         returns the agent end of its NBD tunnel."""
         return self._storage_service(name).export(readonly, session)
 
-    def storage_open(self, size=0, session=None, name=None, **kwargs):
-        return self._storage_service(name).open(size, session)
-
     def storage_unmount(self, session=None, name=None, **kwargs):
         """Unmount the storage mounted on the agent (for all the sessions),
         returns whether it was mounted."""
@@ -559,9 +543,6 @@ class Server:
 
     def storage_toggle(self, session=None, name=None, **kwargs):
         return self._storage_service(name).toggle(session)
-
-    def storage_write(self, data, session=None, name=None, **kwargs):
-        return self._storage_service(name).write(data, session)
 
     # -- power outlets (PowerService) ----------------------------------------
 

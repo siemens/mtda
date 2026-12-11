@@ -508,46 +508,11 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
     # Storage
     # ------------------------------------------------------------------
 
-    def StorageBmapDict(self, request, context):
-        try:
-            bmap = json.loads(request.json) if request.has_dict else None
-            result = self._agent.storage_bmap_dict(bmap,
-                                                   session=_session(context),
-                                                   name=_name(request))
-            return _bool_response(result)
-        except Exception as e:
-            _abort(context, e)
-
-    def StorageClose(self, request, context):
-        try:
-            return _bool_response(
-                self._agent.storage_close(session=_session(context),
-                                          name=_name(request)))
-        except Exception as e:
-            _abort(context, e)
-
     def StorageCommit(self, request, context):
         try:
             return _bool_response(
                 self._agent.storage_commit(session=_session(context),
                                            name=_name(request)))
-        except Exception as e:
-            _abort(context, e)
-
-    def StorageCompression(self, request, context):
-        try:
-            # compression is transmitted as a decimal string of the IMAGE enum
-            # integer value; convert it back before passing to the agent.
-            comp = request.compression
-            if comp:
-                try:
-                    comp = int(comp)
-                except ValueError:
-                    pass
-            return _str_response(
-                self._agent.storage_compression(comp,
-                                                session=_session(context),
-                                                name=_name(request)))
         except Exception as e:
             _abort(context, e)
 
@@ -607,15 +572,6 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
                 perms=first.perms or None, session=_session(context),
                 name=_name(first.file))
             return mtda_pb2.StorageCopyResponse(path=path, size=size)
-        except Exception as e:
-            _abort(context, e)
-
-    def StorageFlush(self, request, context):
-        try:
-            return _bool_response(
-                self._agent.storage_flush(request.size,
-                                          session=_session(context),
-                                          name=_name(request)))
         except Exception as e:
             _abort(context, e)
 
@@ -681,15 +637,6 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
             return
         yield from _NbdRelay(tunnel, request_iterator, context).run()
 
-    def StorageOpen(self, request, context):
-        try:
-            self._agent.storage_open(request.size,
-                                     session=_session(context),
-                                     name=_name(request))
-            return mtda_pb2.StorageOpenResponse()
-        except Exception as e:
-            _abort(context, e)
-
     def StorageRollback(self, request, context):
         try:
             return _bool_response(
@@ -748,34 +695,6 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
                                             name=_name(request)))
         except Exception as e:
             _abort(context, e)
-
-    def StorageWrite(self, request_iterator, context):
-        """Client-streaming RPC: receive image chunks and push them to the
-        background writer via agent.storage_write().  An empty data field
-        (b'') signals end-of-transfer. The first chunk names the storage
-        written to."""
-        session = _session(context)
-        name = None
-        first = True
-        ok = True
-        try:
-            for req in request_iterator:
-                if not context.is_active():
-                    ok = False
-                    break
-                if first:
-                    name = _name(req)
-                    first = False
-                # Push each chunk (including the empty sentinel) to the writer
-                self._agent.storage_write(req.data, session=session,
-                                          name=name)
-                if not req.data:
-                    # sentinel received — stop iterating
-                    break
-        except Exception as e:
-            ok = False
-            _abort(context, e)
-        return mtda_pb2.StorageWriteResponse(ok=ok)
 
     # longest wait of the end of a write between two checks of the call
     WRITE_POLL_SECONDS = 1.0

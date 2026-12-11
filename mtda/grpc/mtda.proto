@@ -241,23 +241,6 @@ message StorageRequest {
     string name = 1;
 }
 
-message StorageCompressionRequest {
-    string compression = 1;
-    string name        = 2;
-}
-
-// BmapDict is serialised as a JSON string to avoid duplicating its schema
-message StorageBmapDictRequest {
-    bool   has_dict = 1;
-    string json     = 2;
-    string name     = 3;
-}
-
-message StorageFlushRequest {
-    int64  size = 1;
-    string name = 2;
-}
-
 // Mount the "p<N>" partition of the storage on the agent (all its file
 // systems if has_part is false)
 message StorageMountRequest {
@@ -275,15 +258,6 @@ message StorageMountResponse {
 message StorageUnmountRequest {
     string name = 1;
 }
-
-message StorageOpenRequest {
-    int64  size = 1;
-    string name = 2;
-}
-
-// Returned by StorageOpen.
-// Clients should send image data via the StorageWrite client-streaming RPC.
-message StorageOpenResponse {}
 
 // A file of a storage: path on the "p<N>" partition (an unpartitioned
 // storage if part is empty)
@@ -323,22 +297,10 @@ message StorageCopyResponse {
     int64  size = 2;
 }
 
-// A single chunk of image data streamed from client to server.
-// An empty data field signals end-of-transfer. The storage written to is
-// named by the first chunk.
-message StorageChunkRequest {
-    bytes  data = 1;
-    string name = 2;
-}
-
-message StorageWriteResponse {
-    bool ok = 1;
-}
-
 // Write of an image to a storage, one StorageWriteImage call per image.
 // compression is the CONSTS.IMAGE value of the image (0: RAW), bmap_json
-// the bmap of the image (a BmapDict serialised as JSON, as for
-// StorageBmapDictRequest) written along it if has_bmap is set (all the
+// the bmap of the image (a BmapDict serialised as JSON, to avoid
+// duplicating its schema) written along it if has_bmap is set (all the
 // data is written otherwise). Both only apply to this write.
 message StorageWriteOpen {
     string name        = 1;  // storage, the default storage if empty
@@ -592,10 +554,7 @@ service MtdaService {
     rpc MouseMove          (MouseMoveRequest)        returns (StringResponse);
 
     // --- Storage ---
-    rpc StorageBmapDict    (StorageBmapDictRequest)  returns (BoolResponse);
-    rpc StorageClose       (StorageRequest)          returns (BoolResponse);
     rpc StorageCommit      (StorageRequest)          returns (BoolResponse);
-    rpc StorageCompression (StorageCompressionRequest) returns (StringResponse);
     // Copy a file between storages
     rpc StorageCopy        (StorageCopyRequest)      returns (StorageCopyResponse);
     // Server-streaming RPC: read a file of a storage (the first chunk has
@@ -604,13 +563,11 @@ service MtdaService {
     // Client-streaming RPC: write a file of a storage (the first chunk
     // names it)
     rpc StorageCopyTo      (stream StorageCopyChunk) returns (StorageCopyResponse);
-    rpc StorageFlush       (StorageFlushRequest)     returns (BoolResponse);
     rpc StorageLayout      (StorageRequest)          returns (StorageLayoutResponse);
     rpc StorageList        (Empty)                   returns (StorageListResponse);
     rpc StorageMount       (StorageMountRequest)     returns (StorageMountResponse);
     // Bidirectional streaming RPC: NBD tunnel to the storage (see NbdMessage)
     rpc StorageNbd         (stream NbdMessage)       returns (stream NbdMessage);
-    rpc StorageOpen        (StorageOpenRequest)      returns (StorageOpenResponse);
     rpc StorageRollback    (StorageRequest)          returns (BoolResponse);
     rpc StorageStatus      (StorageRequest)          returns (StorageStatusResponse);
     rpc StorageSwap        (StorageRequest)          returns (StorageToggleResponse);
@@ -618,9 +575,6 @@ service MtdaService {
     rpc StorageToTarget    (StorageRequest)          returns (BoolResponse);
     rpc StorageToggle      (StorageRequest)          returns (StorageToggleResponse);
     rpc StorageUnmount     (StorageUnmountRequest)   returns (BoolResponse);
-    // Client-streaming RPC: client sends image chunks, server writes to storage.
-    // An empty StorageChunkRequest.data signals end-of-transfer.
-    rpc StorageWrite       (stream StorageChunkRequest) returns (StorageWriteResponse);
     // Bidirectional: the client sends open, data..., end; the agent answers
     // opened (or fails the call if the storage may not be written), then
     // finished once the write ended. The write lives as long as the call:

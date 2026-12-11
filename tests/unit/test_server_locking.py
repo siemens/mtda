@@ -265,7 +265,7 @@ def test_lock_granted_once_other_key_idle(running_server, monkeypatch):
 
 
 def test_lock_not_refused_by_storage_in_use(running_server, monkeypatch):
-    """Storages have no holder: a storage opened by an idle session does
+    """Storages have no holder: a storage written by an idle session does
     not keep others from locking the target."""
     s = running_server
     storage = FakeStorage(s.driver_ctx)
@@ -273,7 +273,7 @@ def test_lock_not_refused_by_storage_in_use(running_server, monkeypatch):
     storage.open = lambda: True
     attach_storage(s, storage)
     assert s.storage_to_host(session=OTHER) is True
-    s.storage_open(1024, session=OTHER)
+    s.storage_begin_write(1024, session=OTHER)
     _idle(s, monkeypatch)
     assert s.target_lock(session=OWNER) is True
 
