@@ -110,6 +110,9 @@ class PowerService(InstanceService):
         """The status of the outlet changed to status: publish it and, for
         board (following) outlets, have the power of the target derived
         again."""
+        state = status.lower() if status in (CONSTS.POWER.ON,
+                                             CONSTS.POWER.OFF) else 'unknown'
+        self.debug(1, f"power outlet '{self.name}' is {state}")
         self.event(status)
         self._board_changed()
 

@@ -771,9 +771,11 @@ class Server:
         new_name = new_owner.name if new_owner is not None else None
         if old_name != new_name:
             if old_name is not None:
+                self.debug(1, f"target unlocked (was locked by {old_name})")
                 self.notify(CONSTS.EVENTS.SESSION,
                             f'{CONSTS.SESSION.UNLOCKED} {old_name}')
             if new_name is not None:
+                self.debug(1, f"target locked by {new_name}")
                 self.notify(CONSTS.EVENTS.SESSION,
                             f'{CONSTS.SESSION.LOCKED} {new_name}')
         if new_owner is None or new_owner.same_owner(old_owner):
@@ -978,11 +980,18 @@ class Server:
         def publish(info):
             self.notify(CONSTS.EVENTS.SESSION, info)
 
+        def active(session):
+            self.debug(1, f"session {session} started")
+            publish(f"{CONSTS.SESSION.ACTIVE} {session}")
+
+        def inactive(session):
+            self.debug(1, f"session {session} ended (inactive)")
+            publish(f"{CONSTS.SESSION.INACTIVE} {session}")
+
         self._subscriptions = [
             self.sessions.subscribe(
-                on_active=lambda s: publish(f"{CONSTS.SESSION.ACTIVE} {s}"),
-                on_inactive=lambda s: publish(
-                    f"{CONSTS.SESSION.INACTIVE} {s}"),
+                on_active=active,
+                on_inactive=inactive,
                 on_none=lambda: publish(CONSTS.SESSION.NONE),
                 on_running=lambda: publish(CONSTS.SESSION.RUNNING),
                 on_tick=self._expire_lock),

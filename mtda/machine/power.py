@@ -326,6 +326,10 @@ class MachinePower:
         elif status == CONSTS.POWER.OFF:
             state.on_since = None
         state.power_status = status
+        if status in (CONSTS.POWER.ON, CONSTS.POWER.OFF):
+            self.debug(1, f"target powered {status.lower()}")
+        else:
+            self.debug(1, f"target power status is {status}")
         self.server.notify(CONSTS.EVENTS.TARGET, status)
         return True
 
@@ -766,6 +770,7 @@ class MachinePower:
                 self._op.release()
                 after = state.firmware
                 if after is not None and after != before:
+                    self.debug(1, f"target firmware switched to {after}")
                     self.server.notify(CONSTS.EVENTS.FIRMWARE, after)
 
         self.debug(3, f"power.firmware(): {result}")

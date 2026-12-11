@@ -366,6 +366,7 @@ class StorageService(InstanceService):
             self._location = location
         if changed and location in (CONSTS.STORAGE.ON_HOST,
                                     CONSTS.STORAGE.ON_TARGET):
+            self.debug(1, f"{self.what()} attached to {location.lower()}")
             self.event(location)
 
     def _attach_to(self, location, force=False):
@@ -425,8 +426,11 @@ class StorageService(InstanceService):
 
     def _publish_end(self, ok, reason=None):
         if ok:
+            self.debug(1, f"image written to {self.what()}")
             self.event(CONSTS.STORAGE.INITIALIZED)
         else:
+            self.debug(1, f"image write to {self.what()} failed"
+                          + (f": {reason}" if reason else ""))
             self.event(CONSTS.STORAGE.CORRUPTED, reason or "")
 
     def _release_write(self, ok, reason=None, publish=False):
@@ -835,6 +839,7 @@ class StorageService(InstanceService):
             try:
                 self.writer.compression = compression
                 self.driver.setBmap(bmap)
+                self.debug(1, f"image write to {self.what()} started")
                 self.event(CONSTS.STORAGE.OPENED,
                            '' if session is None else str(session))
                 self._write = write
