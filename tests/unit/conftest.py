@@ -177,6 +177,8 @@ class FakeStorage(Subsystem):
         self.format = 'raw'
         self.cow = False
         self.calls = []
+        # the bmap set with setBmap()
+        self.bmap = None
 
     def configure(self, conf):
         pass
@@ -195,6 +197,10 @@ class FakeStorage(Subsystem):
 
     def close(self):
         return True
+
+    def setBmap(self, bmapDict):
+        self.bmap = bmapDict
+        return False
 
     def to_host(self):
         self.calls.append('to_host')

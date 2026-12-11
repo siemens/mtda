@@ -441,6 +441,14 @@ class Server:
         """Service of the name storage, of the default storage if None."""
         return self._instance_service('storage', self.storage_services, name)
 
+    def storage_begin_write(self, size=0, compression=None, bmap=None,
+                            session=None, name=None, **kwargs):
+        """Start the write of an image to the storage (see
+        StorageService.begin_write()), returns the ImageWrite its data is
+        pushed to, ended with storage_end_write()."""
+        return self._storage_service(name).begin_write(size, compression,
+                                                       bmap, session)
+
     def storage_bmap_dict(self, bmapDict, session=None, name=None, **kwargs):
         return self._storage_service(name).bmap_dict(bmapDict, session)
 
@@ -510,15 +518,19 @@ class Server:
         file systems if None), returns the mount points."""
         return self._storage_service(name).mount(part, readonly, session)
 
+    def storage_end_write(self, write, session=None, name=None, **kwargs):
+        """End the write of an image started with storage_begin_write()
+        (see StorageService.end_write())."""
+        return self._storage_service(name).end_write(write)
+
     def storage_export(self, readonly=False, session=None, name=None,
                        **kwargs):
         """Export the storage to session (see StorageService.export()),
         returns the agent end of its NBD tunnel."""
         return self._storage_service(name).export(readonly, session)
 
-    def storage_open(self, size=0, stream=None, session=None, name=None,
-                     **kwargs):
-        return self._storage_service(name).open(size, stream, session)
+    def storage_open(self, size=0, session=None, name=None, **kwargs):
+        return self._storage_service(name).open(size, session)
 
     def storage_unmount(self, session=None, name=None, **kwargs):
         """Unmount the storage mounted on the agent (for all the sessions),

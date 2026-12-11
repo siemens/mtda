@@ -901,3 +901,218 @@ def test_failed_open_not_opened(server, fake_nbd, monkeypatch):
         s.storage_open(4, session=OWNER)
     assert s.storage_service._write is None
     assert closes == [1]
+
+
+# -- write lifecycle (begin_write / end_write) --------------------------------
+
+def test_begin_push_end_wait(server, fake_nbd, monkeypatch):
+    s = server
+    written = writable(s, monkeypatch)
+    s.storage_to_host()
+    events = storage_events(s)
+    write = s.storage_begin_write(8, session=OWNER)
+    assert s.storage_status()[1] is True
+    write.push(b'data')
+    write.push(b'')
+    write.push(b'more')
+    write.end()
+    assert write.wait(5) == (True, None)
+    assert write.written == s.storage_service.writer.written
+    assert written == [b'data', b'more']
+    assert s.storage_service._write is None
+    assert s.storage_status()[1] is False
+    assert events == [
+        f'default OPENED {OWNER}',
+        'default WRITING',
+        'default INITIALIZED']
+    with pytest.raises(OSError):
+        write.push(b'late')
+    # ending a write that already ended does nothing
+    assert s.storage_end_write(write, session=OWNER) is False
+    assert events[-1] == 'default INITIALIZED'
+
+
+def test_wait_timeout(server, fake_nbd, monkeypatch):
+    s = server
+    writable(s, monkeypatch)
+    s.storage_to_host()
+    write = s.storage_begin_write(4, session=OWNER)
+    try:
+        assert write.wait(0.05) is None
+    finally:
+        assert run_with_timeout(lambda: s.storage_end_write(write)) is True
+    assert write.wait(0) == (False, 'aborted')
+
+
+def test_begin_twice_refused(server, fake_nbd, monkeypatch):
+    s = server
+    writable(s, monkeypatch)
+    s.storage_to_host()
+    events = storage_events(s)
+    write = s.storage_begin_write(4, session=OWNER)
+    for session in (OWNER, OTHER):
+        with pytest.raises(RuntimeError, match='already opened'):
+            s.storage_begin_write(4, session=session)
+    with pytest.raises(RuntimeError, match='already opened'):
+        s.storage_open(4, session=OTHER)
+    assert run_with_timeout(lambda: s.storage_end_write(write)) is True
+    assert write.wait(0) == (False, 'aborted')
+    assert events[-1] == 'default CORRUPTED aborted'
+    assert s.storage_service._write is None
+    # idempotent
+    assert s.storage_end_write(write) is False
+    again = s.storage_begin_write(4, session=OTHER)
+    assert run_with_timeout(lambda: s.storage_end_write(again)) is True
+
+
+def test_end_of_old_write_leaves_new_one(server, fake_nbd, monkeypatch):
+    s = server
+    written = writable(s, monkeypatch)
+    s.storage_to_host()
+    old = s.storage_begin_write(4, session=OWNER)
+    old.push(b'old')
+    old.end()
+    assert old.wait(5) == (True, None)
+    new = s.storage_begin_write(4, session=OTHER)
+    try:
+        assert s.storage_end_write(old) is False
+        assert s.storage_service._write is new
+        assert not new.done.is_set()
+        new.push(b'new')
+        new.end()
+        assert new.wait(5) == (True, None)
+    finally:
+        s.storage_end_write(new)
+    assert written == [b'old', b'new']
+
+
+def test_begin_write_settings(server, fake_nbd, monkeypatch):
+    """The compression and the bmap given are used for the write only."""
+    import gzip
+    s = server
+    written = writable(s, monkeypatch)
+    driver = s.storage_service.driver
+    bmaps = []
+    monkeypatch.setattr(driver, 'setBmap', bmaps.append)
+    s.storage_to_host()
+    bmap = {'BlockSize': 4096}
+    write = s.storage_begin_write(0, CONSTS.IMAGE.GZ, bmap, session=OWNER)
+    assert s.storage_service.writer.compression == CONSTS.IMAGE.GZ
+    assert bmaps == [bmap]
+    write.push(gzip.compress(b'payload'))
+    write.end()
+    assert write.wait(5) == (True, None)
+    assert b''.join(written) == b'payload'
+    assert bmaps == [bmap, None]
+    # RAW without a bmap by default
+    write = s.storage_begin_write(4, session=OWNER)
+    assert s.storage_service.writer.compression == CONSTS.IMAGE.RAW
+    assert bmaps == [bmap, None, None]
+    run_with_timeout(lambda: s.storage_end_write(write))
+    assert bmaps[-1] is None
+
+
+def test_begin_write_failing_closed(server, fake_nbd, monkeypatch):
+    s = server
+    writable(s, monkeypatch)
+    closes = []
+    monkeypatch.setattr(s.storage_service.driver, 'close',
+                        lambda: closes.append(1) or True)
+
+    def failing_start(session, size, stream=None):
+        raise OSError('no stream')
+    monkeypatch.setattr(s.storage_service, '_start_writer', failing_start)
+    s.storage_to_host()
+    with pytest.raises(OSError, match='no stream'):
+        s.storage_begin_write(4, bmap={'BlockSize': 1}, session=OWNER)
+    assert s.storage_service._write is None
+    assert s.storage_service.driver.bmap is None
+    assert closes == [1]
+
+
+def test_writer_failure_reported(server, fake_nbd, monkeypatch):
+    s = server
+    writable(s, monkeypatch)
+    s.storage_to_host()
+    events = storage_events(s)
+    write = s.storage_begin_write(0, CONSTS.IMAGE.GZ, session=OWNER)
+    write.push(b'not gzip data')
+    write.end()
+    result = write.wait(5)
+    assert result is not None
+    ok, reason = result
+    assert ok is False
+    assert reason
+    # (storage_events() keeps what comes before the first ':')
+    assert events[-1] == f'default CORRUPTED {reason}'.split(':')[0]
+    assert s.storage_service._write is None
+
+
+def test_power_on_ends_write(server, fake_nbd, monkeypatch):
+    s = server
+    writable(s, monkeypatch)
+    s.storage_to_host()
+    write = s.storage_begin_write(4, session=OWNER)
+    assert run_with_timeout(lambda: s.target_on(session=OTHER)) is True
+    assert write.wait(0) == (False, 'aborted')
+    assert s.storage_service._write is None
+    with pytest.raises(OSError):
+        write.push(b'data')
+    # ending it afterwards does nothing
+    assert s.storage_end_write(write) is False
+
+
+def test_agent_stop_ends_write(make_server, fake_nbd, monkeypatch):
+    s = make_storage_server(make_server)
+    assert run_with_timeout(s.start) is True
+    try:
+        writable(s, monkeypatch)
+        s.storage_to_host()
+        write = s.storage_begin_write(4, session=OWNER)
+    finally:
+        run_with_timeout(s.stop)
+    assert write.wait(0) == (False, 'aborted')
+
+
+def test_end_write_unblocks_producer(server, fake_nbd, monkeypatch):
+    """A producer blocked on the full queue of the writer gives up once
+    the write is ended, which returns once the writer ended."""
+    s = server
+    entered, go = threading.Event(), threading.Event()
+
+    def blocking_write(data):
+        entered.set()
+        go.wait(10)
+        return len(data)
+    writable(s, monkeypatch, blocking_write)
+    s.storage_to_host()
+    write = s.storage_begin_write(0, session=OWNER)
+    errors = []
+
+    def produce():
+        try:
+            while True:
+                write.push(b'x')
+        except OSError as e:
+            errors.append(e)
+    producer = threading.Thread(target=produce, daemon=True)
+    producer.start()
+    assert entered.wait(5)
+    producer.join(0.2)
+    assert producer.is_alive()
+    ending = []
+    ender = threading.Thread(
+        target=lambda: ending.append(s.storage_end_write(write)),
+        daemon=True)
+    ender.start()
+    producer.join(5)
+    assert not producer.is_alive()
+    assert len(errors) == 1
+    # waits for the chunk being written
+    assert ender.is_alive()
+    go.set()
+    ender.join(5)
+    assert not ender.is_alive()
+    assert ending == [True]
+    assert write.wait(0) == (False, 'aborted')
+    assert s.storage_service._write is None

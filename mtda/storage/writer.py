@@ -148,6 +148,17 @@ class AsyncImageWriter:
         self.mtda.debug(3, f"storage.writer.start(): {result}")
         return result
 
+    def abort(self):
+        """Abort the write of the image (if any) without waiting for its
+        end: the end of the image received from now on is not taken for a
+        complete write. Returns the thread of the write (None if none),
+        ended once the end of the write was reported."""
+        self._exiting = True
+        stream = self._stream
+        if stream is not None:
+            stream.close()
+        return self._thread
+
     def stop(self):
         """Abort the write of the image (if any) and wait for its end:
         the end of the image received from now on is not taken for a
@@ -155,12 +166,7 @@ class AsyncImageWriter:
         self.mtda.debug(3, "storage.writer.stop()")
 
         result = None
-        self._exiting = True
-        stream = self._stream
-        if stream is not None:
-            stream.close()
-
-        thread = self._thread
+        thread = self.abort()
         if thread is not None and thread is not threading.current_thread():
             self.mtda.debug(2, "storage.writer.stop(): waiting on thread...")
             thread.join()
