@@ -304,7 +304,7 @@ Hit ``i`` to enter the input mode and type the following configuration::
 
     [storage.default]
     driver=usbf
-    file=/dev/sda
+    device=/dev/sda
 
 Hit ``ESC`` to leave the input mode and type ``:x`` to exit. You should be back
 to the shell and may restart the agent::
@@ -445,7 +445,7 @@ Hit ``i`` to enter the input mode and type the following configuration::
 
     [storage.default]
     driver=usbf
-    file=/dev/sda
+    device=/dev/sda
 
 Hit ``ESC`` to leave the input mode and type ``:x`` to exit. You should be back
 to the shell and may restart the agent::

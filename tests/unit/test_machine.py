@@ -38,12 +38,12 @@ def qemu_config(tmp_path):
             '[console.debug]\ndriver = qemu\n'
             '[console]\ndriver = qemu\n'
             '[storage]\ndriver = qemu\n'
-            f'file = {tmp_path}/shared.img\n'
+            f'device = {tmp_path}/shared.img\n'
             '[keyboard]\ndriver = qemu\n'
             '[mouse]\ndriver = qemu\n'
             '[video]\ndriver = qemu\n'
             '[storage.data]\ndriver = qemu\n'
-            f'file = {tmp_path}/data.img\n')
+            f'device = {tmp_path}/data.img\n')
 
 
 def _backend(config):
@@ -89,7 +89,7 @@ def _qemu_storages(tmp_path, *sections):
     for section in sections:
         image = tmp_path / f'{section}.img'
         image.write_bytes(b'')
-        config += f'[{section}]\ndriver = qemu\nfile = {image}\n'
+        config += f'[{section}]\ndriver = qemu\ndevice = {image}\n'
     return config
 
 

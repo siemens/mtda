@@ -1,5 +1,5 @@
 # ---------------------------------------------------------------------------
-# Unit tests for shared storage file and size handling
+# Unit tests for shared storage device, file and size handling
 # ---------------------------------------------------------------------------
 #
 # This software is a part of MTDA.
@@ -24,17 +24,33 @@ def _mock_mtda():
     return mtda
 
 
+@pytest.fixture
+def no_commands(monkeypatch):
+    """Commands run by the drivers (losetup returns /dev/loop0)."""
+    import atexit
+    calls = []
+
+    def check_output(cmd, text=None):
+        calls.append(cmd)
+        return '/dev/loop0\n' if 'losetup' in cmd[0] else '2048\n'
+
+    monkeypatch.setattr('mtda.commands.check_output', check_output)
+    monkeypatch.setattr('mtda.commands.check_call',
+                        lambda cmd: calls.append(cmd))
+    monkeypatch.setattr('mtda.commands.run', lambda cmd: calls.append(cmd))
+    monkeypatch.setattr(atexit, 'register', lambda func: None)
+    return calls
+
+
 @pytest.mark.parametrize('driver_cls,extra_conf', [
     (QemuController, {'qmp': '/fake/qmp.sock'}),
     (UsbFunctionController, {}),
 ], ids=['qemu', 'usbf'])
 @pytest.mark.parametrize('case', ['default', 'custom', 'existing'])
-def test_storage_file_size(tmp_path, monkeypatch, driver_cls, extra_conf,
+def test_storage_file_size(tmp_path, no_commands, driver_cls, extra_conf,
                            case):
-    monkeypatch.setattr('mtda.commands.check_output',
-                        lambda *args, **kw: '/dev/loop0')
     img = tmp_path / f'{driver_cls.__name__}_{case}.img'
-    conf = {'file': str(img), **extra_conf}
+    conf = {'device': str(img), **extra_conf}
     if case == 'default':
         expected_size = 1024**3
     elif case == 'custom':
@@ -64,7 +80,7 @@ def test_qemu_rollback_keeps_the_size_of_the_image(tmp_path, monkeypatch):
     guest would not find the backup GPT at the end of the disk)."""
     img = tmp_path / 'storage.img'
     driver = QemuController(_mock_mtda())
-    driver.configure({'file': str(img), 'size': '1MiB',
+    driver.configure({'device': str(img), 'size': '1MiB',
                       'cow': str(tmp_path / 'storage.qcow2'),
                       'qmp': '/fake/qmp.sock'})
     size = 5 * 1024**2 + 17408

@@ -53,7 +53,7 @@ agent to enable the functions listed above::
 
     [storage.default]
     driver=usbf
-    file=/dev/sda
+    device=/dev/sda
 
     [keyboard]
     driver=hid

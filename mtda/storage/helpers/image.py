@@ -21,37 +21,55 @@ import threading
 from mtda import commands
 import mtda.constants as CONSTS
 from mtda.storage.controller import StorageController
-from mtda.storage.medium import Medium
+from mtda.storage.medium import Medium, is_block_device
 from mtda.storage.nbd import NbdAttachment
 from mtda.utils import Size
 
 
-def setup_storage_file(conf, default_file=None,
-                       default_size=CONSTS.DEFAULTS.IMAGE_FILESIZE,
-                       debug=None):
-    """Resolve file path, parse size, create parent directories, and ensure
-    a sparse raw image exists with the configured size (defaults to 1GiB).
-    If the file already exists, it is preserved and the returned size reflects
-    the actual file size."""
-    file_path = conf.get('file', default_file)
-    if not file_path:
-        return None, None
+def is_device_path(path):
+    """Whether path is a block device (or will be one: device nodes may
+    only appear later) rather than an image file."""
+    return is_block_device(path) or path.startswith('/dev/')
 
-    file_path = os.path.realpath(file_path)
+
+def create_sparse_file(path, size, debug=None):
+    """Create the sparse file at path (and its parent directories) with
+    the given size if it does not exist."""
+    dirname = os.path.dirname(path)
+    if dirname:
+        os.makedirs(dirname, mode=0o755, exist_ok=True)
+    if not os.path.exists(path):
+        if debug:
+            debug(2, f"storage: creating sparse raw image '{path}' "
+                     f"({size} bytes)")
+        with open(path, "a") as f:
+            os.truncate(f.fileno(), size)
+
+
+def setup_storage_device(conf, default_device=None,
+                         default_size=CONSTS.DEFAULTS.IMAGE_FILESIZE,
+                         debug=None):
+    """Resolve the 'device' of a storage: a block device (used as is, the
+    returned size is None) or an image file. A missing image file is
+    created as a sparse raw image of the configured 'size' (defaults to
+    1GiB), existing files are preserved and the returned size reflects
+    their actual size."""
+    if 'file' in conf:
+        raise ValueError("the 'file' setting is no longer supported, use "
+                         "'device' for block devices and image files")
+    path = conf.get('device', default_device)
+    if not path:
+        return None, None
+    if is_device_path(path):
+        return path, None
+
+    file_path = os.path.realpath(path)
     size = default_size
     if 'size' in conf:
         size = Size.to_bytes(conf['size'])
 
-    dirname = os.path.dirname(file_path)
-    if dirname:
-        os.makedirs(dirname, mode=0o755, exist_ok=True)
-
     if not os.path.exists(file_path):
-        if debug:
-            debug(2, f"storage: creating sparse raw image '{file_path}' "
-                     f"({size} bytes)")
-        with open(file_path, "a") as f:
-            os.truncate(f.fileno(), size)
+        create_sparse_file(file_path, size, debug)
     else:
         actual_size = os.path.getsize(file_path)
         if 'size' in conf and actual_size != size and debug:
@@ -94,11 +112,13 @@ class Image(StorageController):
         # whether the copy-on-write layer is reset once written
         self._rollback = False
 
-    def setup_file(self, conf, default_file=None):
-        self.file, self.size = setup_storage_file(
-            conf, default_file=default_file, default_size=self.size,
+    def setup_device(self, conf, default_device=None):
+        self.file, size = setup_storage_device(
+            conf, default_device=default_device, default_size=self.size,
             debug=self.ctx.debug)
-        return self.file, self.size
+        if size is not None:
+            self.size = size
+        return self.file, size
 
     def _close(self):
         self.ctx.debug(3, "storage.helpers.image._close()")

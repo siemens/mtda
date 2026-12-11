@@ -44,8 +44,7 @@ class QemuController(Image, driver='qemu'):
 
         result = True
         suffix = CONSTS.storage_suffix(self.name)
-        self.file, self.size = self.setup_file(
-            conf, default_file=f'usb-storage{suffix}.img')
+        self.setup_device(conf, default_device=f'usb-storage{suffix}.img')
         if 'cow' in conf:
             self.cow = os.path.realpath(conf['cow'])
         self.device_id = conf.get('name', f'usb-storage{suffix}')

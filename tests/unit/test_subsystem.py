@@ -728,7 +728,7 @@ def test_usbf_storage_devices(usbf_commands, tmp_path):
     assert storage.devices() == ['/dev/sda', '/dev/sdb']
     image = tmp_path / 'disk.img'
     image.write_bytes(b'\0' * 512)
-    storage = _usbf_storage(f'[storage]\ndriver = usbf\nfile = {image}\n')
+    storage = _usbf_storage(f'[storage]\ndriver = usbf\ndevice = {image}\n')
     assert storage.devices() == []
     assert storage.file == '/dev/loop7'
 

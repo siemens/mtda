@@ -41,10 +41,11 @@ General settings
   * ``device-wait-timeout``: integer [optional]
       Time (in seconds) the agent waits on start-up for the device nodes
       required by the configured drivers, such as the ``port`` of
-      ``serial`` consoles, the ``device`` (and ``cow`` device) of ``usbf``
-      storages and the ``device`` of ``ustreamer`` video. This is a single
-      deadline for all these devices, not a timeout per driver. Defaults
-      to ``30``; ``0`` disables waiting (the devices are checked once).
+      ``serial`` consoles, the block ``device`` (and ``cow`` device) of
+      ``usbf`` storages and the ``device`` of ``ustreamer`` video. This is a
+      single deadline for all these devices, not a timeout per driver.
+      Defaults to ``30``; ``0`` disables waiting (the devices are checked
+      once).
       When devices are still missing after the timeout, the agent fails to
       start and lists the missing devices; systemd then restarts it. Keep
       it below the ``TimeoutStartSec`` of ``mtda.service`` (300 seconds).
@@ -1127,11 +1128,12 @@ the shared storage to the emulated machine as a USB mass storage device
 (attached again on the next power on if QEMU was restarted to switch the
 firmware). The following settings are supported:
 
-* ``file``: string [optional]
-  Path to the image (``raw`` or ``qcow2``) to be used as virtual USB mass
-  storage (defaults to ``usb-storage.img``, ``usb-storage-<name>.img`` for
-  ``[storage.<name>]``, in ``<state-dir>``, which defaults to
-  ``/var/lib/mtda``). A ``raw`` image is created if it does not exist.
+* ``device``: string [optional]
+  Block device or image file (``raw`` or ``qcow2``) to be used as virtual USB
+  mass storage (defaults to ``usb-storage.img``, ``usb-storage-<name>.img``
+  for ``[storage.<name>]``, in ``<state-dir>``, which defaults to
+  ``/var/lib/mtda``). A ``raw`` image of ``size`` is created if the file does
+  not exist.
 
 * ``name``: string [optional]
   Identifier of the USB mass storage device in QEMU (defaults to
@@ -1139,15 +1141,17 @@ firmware). The following settings are supported:
 
 * ``cow``: string [optional]
   Path to the ``qcow2`` image where changes happening at run-time will be
-  written to. These changes may be written to the base image using `storage
-  commit` or reverted with `storage rollback`. Images are written to the
-  base image (the changes are then dropped) while the storage is mounted,
-  inspected and copied to or from through the ``qcow2`` image.
+  written to (created on top of ``device`` if it does not exist). These
+  changes may be written to ``device`` using `storage commit` or reverted
+  with `storage rollback`. Images are written to ``device`` (the changes are
+  then dropped) while the storage is mounted, inspected and copied to or
+  from through the ``qcow2`` image.
 
 * ``size``: size [optional]
-  Size of the virtual USB shared storage device when created (defaults to
-  ``1GiB``). A unit suffix is required (e.g. ``32GiB``, ``512MiB``). Existing
-  files are preserved with their current size.
+  Size of the image file of ``device`` when created (defaults to ``1GiB``),
+  i.e. the size of the storage seen by the target. A unit suffix is required
+  (e.g. ``32GiB``, ``512MiB``). Existing files are preserved with their
+  current size, block devices are used as they are.
 
 ``samsung`` driver settings
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1190,27 +1194,29 @@ copy-on-write devices of a storage are named ``mtda-base`` and ``mtda-cow``
 (``mtda-base-<name>`` and ``mtda-cow-<name>`` for ``[storage.<name>]``). The
 following settings are supported:
 
-* ``device``: string [optional]
-  Block device for the shared storage as seen on the host. On start-up, the
-  agent waits up to ``device-wait-timeout`` seconds (see the ``[main]``
-  section) for the device to appear and fails to start if it is still
-  missing. A warning is issued if the input is not a block device.
+* ``device``: string [required]
+  Block device or image file for the shared storage as seen on the host.
+  Paths below ``/dev`` are block devices: on start-up, the agent waits up to
+  ``device-wait-timeout`` seconds (see the ``[main]`` section) for them to
+  appear and fails to start if they are still missing. Other paths are
+  ``raw`` image files (created with ``size`` if they do not exist) exposed
+  through a loopback device: writes of the target cannot make the file grow
+  and leave the host without free space. Images written with ``storage
+  write`` are written to the file, which then grows if they are larger.
 
 * ``cow``: string [optional]
-  Block device to receive writes to the shared storage in lieu of the source
+  Block device or file to receive writes to the shared storage in lieu of
   ``device``. Changes may be either committed or reverted. Like ``device``,
-  the agent waits for it on start-up (see ``device-wait-timeout``).
-
-* ``file``: string [optional]
-  File for the shared storage: a loopback device will be created to make
-  sure that writes to the shared storage do not cause this file to
-  expand and leave the host without free space. If the file does not exist,
-  it is automatically created with the configured ``size`` (defaults to
-  ``1GiB``). Existing files are preserved with their current size.
+  the agent waits for block devices on start-up (see
+  ``device-wait-timeout``). A file is created on start-up if it does not
+  exist (sparse, as large as ``device``) and exposed through a loopback
+  device.
 
 * ``size``: size [optional]
-  Size of the shared storage file when created (defaults to ``1GiB``).
-  A unit suffix is required (e.g. ``32GiB``, ``512MiB``).
+  Size of the image file of ``device`` when created (defaults to ``1GiB``),
+  i.e. the size of the storage seen by the target. A unit suffix is required
+  (e.g. ``32GiB``, ``512MiB``). Existing files are preserved with their
+  current size, block devices are used as they are.
 
 Network settings
 ----------------
