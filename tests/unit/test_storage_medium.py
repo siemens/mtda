@@ -594,8 +594,9 @@ class FixedSizeHandle:
         self.file.close()
 
 
-def _image_driver(tmp_path, size):
-    """Image driver writing to a medium of size bytes."""
+def _image_driver(tmp_path, size, config=None):
+    """Image driver writing to a medium of size bytes (configured with
+    config)."""
     from mtda.storage.helpers import image
     medium = tmp_path / 'medium'
     medium.write_bytes(b'\0' * size)
@@ -621,7 +622,8 @@ def _image_driver(tmp_path, size):
         def _status(self):
             return None
 
-    driver = Driver(FakeServer())
+    driver = Driver(FakeServer(), config)
+    driver.setup()
     driver.handle = FixedSizeHandle(medium, size)
     return driver
 
@@ -662,6 +664,92 @@ def test_image_write_error_within_medium(tmp_path):
     with pytest.raises(OSError) as e:
         driver.write(b'1234')
     assert e.value.errno == errno.EIO
+
+
+# -- periodic syncs of image writes -------------------------------------------
+
+@pytest.fixture
+def syncs(monkeypatch, tmp_path):
+    """Syncs of the medium of _image_driver(): the bytes on the medium
+    (flushed) when each sync was requested."""
+    from mtda.storage.helpers import image
+    medium = tmp_path / 'medium'
+    result = []
+
+    def fdatasync(fd):
+        assert isinstance(fd, int)
+        result.append(len(medium.read_bytes().rstrip(b'\0')))
+
+    monkeypatch.setattr(image.os, 'fdatasync', fdatasync)
+    return result
+
+
+def test_image_synced_every_interval(tmp_path, syncs):
+    driver = _image_driver(tmp_path, 64, {'sync-interval': '8B'})
+    assert driver.sync_interval == 8
+    for _ in range(9):
+        assert driver.write(b'abc') == 3
+    # floor(27 / 8) syncs, the data written being flushed first
+    assert syncs == [9, 18, 24]
+
+
+def test_image_sync_counts_skipped_blocks(tmp_path, syncs):
+    driver = _image_driver(tmp_path, 64, {'sync-interval': '8B'})
+    driver.setBmap(_bmap(32, [(0, 0), (6, 7)]))
+    assert driver.write(b'1234' + b'\0' * 20 + b'56781234') == 32
+    # 4 bytes written, 20 skipped (once synced although past two
+    # intervals: nothing more to sync), 8 written
+    assert syncs == [4, 32]
+
+
+def test_image_sync_disabled(tmp_path, syncs):
+    driver = _image_driver(tmp_path, 64, {'sync-interval': '0'})
+    assert driver.sync_interval == 0
+    for _ in range(16):
+        driver.write(b'abcd')
+    assert syncs == []
+
+
+def test_image_sync_interval_default(tmp_path):
+    driver = _image_driver(tmp_path, 8)
+    assert driver.sync_interval == 64 * 1024**2
+
+
+@pytest.mark.parametrize('value', ['64', 'fast', '-1MiB', '1XiB'])
+def test_image_invalid_sync_interval(tmp_path, value):
+    with pytest.raises(ValueError, match='invalid sync-interval'):
+        _image_driver(tmp_path, 8, {'sync-interval': value})
+
+
+def test_image_sync_failure(tmp_path, monkeypatch):
+    import errno
+    from mtda.storage.helpers import image
+
+    def fdatasync(fd):
+        raise OSError(errno.EIO, 'Input/output error')
+
+    monkeypatch.setattr(image.os, 'fdatasync', fdatasync)
+    driver = _image_driver(tmp_path, 64, {'sync-interval': '8B'})
+    assert driver.write(b'1234') == 4
+    with pytest.raises(OSError) as e:
+        driver.write(b'5678')
+    assert e.value.errno == errno.EIO
+
+
+def test_image_sync_counter_reset_on_open(tmp_path, syncs):
+    driver = _image_driver(tmp_path, 64, {'sync-interval': '8B'})
+    driver.write(b'123456')
+    driver.handle.close()
+    driver.handle = None
+    driver.file = str(tmp_path / 'medium')
+    driver._rollback = False
+    driver.ctx.debug = lambda level, msg: None
+    assert driver._open() is True
+    driver.write(b'1234')
+    assert syncs == []
+    driver.write(b'5678')
+    assert len(syncs) == 1
+    driver.handle.close()
 
 
 def test_resolve_user(monkeypatch):

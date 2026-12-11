@@ -1107,6 +1107,24 @@ following settings apply to all drivers:
                              depend on it while running.
     ==========  ===========  ==============================================
 
+* ``sync-interval``: size [optional]
+    Amount of data written to the shared storage by ``storage write``
+    between two syncs of its medium (defaults to ``64MiB``, ``0`` disables
+    the periodic syncs: the image is only synced when its write ends).
+    Blocks skipped with a ``bmap`` file count as written. A unit suffix is
+    required (e.g. ``16MiB``, ``1GiB``). Not used by the ``docker``
+    driver.
+
+    Without periodic syncs, the data of the image accumulates in the page
+    cache of the host running the agent (up to a fifth of its memory) and
+    is only written to the medium when the write ends: the agent then waits
+    until all of it reached the medium (which may take a minute on a slow
+    medium), the progress reported runs ahead of what is on the medium and
+    stopping a write takes as long. Syncing every ``sync-interval`` bounds
+    the data pending at the end of a write (and the memory it uses) at the
+    cost of some throughput: larger intervals write faster, smaller ones
+    end (or stop) writes sooner. A sync failure fails the write.
+
 Driver-specific settings are detailed below.
 
 ``docker`` driver settings

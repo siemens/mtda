@@ -79,6 +79,18 @@ def setup_storage_device(conf, default_device=None,
     return file_path, size
 
 
+def parse_sync_interval(value):
+    """Bytes of the sync-interval setting value (a size with a unit
+    suffix, 0 disables the periodic syncs), raises ValueError if it is
+    invalid."""
+    if str(value).strip() == '0':
+        return 0
+    try:
+        return Size.to_bytes(value)
+    except ValueError as e:
+        raise ValueError(f"invalid sync-interval '{value}': {e}") from e
+
+
 class BmapWriteError(OSError):
     """
     base-class for all bmap-related errors
@@ -109,6 +121,17 @@ class Image(StorageController):
         self._attachment = None
         # whether the copy-on-write layer is reset once written
         self._rollback = False
+        # bytes written (or skipped) between two syncs of the medium (0:
+        # only synced when closed) and since the last sync
+        self.sync_interval = CONSTS.WRITER.SYNC_INTERVAL
+        self._unsynced = 0
+
+    def pre_configure(self):
+        """Parse the settings common to the drivers writing images."""
+        super().pre_configure()
+        if 'sync-interval' in self.config:
+            self.sync_interval = parse_sync_interval(
+                self.config['sync-interval'])
 
     def setup_device(self, conf, default_device=None):
         self.file, size = setup_storage_device(
@@ -202,6 +225,7 @@ class Image(StorageController):
             self._write_failed()
             raise
         self.handle.seek(0, 0)
+        self._unsynced = 0
         self._rollback = True
         return True
 
@@ -329,9 +353,11 @@ class Image(StorageController):
     def _write_data(self, data):
         end = self.handle.tell() + len(data)
         try:
-            return self.handle.write(data)
+            result = self.handle.write(data)
         except OSError as e:
             raise self._write_error(e, end) from e
+        self._written(len(data))
+        return result
 
     def _seek_forward(self, nbytes):
         end = self.handle.tell() + nbytes
@@ -339,6 +365,22 @@ class Image(StorageController):
             self.handle.seek(nbytes, io.SEEK_CUR)
         except OSError as e:
             raise self._write_error(e, end) from e
+        self._written(nbytes)
+
+    def _written(self, nbytes):
+        """Account for nbytes written or skipped: the medium is synced
+        every sync_interval bytes so that little data is left to write
+        when the image is closed (or its write aborted) and the progress
+        reported matches what is on the medium. Raises OSError if the
+        medium could not be synced (as a write error)."""
+        if not self.sync_interval:
+            return
+        self._unsynced += nbytes
+        if self._unsynced < self.sync_interval:
+            return
+        self._unsynced %= self.sync_interval
+        self.handle.flush()
+        os.fdatasync(self.handle.fileno())
 
     def _write_error(self, error, end):
         """Error to report for error, raised writing or skipping data up to

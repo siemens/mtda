@@ -202,3 +202,6 @@ class WRITER:
     READ_SIZE = 512*1024
     WRITE_SIZE = 512*1024
     NOTIFY_SECONDS = 1
+    # bytes written (or skipped) to an image between two syncs of the
+    # medium (storage setting sync-interval, 0 disables)
+    SYNC_INTERVAL = 64*1024**2
