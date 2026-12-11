@@ -102,8 +102,6 @@ class ImageWrite:
         self.ok = None
         self.reason = None
         self.written = 0
-        # whether the storage was closed once the write ended
-        self.closed = False
 
     def push(self, data):
         """Write data (bytes) to the image, an empty chunk is ignored
@@ -431,7 +429,6 @@ class StorageService(InstanceService):
         result = self._close_medium()
         self._reset_bmap()
         written = self.writer.written if self.writer is not None else None
-        write.closed = result
         write._finish(ok, reason, written)
         return result
 
@@ -840,11 +837,9 @@ class StorageService(InstanceService):
     def end_write(self, write):
         """End write (an ImageWrite of begin_write()): aborted if it is not
         complete, the storage closed and its bmap reset. Nothing is done
-        if it already ended (a newer write is left as is). Returns whether
-        the driver was closed by this call."""
+        if it already ended (a newer write is left as is)."""
         self.debug(3, 'storage.end_write()')
 
-        result = False
         thread = None
         with self._write_lock:
             current = self._write is write
@@ -855,7 +850,7 @@ class StorageService(InstanceService):
                 # push() gives up
                 thread = self.writer.abort()
             elif current:
-                result = self._release_write(False, 'aborted')
+                self._release_write(False, 'aborted')
                 current = False
         if current:
             # the writer releases the write once it ended
@@ -864,12 +859,9 @@ class StorageService(InstanceService):
             with self._write_lock:
                 if self._write is write:
                     # the writer did not release it
-                    result = self._release_write(False, 'aborted')
-                else:
-                    result = write.closed
+                    self._release_write(False, 'aborted')
 
-        self.debug(3, f'storage.end_write(): {result}')
-        return result
+        self.debug(3, 'storage.end_write(): done')
 
     def _start_writer(self, session, size, stream):
         return self.writer.start(session, size, stream)

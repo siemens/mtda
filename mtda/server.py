@@ -508,7 +508,7 @@ class Server:
     def storage_end_write(self, write, session=None, name=None, **kwargs):
         """End the write of an image started with storage_begin_write()
         (see StorageService.end_write())."""
-        return self._storage_service(name).end_write(write)
+        self._storage_service(name).end_write(write)
 
     def storage_export(self, readonly=False, session=None, name=None,
                        **kwargs):

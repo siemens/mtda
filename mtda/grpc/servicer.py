@@ -730,8 +730,7 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
             _abort(context, e)
 
         def end_write():
-            return self._agent.storage_end_write(write, session=session,
-                                                 name=name)
+            self._agent.storage_end_write(write, session=session, name=name)
 
         if context.add_callback(end_write) is False:
             # the call already ended
