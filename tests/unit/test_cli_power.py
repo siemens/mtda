@@ -37,9 +37,19 @@ def until(remaining):
 def test_power_on_off(client):
     client.results.update(power_on=True, power_off=False)
     assert invoke(['power', 'on', '-n', 'psu2'], client).exit_code == 0
-    assert invoke(['power', 'off', '--name', 'psu'], client).exit_code == 1
+    result = invoke(['power', 'off', '--name', 'psu'], client)
+    assert result.exit_code == 1
+    assert result.stderr == "failed to switch power outlet 'psu' off!\n"
     assert client.calls == [('power_on', ('psu2',), {}),
                             ('power_off', ('psu',), {})]
+
+
+def test_power_toggle_failure_reported(client):
+    client.results.update(power_status='OFF', power_toggle='???')
+    result = invoke(['power', 'toggle', '-n', 'probe'], client)
+    assert result.exit_code == 1
+    assert result.stdout == 'OFF -> OFF\n'
+    assert result.stderr == "failed to toggle power outlet 'probe'!\n"
 
 
 def test_power_status_and_toggle(client):
@@ -87,6 +97,16 @@ def test_target_commands_take_no_outlet(client):
                             ('target_off', (), {})]
 
 
+def test_target_on_off_failure_reported(client):
+    client.results.update(target_on=False, target_off=False)
+    result = invoke(['target', 'on'], client)
+    assert result.exit_code == 1
+    assert result.stderr == 'failed to power on the target!\n'
+    result = invoke(['target', 'off'], client)
+    assert result.exit_code == 1
+    assert result.stderr == 'failed to power off the target!\n'
+
+
 def test_target_reset(client, monkeypatch):
     sleeps = []
     monkeypatch.setattr(target.time, 'sleep', sleeps.append)
@@ -104,7 +124,10 @@ def test_target_toggle(client):
     statuses = iter(['OFF', 'ON', 'ON', 'ON'])
     client.results['target_status'] = lambda: next(statuses)
     assert invoke(['target', 'toggle'], client).exit_code == 0
-    assert invoke(['target', 'toggle'], client).exit_code == 1
+    result = invoke(['target', 'toggle'], client)
+    assert result.exit_code == 1
+    assert result.stderr == \
+        'failed to toggle the target power (still ON)!\n'
 
 
 def test_target_uptime(client):

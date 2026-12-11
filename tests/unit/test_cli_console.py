@@ -89,6 +89,8 @@ def test_console_wait(client, argv, timeout, received, code):
     client.results['console_wait'] = received
     result = invoke(['console', 'wait', 'login:'] + argv, client)
     assert result.exit_code == code
+    assert result.stderr == ('' if received else
+                             "'login:' was not received on the console\n")
     assert client.calls == [('console_wait', ('login:', timeout),
                              {'name': None})]
 

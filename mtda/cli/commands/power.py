@@ -11,7 +11,7 @@
 
 import click
 
-from mtda.cli.errors import MtdaGroup
+from mtda.cli.errors import CliError, MtdaGroup
 from mtda.cli.options import instance_option, pass_context
 
 outlet_option = instance_option('power outlet', required=True)
@@ -37,12 +37,19 @@ def power_list(ctx):
     return 0
 
 
+def _switch(result, failure):
+    if result is not True:
+        raise CliError(failure)
+    return 0
+
+
 @power_group.command('on')
 @outlet_option
 @pass_context
 def power_on(ctx, name):
     """Switch a power outlet on."""
-    return 0 if ctx.client.power_on(name) is True else 1
+    return _switch(ctx.client.power_on(name),
+                   f"failed to switch power outlet '{name}' on!")
 
 
 @power_group.command('off')
@@ -50,7 +57,8 @@ def power_on(ctx, name):
 @pass_context
 def power_off(ctx, name):
     """Switch a power outlet off."""
-    return 0 if ctx.client.power_off(name) is True else 1
+    return _switch(ctx.client.power_off(name),
+                   f"failed to switch power outlet '{name}' off!")
 
 
 @power_group.command('status')
@@ -72,4 +80,6 @@ def power_toggle(ctx, name):
     client.power_toggle(name)
     new_status = client.power_status(name)
     ctx.output.text(f"{previous_status} -> {new_status}")
-    return 0 if new_status != previous_status else 1
+    if new_status == previous_status:
+        raise CliError(f"failed to toggle power outlet '{name}'!")
+    return 0

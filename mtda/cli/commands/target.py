@@ -59,18 +59,24 @@ def lock_details(lock):
     return lock_until(now + lock['remaining'], lock['reason'], now)
 
 
+def _power(result, failure):
+    if result is not True:
+        raise CliError(failure)
+    return 0
+
+
 @target_group.command('on')
 @pass_context
 def target_on(ctx):
     """Power on the device."""
-    return 0 if ctx.client.target_on() is True else 1
+    return _power(ctx.client.target_on(), 'failed to power on the target!')
 
 
 @target_group.command('off')
 @pass_context
 def target_off(ctx):
     """Power off the device."""
-    return 0 if ctx.client.target_off() is True else 1
+    return _power(ctx.client.target_off(), 'failed to power off the target!')
 
 
 @target_group.command('reset')
@@ -79,10 +85,9 @@ def target_reset(ctx):
     """Power cycle the device."""
     client = ctx.client
     if client.target_status() != "OFF":
-        if client.target_off() is not True:
-            return 1
+        _power(client.target_off(), 'failed to power off the target!')
         time.sleep(5)
-    return 0 if client.target_on() is True else 1
+    return _power(client.target_on(), 'failed to power on the target!')
 
 
 @target_group.command('toggle')
@@ -93,7 +98,10 @@ def target_toggle(ctx):
     previous_status = client.target_status()
     client.target_toggle()
     new_status = client.target_status()
-    return 0 if new_status != previous_status else 1
+    if new_status == previous_status:
+        raise CliError(f'failed to toggle the target power (still '
+                       f'{new_status})!')
+    return 0
 
 
 def _status_text(status):
