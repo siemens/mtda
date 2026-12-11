@@ -150,6 +150,17 @@ class ProgressOutput(ScreenOutput):
                 sys.stdout.flush()
             return
 
+        # STORAGE <name> ABORTING [reason]: the write will not complete,
+        # the storage is being closed (its buffers flushed)
+        if self.image is not None and domain == CONSTS.EVENTS.STORAGE and \
+           len(info) > 2 and info[2] == CONSTS.STORAGE.ABORTING:
+            reason = " ".join(info[3:])
+            why = f" ({reason})" if reason and reason != "aborted" else ""
+            sys.stdout.write(f"\n{self.image}: aborting{why}, flushing "
+                             "storage...\n")
+            sys.stdout.flush()
+            return
+
         # STORAGE <name> WRITING <read> <total> <speed> <written>: a single
         # storage is written at a time
         if len(info) != 7 or self.image is None:

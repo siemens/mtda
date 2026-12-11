@@ -771,9 +771,11 @@ def test_failed_write(server, fake_nbd, monkeypatch):
     write = s.storage_begin_write(4, session=OWNER)
     assert end_of_write(write, b'data') == (False, 'disk full')
     assert s.storage_status()[1] is False
-    assert events[-2:] == ['default WRITING', 'default CORRUPTED disk full']
+    assert events[-3:] == ['default WRITING', 'default ABORTING disk full',
+                           'default CORRUPTED disk full']
     s.storage_end_write(write, session=OWNER)
     assert events.count('default CORRUPTED disk full') == 1
+    assert events.count('default ABORTING disk full') == 1
 
 
 def test_open_attaches_to_host(server, fake_nbd, monkeypatch):
@@ -810,7 +812,8 @@ def test_writer_ending_while_ended(server, fake_nbd, monkeypatch):
     go.set()
     ending.join(5)
     assert not ending.is_alive(), 'deadlock'
-    assert events == ['default WRITING', 'default CORRUPTED aborted']
+    assert events == ['default ABORTING aborted', 'default WRITING',
+                      'default CORRUPTED aborted']
 
 
 def test_aborted_write_not_initialized(server, fake_nbd, monkeypatch):
@@ -823,7 +826,53 @@ def test_aborted_write_not_initialized(server, fake_nbd, monkeypatch):
     events = storage_events(s)
     run_with_timeout(lambda: s.storage_end_write(write))
     assert s.storage_status()[1] is False
-    assert events == ['default WRITING', 'default CORRUPTED aborted']
+    assert events == ['default ABORTING aborted', 'default WRITING',
+                      'default CORRUPTED aborted']
+
+
+def test_aborting_published_before_close(server, fake_nbd, monkeypatch):
+    """ABORTING is published before the storage is closed (flushing it may
+    take long), the storage is reported as written until it was closed."""
+    s = server
+    writable(s, monkeypatch)
+    s.storage_to_host()
+    order = []
+
+    def close():
+        order.append(('close', s.storage_status()[1]))
+        return True
+    monkeypatch.setattr(s.storage_service.driver, 'close', close)
+    s.notify = lambda what, info: (
+        order.append(info.split()[1]) if what == CONSTS.EVENTS.STORAGE
+        and 'WRITING' not in info else None)
+    write = s.storage_begin_write(4, session=OWNER)
+    run_with_timeout(lambda: s.storage_end_write(write))
+    assert order == ['OPENED', 'ABORTING', ('close', True), 'CORRUPTED']
+    assert s.storage_status()[1] is False
+
+
+def test_power_on_publishes_aborting(server, fake_nbd, monkeypatch):
+    s = server
+    writable(s, monkeypatch)
+    s.storage_to_host()
+    write = s.storage_begin_write(4, session=OWNER)
+    events = storage_events(s)
+    assert run_with_timeout(lambda: s.target_on(session=OTHER)) is True
+    assert write.wait(0) == (False, 'aborted')
+    assert events.count('default ABORTING aborted') == 1
+    assert events.index('default ABORTING aborted') < \
+        events.index('default CORRUPTED aborted')
+
+
+def test_complete_write_not_aborting(server, fake_nbd, monkeypatch):
+    s = server
+    writable(s, monkeypatch)
+    s.storage_to_host()
+    events = storage_events(s)
+    write = s.storage_begin_write(4, session=OWNER)
+    assert end_of_write(write, b'data') == (True, None)
+    s.storage_end_write(write, session=OWNER)
+    assert not any('ABORTING' in e for e in events)
 
 
 def test_write_closed_when_writer_ends(server, fake_nbd, monkeypatch):

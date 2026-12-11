@@ -1252,6 +1252,7 @@ SPDX-License-Identifier: MIT
       // the HTML of the storage list last rendered
       let storageHtml = null;
       const STORAGE_LOCKED_TITLE = 'Storage cannot be used while the target is on';
+      const STORAGE_ABORTING_TITLE = 'Write aborted: the storage is being flushed and closed';
 
       // storages that cannot be hotplugged may only be used while the
       // target is OFF (powerStatus: see target_event())
@@ -1397,6 +1398,12 @@ SPDX-License-Identifier: MIT
             if (s.default) {
               storageDefault = s.name;
             }
+            const own = uploadDialogs[s.name] ? uploadDialogs[s.name].job : null;
+            if (s.writing && own && own.opened && !own.released) {
+              // our write (its OPENED may have been missed while the
+              // events were resubscribed)
+              own.sawOpened = true;
+            }
             if (s.writing && uploadStateLabel(s.name) === null) {
               remoteWrites[s.name] = remoteWrites[s.name] || { read: 0, total: 0 };
             } else if (!s.writing) {
@@ -1432,15 +1439,23 @@ SPDX-License-Identifier: MIT
 
       // Label of a storage written by one of our uploads, or null if the
       // storage is not ours: OPENING before the storage is open,
-      // WRITING NN% while data is sent and written, CLOSING once the job
-      // ended but the storage is not released yet.
+      // WRITING NN% while data is sent and written, ABORTING once the
+      // write will not complete (cancelled, failed or STORAGE ... ABORTING
+      // received) until the storage is released (its buffers flushed),
+      // CLOSING once the job ended but the storage is not released yet.
       function uploadStateLabel(name) {
         const job = uploadDialogs[name] ? uploadDialogs[name].job : null;
         if (!job) {
           return null;
         }
         if (job.finished) {
-          return (job.opened && !job.released) ? 'CLOSING' : null;
+          if (!job.opened || job.released) {
+            return null;
+          }
+          return job.aborting ? 'ABORTING' : 'CLOSING';
+        }
+        if (job.aborting) {
+          return 'ABORTING';
         }
         if (job.state === 'opening' || job.state === 'new') {
           return 'OPENING';
@@ -1451,10 +1466,19 @@ SPDX-License-Identifier: MIT
       // icon, color and label of the state of <st>
       function storageState(st) {
         const upload = uploadStateLabel(st.name);
+        if (upload === 'ABORTING') {
+          return { icon: 'hourglass_top', color: COLOR.red, label: upload, upload: true, aborting: true };
+        }
         if (upload) {
           return { icon: 'upload_file', color: COLOR.blue, label: upload, upload: true };
         }
         if (remoteWrites[st.name]) {
+          if (remoteWrites[st.name].aborting) {
+            // not ours (or our released write being flushed): the
+            // storage cannot be used until its end
+            return { icon: 'hourglass_top', color: COLOR.red, upload: true, remote: true,
+                     aborting: true, label: 'ABORTING' };
+          }
           const pct = writePercent(st.name);
           return {
             icon: 'downloading', color: COLOR.yellow, upload: true, remote: true,
@@ -1543,7 +1567,9 @@ SPDX-License-Identifier: MIT
               label = 'SWITCHING...';
             }
             let toggleTitle = 'Toggle storage';
-            if (s.remote) {
+            if (s.aborting) {
+              toggleTitle = STORAGE_ABORTING_TITLE;
+            } else if (s.remote) {
               toggleTitle = 'Storage is being written by another session';
             } else if (s.upload) {
               toggleTitle = 'Storage is being written';
@@ -1558,7 +1584,8 @@ SPDX-License-Identifier: MIT
             // is written or locked (the agent tells why otherwise); a
             // storage written by another session cannot be uploaded to
             const usable = !s.upload && !s.locked && !busy;
-            const changeTitle = s.remote ? 'Storage is being written by another session' :
+            const changeTitle = s.aborting ? STORAGE_ABORTING_TITLE :
+              s.remote ? 'Storage is being written by another session' :
               s.upload ? 'Storage is being written' : STORAGE_LOCKED_TITLE;
             const uploadTitle = s.remote ? changeTitle :
               runningJob(st.name) ? 'Show the running upload' : 'Upload image to ' + st.name;
@@ -1638,16 +1665,18 @@ SPDX-License-Identifier: MIT
       function storage_event(data) {
         // STORAGE <name> <status> [args...]: HOST and TARGET (location)
         // describe the state of the storage, the others actions on it
-        // (OPENED, WRITING, INITIALIZED, CORRUPTED). Whether a storage is
-        // locked is derived from its hotplug flag and the power status
-        // (see storageLocked()).
+        // (OPENED, WRITING, ABORTING, INITIALIZED, CORRUPTED). Whether a
+        // storage is locked is derived from its hotplug flag and the power
+        // status (see storageLocked()).
         // OPENED is informational only: the upload starts once our own
         // /storage-write socket reports the storage opened (see
         // UploadJob.start()), as the session published with OPENED
         // carries the key_id and not the raw key, so it cannot be matched
         // with our session.
-        // Write progress (WRITING) and the end of a write (INITIALIZED,
-        // CORRUPTED) go to the running UploadJob of that storage (several
+        // Write progress (WRITING), the announce of a write that will not
+        // complete (ABORTING: the storage is being closed, its buffers
+        // flushed) and the end of a write (INITIALIZED, CORRUPTED) go to
+        // the UploadJob of that storage (several
         // storages may be written at once); without one, the write is
         // of another session (CLI, other browser) and is tracked in
         // remoteWrites to be shown in the Storages tile.
@@ -1670,9 +1699,22 @@ SPDX-License-Identifier: MIT
         // our upload, from opening until the storage is released (late
         // events of it must not show as a write of another session)
         const ours = uploadStateLabel(name) !== null;
-        const job = runningJob(name);
+        // the write of our upload: from the storage opened for it until it
+        // is released. The events before (e.g. the end of the previous
+        // write while ours waits for the storage) are not of our write
+        const own = uploadDialogs[name] ? uploadDialogs[name].job : null;
+        const mine = !!(own && own.opened && !own.released);
+        const job = (mine && !own.finished) ? own : null;
+        // the end of a write is ours once our OPENED was received: the
+        // storage cannot be opened by another session while ours opens it,
+        // the agent publishes the end of the previous write before it
+        const ended = (mine && own.sawOpened) ? job : null;
         switch (event) {
           case 'OPENED':
+            if (own && !own.finished && !own.sawOpened &&
+                (own.state === 'opening' || own.opened)) {
+              own.sawOpened = true;
+            }
             if (!ours) {
               remoteWrites[name] = { read: 0, total: 0 };
               renderStorageList();
@@ -1680,26 +1722,44 @@ SPDX-License-Identifier: MIT
             break;
           case 'WRITING':
             // WRITING <received> <size> <speed> <written>
-            if (job) {
-              job.onProgress(Number(args[0]), Number(args[2]));
-            } else if (!ours) {
+            if (ended) {
+              ended.onProgress(Number(args[0]), Number(args[2]));
+            } else if (!mine && (!ours || remoteWrites[name])) {
               const read = Number(args[0]);
               const total = Number(args[1]);
-              remoteWrites[name] = {
+              const prev = remoteWrites[name] || {};
+              remoteWrites[name] = Object.assign({}, prev, {
                 read: isNaN(read) ? 0 : read,
                 total: isNaN(total) ? 0 : total
-              };
+              });
+              renderStorageList();
+            }
+            break;
+          case 'ABORTING':
+            // ABORTING [reason]: the storage is closed (flushed) until
+            // CORRUPTED
+            if (mine && own.sawOpened) {
+              own.onAborting(args.join(' '));
+            } else {
+              // our write may have been released already (the server
+              // does not wait for the agent to close the storage)
+              const released = !!(own && own.opened && own.released && !remoteWrites[name]);
+              remoteWrites[name] = Object.assign({ read: 0, total: 0, own: released },
+                                                 remoteWrites[name], { aborting: true });
               renderStorageList();
             }
             break;
           case 'CORRUPTED':
           case 'INITIALIZED':
-            if (job) {
-              job.onEnd(event === 'INITIALIZED', args.join(' '));
-            } else if (remoteWrites[name]) {
+            if (ended) {
+              ended.onEnd(event === 'INITIALIZED', args.join(' '));
+            } else if (!(mine && own.sawOpened) && remoteWrites[name]) {
+              const remote = remoteWrites[name];
               delete remoteWrites[name];
               renderStorageList();
-              if (event === 'INITIALIZED') {
+              if (remote.own) {
+                // the end of our cancelled write: its outcome was shown
+              } else if (event === 'INITIALIZED') {
                 toast(`${name}: image written`, true);
               } else {
                 toast(`${name}: write failed` + (args.length ? `: ${args.join(' ')}` : ''));
@@ -1708,9 +1768,12 @@ SPDX-License-Identifier: MIT
             break;
           default:
             // HOST / TARGET: the location changed (a storage is not
-            // switched while it is written)
+            // switched while it is written); the location sent along the
+            // storage list (same location) leaves its write as is
+            if (storages[name].status !== event) {
+              delete remoteWrites[name];
+            }
             storages[name].status = event;
-            delete remoteWrites[name];
             renderStorageList();
             break;
         }
@@ -1958,6 +2021,11 @@ SPDX-License-Identifier: MIT
           this.size = file.size;
           this.stopped = false;
           this.finished = false;
+          // the write will not complete: the storage is being closed
+          // (see onAborting(), finish())
+          this.aborting = false;
+          // our OPENED event was received (see storage_event())
+          this.sawOpened = false;
           this.waiter = null;
           this.chart = null;
           this.series = null;
@@ -1993,6 +2061,8 @@ SPDX-License-Identifier: MIT
           window.addEventListener('beforeunload', uploadBeforeUnload);
 
           this.setPercent(0);
+          this.win.el('xfer-progress').style.stroke = COLOR.blue;
+          this.win.el('upload-cancel').disabled = false;
           this.win.showView('progress');
           this.state = 'opening';
           this.setStatus('Opening…');
@@ -2218,6 +2288,26 @@ SPDX-License-Identifier: MIT
           renderStorageList();
         }
 
+        // STORAGE <name> ABORTING [reason] of our storage: the write will
+        // not complete, the agent closes the storage (flushing its
+        // buffers may take a while) before CORRUPTED is sent
+        onAborting(reason) {
+          const why = (reason && reason !== 'aborted') ? `: ${reason}` : '';
+          this.markAborting(`Aborting${why}… (flushing storage)`);
+        }
+
+        // show that the write will not complete and the storage is being
+        // closed (once, the first text is kept)
+        markAborting(text) {
+          if (!this.aborting) {
+            this.aborting = true;
+            this.setStatus(text);
+            this.win.el('upload-cancel').disabled = true;
+            this.win.el('xfer-progress').style.stroke = COLOR.red;
+          }
+          renderStorageList();
+        }
+
         // INITIALIZED (ok) or CORRUPTED of our storage
         onEnd(ok, reason) {
           if (ok) {
@@ -2276,8 +2366,15 @@ SPDX-License-Identifier: MIT
             this.chart = null;
           }
           if (this.opened) {
-            this.setStatus('Closing…');
-            renderStorageList();
+            if (result !== 'done') {
+              // the agent aborts the write once asked to release the
+              // storage: shown at once, before its ABORTING arrives
+              this.markAborting('Aborting… (flushing storage)');
+            } else {
+              this.setStatus('Closing…');
+              this.win.el('upload-cancel').disabled = true;
+              renderStorageList();
+            }
             await this.closeStorage();
           } else if (this.ws) {
             // still opening: the server releases the storage if it gets

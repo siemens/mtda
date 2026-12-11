@@ -974,6 +974,10 @@ The other events describe actions:
 * ``STORAGE <name> WRITING <read> <total> <speed> <written>``: progress of
   the write of an image (the last one is sent before ``INITIALIZED`` or
   ``CORRUPTED``).
+* ``STORAGE <name> ABORTING [reason]``: the write of an image will not
+  complete (cancelled by its client, the storage taken by the agent or the
+  write failed): the storage is being closed, which may take a while as its
+  buffers are flushed, ``CORRUPTED [reason]`` follows once it was closed.
 * ``SESSION ACTIVE|INACTIVE <session>``: a session appeared or was idle for
   the ``session`` timeout, ``SESSION RUNNING`` is sent periodically while
   sessions are active and ``SESSION NONE`` once the last one is gone.

@@ -102,6 +102,9 @@ class ImageWrite:
         self.ok = None
         self.reason = None
         self.written = 0
+        # ABORTING was published for this write (see
+        # StorageService._publish_abort())
+        self.aborting = False
 
     def push(self, data):
         """Write data (bytes) to the image, an empty chunk is ignored
@@ -144,7 +147,8 @@ class StorageService(InstanceService):
     ("<name>" for [storage.<name>], "default" for the default storage): swaps it
     between the host and the target, lets sessions use it (write images
     to it, mount it, export it, copy files...) and publishes its events
-    (STORAGE <name> HOST|TARGET, OPENED, WRITING, INITIALIZED/CORRUPTED).
+    (STORAGE <name> HOST|TARGET, OPENED, WRITING, ABORTING,
+    INITIALIZED/CORRUPTED).
 
     The storage has no holder and is not locked: the agent does not
     arbitrate its use between sessions. Sessions wanting exclusive use of
@@ -414,15 +418,29 @@ class StorageService(InstanceService):
         (its outcome recorded, see ImageWrite.wait()) and publishes
         INITIALIZED if ok, CORRUPTED [reason] otherwise, once the storage
         was closed: the image is on the medium once INITIALIZED is
-        received. Never waits for the writer (the storage may be being
+        received. A failed write is announced with ABORTING [reason]
+        before the storage is closed (which may take long: the buffers
+        are flushed). Never waits for the writer (the storage may be being
         closed, waiting for it)."""
         with self._write_lock:
             # with the lock held: published before the OPENED of a write
             # waiting for the storage
             if self._write is not None:
+                if not ok:
+                    self._publish_abort(self._write, reason)
                 self._release_write(ok, reason, publish=True)
             else:
                 self._publish_end(ok, reason)
+
+    def _publish_abort(self, write, reason=None):
+        """Publish ABORTING [reason] once for write (with _write_lock
+        held): it will not complete, the storage is about to be closed."""
+        if write.aborting:
+            return
+        write.aborting = True
+        self.debug(1, f"image write to {self.what()} aborting"
+                      + (f": {reason}" if reason else ""))
+        self.event(CONSTS.STORAGE.ABORTING, reason or "")
 
     def _publish_end(self, ok, reason=None):
         if ok:
@@ -437,11 +455,13 @@ class StorageService(InstanceService):
         """End the current write (with _write_lock held): the storage is
         closed, its bmap reset, the end of the write published if publish
         and the outcome recorded on the write (after the event: the
-        caller waiting for it sees it published). Returns whether the
+        caller waiting for it sees it published). The write stays current
+        (see status()) until the storage was closed. Returns whether the
         driver was closed."""
-        write, self._write = self._write, None
+        write = self._write
         result = self._close_medium()
         self._reset_bmap()
+        self._write = None
         if ok and not result:
             # the image may not be on the medium
             ok, reason = False, 'storage could not be closed'
@@ -483,6 +503,9 @@ class StorageService(InstanceService):
                     return self._release_write(False, 'aborted')
                 return self._close_medium()
         while True:
+            with self._write_lock:
+                if self._write is not None and self.writer.writing:
+                    self._publish_abort(self._write, 'aborted')
             # without the lock: the writer may end the write meanwhile
             self.writer.stop()
             with self._write_lock:
@@ -864,6 +887,10 @@ class StorageService(InstanceService):
         with self._write_lock:
             current = self._write is write
             if current and self.writer is not None:
+                if self.writer.writing:
+                    # announced before the writer ends and the storage is
+                    # closed (both may take long)
+                    self._publish_abort(write, 'aborted')
                 # the end of the image received from now on is not taken
                 # for a complete write: the writer ends at once (or once
                 # it wrote the chunk it is writing), a producer blocked in
@@ -894,7 +921,9 @@ class StorageService(InstanceService):
             self.debug(4, "storage.status(): no shared storage device")
             result = CONSTS.STORAGE.UNKNOWN, False, 0
         else:
-            writing = self.writer is not None and self.writer.writing
+            # still writing while an ended write closes the storage
+            writing = (self.writer is not None and self.writer.writing) \
+                or self._write is not None
             result = (self.location, writing, self.writer.written)
 
         self.debug(3, f"storage.status(): {str(result)}")
