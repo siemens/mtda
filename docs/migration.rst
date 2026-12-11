@@ -265,7 +265,7 @@ Python API, scripts and events
   ``StorageOpen``, ``StorageWrite``, ``StorageCompression``,
   ``StorageBmapDict``, ``StorageFlush`` and ``StorageClose`` calls (and
   the matching ``storage_*`` methods of ``mtda.server.Server``). The
-  compression (a ``CONSTS.IMAGE`` value) and the bmap are given when the
+  compression (a ``CONSTS.IMAGE`` value) and the ``bmap`` are given when the
   storage is opened and only apply to that write. Opening fails with the
   error of the call (e.g. the storage is already being written, the
   target is on, the target is locked by another key) before any data is
@@ -302,7 +302,7 @@ Web UI
 
 * The ``/storage-open`` and ``/storage-close`` REST endpoints were removed,
   images are written over the ``/storage-write`` WebSocket.
-* The bmap set with ``/storage-set-bmap`` is no longer a setting of the
+* The ``bmap`` set with ``/storage-set-bmap`` is no longer a setting of the
   storage: it is kept by ``mtda-www`` for the next ``/storage-write``
   WebSocket of the same session to the same storage, and written along
   that image only.
