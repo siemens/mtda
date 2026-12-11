@@ -641,41 +641,36 @@ class VideoWebSocketHandler(tornado.websocket.WebSocketHandler):
 
 
 @remote_call
-def _storage_compression(mtda, compr, session, name=None):
-    return mtda.storage_compression(compr, session=session, name=name)
-
-
-@remote_call
-def _storage_open(mtda, size, session, name=None):
-    return mtda.storage_open(size, session=session, name=name)
-
-
-@remote_call
-def _storage_close(mtda, session, name=None):
-    return mtda.storage_close(session=session, name=name)
+def _storage_write(mtda, size, compression, session, name=None):
+    return mtda.storage_write(size, name=name, compression=compression,
+                              session=session)
 
 
 class StorageWriteHandler(tornado.websocket.WebSocketHandler):
-    """Write of an image to a storage, one WebSocket per write.
+    """Write of an image to a storage, one WebSocket per write, backed by
+    one StorageWriteImage call (Client.storage_write()).
 
     Arguments: session (required), name (storage, the default one if
-    missing), file (its extension gives the compression) and size (bytes).
+    missing), file (its extension gives the compression, raw if missing)
+    and size (bytes).
 
     Opening the socket opens the storage: {"opened": true} is sent, or
     {"error": str, "lock"?: {...}} (as the result of the REST handlers)
     and the socket is closed. Binary frames are then the data of the image
-    and an empty one ends it. The text {"close": true} releases the
-    storage, {"closed": true} is sent and the socket closed. The storage
-    is otherwise released once the socket is closed (e.g. lost); if the
-    data were not ended, after releasing it, so that the truncated image
-    is not taken as a complete write.
+    and an empty one ends it (the agent then completes the write; its
+    outcome is reported by the storage events). The text {"close": true}
+    releases the storage: once the write completed if the image was
+    ended, the write is aborted otherwise; {"closed": true} is sent and
+    the socket closed. If the socket is closed (e.g. lost) before the
+    write completed, the write is aborted and the storage released at
+    once, so that a truncated image is never taken as a complete write.
 
     The data are sent from a thread of this socket (in order, without
     blocking the IOLoop or using the executor of the REST handlers), one
     frame at a time (the next one is not read until it was sent)."""
 
-    _data = None
-    _ended = False
+    _upload = None
+    _finishing = None
     _released = False
     _closed = False
     _executor = None
@@ -705,8 +700,8 @@ class StorageWriteHandler(tornado.websocket.WebSocketHandler):
             size = 0
         self._executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=1, thread_name_prefix='www-storage-write')
-        self._data = None
-        self._ended = False
+        self._upload = None
+        self._finishing = None
         self._released = False
         if not self._sid:
             self._write({"error": "missing session"})
@@ -714,14 +709,12 @@ class StorageWriteHandler(tornado.websocket.WebSocketHandler):
             return
         logger.debug(f"www.storage-write.open(name={self._name}, "
                      f"file={file}, size={size})")
+        compression = Compression.from_extension(file) if file else None
         try:
-            if file:
-                await self.blocking_call(_storage_compression,
-                                         Compression.from_extension(file),
-                                         session=self._sid, name=self._name)
-            data = await self.blocking_call(_storage_open, size,
-                                            session=self._sid,
-                                            name=self._name)
+            upload = await self.blocking_call(_storage_write, size,
+                                              compression=compression,
+                                              session=self._sid,
+                                              name=self._name)
         except grpc.RpcError as e:
             self._write(rpc_error_response(e)[1])
             self.close()
@@ -731,7 +724,7 @@ class StorageWriteHandler(tornado.websocket.WebSocketHandler):
             self._write({"error": str(e)})
             self.close()
             return
-        self._data = data
+        self._upload = upload
         if self._closed:
             # lost while opening
             await self._release()
@@ -740,13 +733,20 @@ class StorageWriteHandler(tornado.websocket.WebSocketHandler):
 
     async def on_message(self, message):
         if isinstance(message, bytes):
-            if self._data is None or self._ended or self._released:
+            if (self._upload is None or self._finishing is not None
+                    or self._released):
                 return
+            loop = asyncio.get_running_loop()
             if not message:
-                self._ended = True
+                # end of the image: wait for the end of the write without
+                # holding the next messages (e.g. {"close": true})
+                self._finishing = loop.run_in_executor(
+                    self._executor, self._upload.finish)
+                self._finishing.add_done_callback(self._log_result)
+                return
             try:
-                await asyncio.get_running_loop().run_in_executor(
-                    self._executor, self._data.send, message)
+                await loop.run_in_executor(
+                    self._executor, self._upload.send, message)
             except Exception as e:
                 logger.warning(f"write to storage {self._name} failed: {e}")
                 self._write({"error": str(e)})
@@ -758,31 +758,42 @@ class StorageWriteHandler(tornado.websocket.WebSocketHandler):
         except ValueError:
             data = None
         if isinstance(data, dict) and data.get('close') is True:
+            if self._finishing is not None:
+                # the image was ended: let the write complete
+                try:
+                    await self._finishing
+                except Exception:
+                    pass  # logged by _log_result()
             await self._release()
             self._write({"closed": True})
             self.close()
         else:
             logger.debug(f"www.storage-write: ignored message {message!r}")
 
+    def _log_result(self, future):
+        """Log the outcome of the write (the browser learns it from the
+        storage events)."""
+        if future.cancelled():
+            return
+        e = future.exception()
+        if e is None:
+            logger.debug(f"www.storage-write: {future.result()} bytes "
+                         f"written to storage {self._name}")
+        else:
+            logger.warning(f"write to storage {self._name} failed: {e}")
+
     async def _release(self):
-        """Release the storage (once)."""
-        if self._released or self._data is None:
+        """Release the storage (once): the write is aborted unless it
+        completed."""
+        if self._released or self._upload is None:
             return
         self._released = True
-        try:
-            await self.blocking_call(_storage_close, session=self._sid,
-                                     name=self._name)
-        except Exception as e:
-            logger.warning(f"cannot close storage {self._name}: {e}")
-        if not self._ended:
-            # let the StorageWrite stream end (the agent drops the data
-            # once the storage was closed)
-            self._ended = True
+        if not self._upload.finished:
             try:
-                await asyncio.get_running_loop().run_in_executor(
-                    self._executor, self._data.send, b'')
+                self._upload.cancel()
             except Exception as e:
-                logger.debug(f"end of storage {self._name} stream: {e}")
+                logger.warning(f"cannot cancel write to storage "
+                               f"{self._name}: {e}")
         self._executor.shutdown(wait=False)
 
     def on_close(self):
