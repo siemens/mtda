@@ -737,12 +737,14 @@ def test_image_sync_failure(tmp_path, monkeypatch):
 
 
 def test_image_sync_counter_reset_on_open(tmp_path, syncs):
+    from mtda.storage.medium import Medium
     driver = _image_driver(tmp_path, 64, {'sync-interval': '8B'})
     driver.write(b'123456')
     driver.handle.close()
     driver.handle = None
     driver.file = str(tmp_path / 'medium')
     driver._rollback = False
+    driver._write_medium = lambda: Medium(driver.file, 'raw')
     driver.ctx.debug = lambda level, msg: None
     assert driver._open() is True
     driver.write(b'1234')
