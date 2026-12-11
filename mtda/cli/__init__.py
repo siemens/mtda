@@ -28,9 +28,18 @@ PROG_NAME = 'mtda-cli'
 COMPLETE_VAR = '_MTDA_CLI_COMPLETE'
 
 
+def _check_remote(ctx, param, value):
+    # "-r --ssh=HOST" would take the next option as the agent host
+    if value is not None and value.startswith('-'):
+        raise click.BadParameter(
+            f"'{value}' looks like an option, -r needs a HOST")
+    return value
+
+
 @click.group(cls=MtdaGroup, invoke_without_command=True,
              context_settings={'help_option_names': ['-h', '--help']})
 @click.option('-r', '--remote', metavar='HOST', default=None,
+              callback=_check_remote,
               help='Agent to connect to: host, host:port, mtda://host[:port] '
                    'or mtdas://host[:port] to connect over TLS (e.g. through '
                    'a Traefik mTLS front-end, see docs/hardening.rst)')
@@ -43,9 +52,10 @@ COMPLETE_VAR = '_MTDA_CLI_COMPLETE'
                    'status, see their help)')
 @click.option('--ssh', 'ssh_flag', cls=OptionalValueOption, is_flag=True,
               default=False, metavar='HOST',
-              help='Connect through an SSH tunnel to HOST (ssh syntax: '
-                   '[user@]host or a ~/.ssh/config alias, attached with =); '
-                   'without HOST, to the ssh-host setting of [remote]')
+              help='Experimental: connect to the agent through an SSH tunnel '
+                   'to HOST (ssh syntax: [user@]host or a ~/.ssh/config '
+                   'alias, attached with =); without HOST, to the ssh-host '
+                   'setting of [remote]')
 @click.option('--ssh-host', 'ssh_host', metavar='HOST', default=None,
               hidden=True)
 @click.option('--debug', 'debug_flag', cls=OptionalValueOption,

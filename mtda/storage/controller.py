@@ -91,6 +91,11 @@ class StorageController(Subsystem, kind='storage'):
         """ Attach the shared storage device to the host"""
         return False
 
+    def force_to_host(self):
+        """ Attach the shared storage device to the host once the target
+        is off, even if the target did not release it"""
+        return self.to_host()
+
     @abc.abstractmethod
     def to_target(self):
         """ Attach the shared storage device to the target"""

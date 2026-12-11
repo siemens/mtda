@@ -75,7 +75,7 @@ class MOUSE:
     MAX_Y = 32767
 
 
-DEFAULT_INSTANCE = "primary"
+DEFAULT_INSTANCE = "default"
 
 
 class POWER:
@@ -92,14 +92,14 @@ class RPC:
 class SSH:
     # OpenSSH client used for the tunnels to the agent
     COMMAND = 'ssh'
-    # address the local end of the tunnels is bound to
-    LOOPBACK = '127.0.0.1'
     # seconds given to ssh to set up a tunnel (covers password prompts)
     TIMEOUT = 60
-    # seconds given to ssh to stop before it gets killed
-    STOP_TIMEOUT = 5
-    # attempts with another local port when the one picked was taken
-    PORT_RETRIES = 3
+    # seconds given to the socket of a tunnel to accept a connection when
+    # checking whether it is open
+    CONNECT_TIMEOUT = 1
+    # seconds given to the ssh commands sent to the control socket of a
+    # tunnel (forward, exit) before they get killed
+    CONTROL_TIMEOUT = 5
     # seconds given to the agent to answer through a new tunnel (see
     # mtda.ssh.SshTunnel, without TLS)
     PROBE_TIMEOUT = 10
@@ -160,6 +160,7 @@ class STORAGE:
     ON_TARGET = "TARGET"
     OPENED = "OPENED"
     WRITING = "WRITING"
+    ABORTING = "ABORTING"
     CORRUPTED = "CORRUPTED"
     INITIALIZED = "INITIALIZED"
     UNKNOWN = "???"
@@ -170,14 +171,16 @@ class STORAGE:
     BUSY_TIMEOUT = 10
     # runtime files (NBD sockets...)
     RUN_DIR = "/run/mtda"
-    # name of the storage configured in [storage]
+    # name of the storage configured in [storage.default]
     DEFAULT = DEFAULT_INSTANCE
 
 
 def storage_suffix(name):
     """Suffix of the host resources (NBD socket, mount point, QMP
     socket...) of the name storage: none for the default storage."""
-    return '' if name in (None, STORAGE.DEFAULT, 'primary', 'storage') else f'-{name}'
+    if name in (None, STORAGE.DEFAULT, 'storage'):
+        return ''
+    return f'-{name}'
 
 
 class USB:
@@ -193,8 +196,12 @@ class WRITER:
     HIGH_WATER_MARK = 16*1024**2
     RECV_RETRIES = 5
     RECV_TIMEOUT = 5
+    PUSH_TIMEOUT = 1
     SEND_BACKOFF_BASE = 0.1
     SEND_MAX_WAIT = 10
     READ_SIZE = 512*1024
     WRITE_SIZE = 512*1024
     NOTIFY_SECONDS = 1
+    # bytes written (or skipped) to an image between two syncs of the
+    # medium (storage setting sync-interval, 0 disables)
+    SYNC_INTERVAL = 64*1024**2

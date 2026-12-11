@@ -48,12 +48,12 @@ bauds.
 The following blocks may be added to the MTDA configuration file used by the
 agent to enable the functions listed above::
 
-    [console]
+    [console.default]
     driver=usbf
 
-    [storage]
+    [storage.default]
     driver=usbf
-    file=/dev/sda
+    device=/dev/sda
 
     [keyboard]
     driver=hid

@@ -94,7 +94,18 @@ def load_config_files(config_files=None, defaults=None):
     files = [os.fsdecode(f) for f in config_files]
 
     parser = configparser.ConfigParser()
-    read = parser.read(files)
+    read = []
+    for path in files:
+        if not os.path.exists(path):
+            continue
+        # unlike ConfigParser.read(), do not skip files that cannot be read
+        try:
+            with open(path) as f:
+                parser.read_file(f, source=path)
+        except OSError as e:
+            raise RuntimeError(f"configuration file {path} exists but "
+                               f"cannot be read: {e.strerror or e}") from e
+        read.append(path)
     return LoadedConfig(parser, source, files, read)
 
 

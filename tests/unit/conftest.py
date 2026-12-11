@@ -177,6 +177,8 @@ class FakeStorage(Subsystem):
         self.format = 'raw'
         self.cow = False
         self.calls = []
+        # the bmap set with setBmap()
+        self.bmap = None
 
     def configure(self, conf):
         pass
@@ -196,8 +198,17 @@ class FakeStorage(Subsystem):
     def close(self):
         return True
 
+    def setBmap(self, bmapDict):
+        self.bmap = bmapDict
+        return False
+
     def to_host(self):
         self.calls.append('to_host')
+        self.mode = CONSTS.STORAGE.ON_HOST
+        return True
+
+    def force_to_host(self):
+        self.calls.append('force_to_host')
         self.mode = CONSTS.STORAGE.ON_HOST
         return True
 
@@ -424,7 +435,7 @@ def lock_target(server, owner, seconds=600, reason=None):
     return True
 
 
-def attach_console(server, name='primary'):
+def attach_console(server, name='default'):
     """Add a fake console driver and its service, with a FakeLogger, to
     a started server (so no real logger is created) and return the
     service."""
@@ -437,7 +448,7 @@ def attach_console(server, name='primary'):
     return service
 
 
-def attach_storage(server, driver, name='primary'):
+def attach_storage(server, driver, name='default'):
     """Add a storage driver and its service to a configured server (as if
     configured in [storage] or [storage.<name>]) and return the service."""
     from mtda.services.storage import StorageService
@@ -722,6 +733,11 @@ class UsbStorage(UsbFunction, FakeStorage):
             return False
         return super().to_host()
 
+    def force_to_host(self):
+        if self.usb.set_medium(False, force=True) is not True:
+            return False
+        return super().force_to_host()
+
     def to_target(self):
         if self.usb.set_medium(True) is not True:
             return False
@@ -742,17 +758,27 @@ def _fake_gadget(gadget, log, installs=True):
 
 
 def run_with_timeout(func, timeout=5):
-    """Run func in a thread, fail instead of hanging on a deadlock."""
+    """Run func in a thread, fail instead of hanging on a deadlock (what
+    func raises is raised)."""
     result = []
-    thread = threading.Thread(target=lambda: result.append(func()),
-                              daemon=True)
+    errors = []
+
+    def run():
+        try:
+            result.append(func())
+        except BaseException as e:
+            errors.append(e)
+
+    thread = threading.Thread(target=run, daemon=True)
     thread.start()
     thread.join(timeout)
     assert not thread.is_alive(), 'deadlock'
+    if errors:
+        raise errors[0]
     return result[0]
 
 
-def make_storage_server(make_server, power=True, names=('primary',)):
+def make_storage_server(make_server, power=True, names=('default',)):
     s = make_server()
     if power:
         fake_backend(s)

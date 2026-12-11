@@ -89,12 +89,66 @@ class CopySource:
         self.close()
 
 
+class ImageWrite:
+    """An image being written to a storage for session (see
+    StorageService.begin_write()): its data is pushed to the stream of
+    the writer, done is set once the write ended (ok, reason: why it
+    failed, written: the bytes processed by the writer)."""
+
+    def __init__(self, session, stream=None):
+        self.session = session
+        self.stream = stream
+        self.done = threading.Event()
+        self.ok = None
+        self.reason = None
+        self.written = 0
+        # ABORTING was published for this write (see
+        # StorageService._publish_abort())
+        self.aborting = False
+
+    def push(self, data):
+        """Write data (bytes) to the image, an empty chunk is ignored
+        (see end()). Blocks while the writer is behind, raises OSError
+        once the write ended."""
+        if not data:
+            return
+        self._push(data)
+
+    def end(self):
+        """The image is complete: the writer ends once it wrote what was
+        pushed (see wait()). Raises OSError if the write already ended."""
+        self._push(b'')
+
+    def _push(self, data):
+        if self.done.is_set() or self.stream is None:
+            raise OSError('image write ended')
+        self.stream.push(data)
+
+    def wait(self, timeout=None):
+        """Wait for the end of the write: returns (ok, reason), None if it
+        did not end within timeout seconds."""
+        if not self.done.wait(timeout):
+            return None
+        return self.ok, self.reason
+
+    def _finish(self, ok, reason=None, written=None):
+        """Record the end of the write (the first one only)."""
+        if self.done.is_set():
+            return
+        self.ok = bool(ok)
+        self.reason = None if ok else (reason or None)
+        if written is not None:
+            self.written = written
+        self.done.set()
+
+
 class StorageService(InstanceService):
     """A shared storage device, named after its configuration section
-    ("storage" for [storage], "<name>" for [storage.<name>]): swaps it
+    ("<name>" for [storage.<name>], "default" for the default storage): swaps it
     between the host and the target, lets sessions use it (write images
     to it, mount it, export it, copy files...) and publishes its events
-    (STORAGE <name> HOST|TARGET, OPENED, WRITING, INITIALIZED/CORRUPTED).
+    (STORAGE <name> HOST|TARGET, OPENED, WRITING, ABORTING,
+    INITIALIZED/CORRUPTED).
 
     The storage has no holder and is not locked: the agent does not
     arbitrate its use between sessions. Sessions wanting exclusive use of
@@ -103,17 +157,30 @@ class StorageService(InstanceService):
     their exports included. Sessions using the storage concurrently get
     concurrent driver calls.
 
-    A storage that cannot be hotplugged (see the "hotplug" setting) may
-    only be used while the target is off: its operations fail otherwise
-    (see _check_power()). It is attached to the target before the target
-    is powered on: the mount of the agent is then unmounted and the write
-    of an image stopped, exports and copies in progress break. A storage
+    A storage following the target (see the "follow" setting, the
+    default) is attached to the target before the target is powered on
+    and switched back to the host after it was powered off (by MTDA, but
+    not by the power off of the start of the agent); a storage not
+    following it is left where it is. A storage that cannot be hotplugged
+    (see the "hotplug" setting) may only be used while the target is off:
+    its operations fail otherwise (see _check_power()), the mount of the
+    agent is unmounted and the write of an image stopped before the
+    target is powered on, exports and copies in progress break. A storage
     that can be hotplugged may always be used.
 
     The partitions mounted on the agent (mount()) are shared by all the
     sessions, unmount() unmounts them. An export lives as long as its
     tunnel (see ExportTunnel). The service records where the storage is
-    attached (location: ON_HOST, ON_TARGET or UNKNOWN)."""
+    attached (location: ON_HOST, ON_TARGET or UNKNOWN).
+
+    The service owns the write of an image: begin_write() starts it for
+    its caller (an ImageWrite, for the StorageWriteImage call of a client:
+    the write lives as long as the call), it ends when the writer ends
+    (the end of the image was written, the write failed or nothing was
+    received for too long), when its caller ends it (end_write(), aborted
+    if not complete) or when the storage is taken from it (the stop of
+    the agent, the storage given to the target): the storage is then
+    closed."""
 
     kind = 'storage'
     event_kind = CONSTS.EVENTS.STORAGE
@@ -125,13 +192,19 @@ class StorageService(InstanceService):
         self._location = CONSTS.STORAGE.UNKNOWN
         self.writer = None
         self._hotplug = None
+        self._follow = True
+        # whether the target was powered on or off by the agent since it
+        # started: the power off of its start leaves the storage as is
+        self._powered = False
         # the partitions mounted on the agent (an AgentMount), None if not
         # mounted: _mount_lock keeps two mount() calls from attaching the
         # storage twice
         self._mount = None
         self._mount_lock = threading.Lock()
-        # whether the storage was opened to write an image (until closed)
-        self._opened = False
+        # the image being written (an ImageWrite) until the write ended or
+        # the storage was closed: _write_lock serializes its start and end
+        self._write = None
+        self._write_lock = threading.Lock()
         if self.driver is not None:
             # progress of the writes of the driver
             self.driver.on_write = self.notify_write
@@ -152,9 +225,13 @@ class StorageService(InstanceService):
 
     def load_config(self, parser):
         self._hotplug = None
+        self._follow = True
         if self.driver is None:
             return
         self.debug(3, "storage.load_config()")
+
+        self._follow = parser.getboolean(self.section, 'follow',
+                                         fallback=True)
 
         # may only enable hotplugging if the driver supports it
         hotplug = parser.getboolean(self.section, 'hotplug', fallback=None)
@@ -169,6 +246,7 @@ class StorageService(InstanceService):
         self.writer = AsyncImageWriter(self.server, self.driver, service=self)
 
     def start(self):
+        self._powered = False
         if self.driver is not None:
             status = self.driver.status()
             if status in (CONSTS.STORAGE.ON_HOST, CONSTS.STORAGE.ON_TARGET):
@@ -197,6 +275,12 @@ class StorageService(InstanceService):
         return (self.driver.supports_hotplug() is True and
                 self.driver.hotplug_by_default() is True)
 
+    def follow(self):
+        """Whether the storage follows the target: attached to it before
+        it is powered on, switched back to the host after it was powered
+        off."""
+        return self._follow
+
     def _check_power(self):
         """Raise RuntimeError if the storage may not be used: there is no
         storage device or it cannot be hotplugged and the target is not
@@ -220,18 +304,43 @@ class StorageService(InstanceService):
         super().before_target_start()
 
     def _attach_before_start(self):
-        """A storage that cannot be hotplugged is given to the target: its
-        mount on the agent is unmounted, the write of an image stopped.
-        Raises PowerError if it could not be attached to the target."""
-        if self.driver is None or self.hotplug():
+        """Prepare the storage for the power on of the target: one that
+        cannot be hotplugged is released by the agent (its mount unmounted,
+        the write of an image stopped), one following the target is
+        attached to it, others are left where they are. Raises PowerError
+        if it could not be attached to the target."""
+        if self.driver is None:
             return
-        self.unmount()
-        self._close_driver()
-        if self.location == CONSTS.STORAGE.ON_TARGET:
+        if not self.hotplug():
+            self.unmount()
+            self._close_driver()
+        if not self.follow() or self.location == CONSTS.STORAGE.ON_TARGET:
             return
         if self._attach_to(CONSTS.STORAGE.ON_TARGET) is not True:
             raise PowerError(f'cannot power on: shared {self.what()} could '
                              'not be attached to the target')
+
+    def after_target_stop(self):
+        self._detach_after_stop()
+        super().after_target_stop()
+
+    def _detach_after_stop(self):
+        """Switch a storage following the target back to the host once the
+        target was powered off (not by the start of the agent: the storage
+        is left where it was found), even if the target did not release
+        it. Raises PowerError if it could not be."""
+        if self.driver is None or not self.follow() or not self._powered:
+            return
+        if self.location == CONSTS.STORAGE.ON_HOST:
+            return
+        if self._attach_to(CONSTS.STORAGE.ON_HOST, force=True) is not True:
+            raise PowerError(f'shared {self.what()} could not be switched '
+                             'back to the host')
+
+    def target_changed(self, status):
+        # the power on or off by the agent ended (its start included)
+        self._powered = True
+        super().target_changed(status)
 
     def on_target_start(self):
         self._check_medium()
@@ -261,17 +370,21 @@ class StorageService(InstanceService):
             self._location = location
         if changed and location in (CONSTS.STORAGE.ON_HOST,
                                     CONSTS.STORAGE.ON_TARGET):
+            self.debug(1, f"{self.what()} attached to {location.lower()}")
             self.event(location)
 
-    def _attach_to(self, location):
+    def _attach_to(self, location, force=False):
         """Attach the storage to location (ON_HOST or ON_TARGET) with its
         driver and record the outcome in the agent state: the location
         once attached, no change if the driver refused it, UNKNOWN if it
-        raised (the exception is raised). Returns the result of the
-        driver."""
+        raised (the exception is raised). With force, the storage is
+        attached to the host even if the target (off) did not release it.
+        Returns the result of the driver."""
         if location == CONSTS.STORAGE.ON_TARGET:
             self._close_driver()
             switch = self.driver.to_target
+        elif force:
+            switch = self.driver.force_to_host
         else:
             switch = self.driver.to_host
         try:
@@ -301,60 +414,106 @@ class StorageService(InstanceService):
 
     def write_finished(self, ok, reason=None):
         """Called by the writer (from its thread) once the write of the
-        image ended: publishes INITIALIZED if ok, CORRUPTED [reason]
-        otherwise. Never waits (the storage may be being closed, waiting
-        for the writer)."""
+        image ended: closes the storage if the write was not closed yet
+        (its outcome recorded, see ImageWrite.wait()) and publishes
+        INITIALIZED if ok, CORRUPTED [reason] otherwise, once the storage
+        was closed: the image is on the medium once INITIALIZED is
+        received. A failed write is announced with ABORTING [reason]
+        before the storage is closed (which may take long: the buffers
+        are flushed). Never waits for the writer (the storage may be being
+        closed, waiting for it)."""
+        with self._write_lock:
+            # with the lock held: published before the OPENED of a write
+            # waiting for the storage
+            if self._write is not None:
+                if not ok:
+                    self._publish_abort(self._write, reason)
+                self._release_write(ok, reason, publish=True)
+            else:
+                self._publish_end(ok, reason)
+
+    def _publish_abort(self, write, reason=None):
+        """Publish ABORTING [reason] once for write (with _write_lock
+        held): it will not complete, the storage is about to be closed."""
+        if write.aborting:
+            return
+        write.aborting = True
+        self.debug(1, f"image write to {self.what()} aborting"
+                      + (f": {reason}" if reason else ""))
+        self.event(CONSTS.STORAGE.ABORTING, reason or "")
+
+    def _publish_end(self, ok, reason=None):
         if ok:
+            self.debug(1, f"image written to {self.what()}")
             self.event(CONSTS.STORAGE.INITIALIZED)
         else:
+            self.debug(1, f"image write to {self.what()} failed"
+                          + (f": {reason}" if reason else ""))
             self.event(CONSTS.STORAGE.CORRUPTED, reason or "")
+
+    def _release_write(self, ok, reason=None, publish=False):
+        """End the current write (with _write_lock held): the storage is
+        closed, its bmap reset, the end of the write published if publish
+        and the outcome recorded on the write (after the event: the
+        caller waiting for it sees it published). The write stays current
+        (see status()) until the storage was closed. Returns whether the
+        driver was closed."""
+        write = self._write
+        result = self._close_medium()
+        self._reset_bmap()
+        self._write = None
+        if ok and not result:
+            # the image may not be on the medium
+            ok, reason = False, 'storage could not be closed'
+        if publish:
+            self._publish_end(ok, reason)
+        written = self.writer.written if self.writer is not None else None
+        write._finish(ok, reason, written)
+        return result
+
+    def _reset_bmap(self):
+        try:
+            self.driver.setBmap(None)
+        except Exception as e:
+            self.server.error(f'bmap of {self.what()} could not be reset: '
+                              f'{str(e) or type(e).__name__}')
 
     # -- operations ----------------------------------------------------------
 
-    def compression(self, compression, session=None):
-        self.debug(3, "storage.compression()")
-
-        if self.driver is None:
-            result = None
-        else:
-            result = self.writer.compression.value
-            self.writer.compression = compression
-
-        self.debug(3, f"storage.compression(): {result}")
-        return result
-
-    def bmap_dict(self, bmapDict, session=None):
-        self.debug(3, "storage.bmap_dict()")
-
-        result = None
-        if self.driver is not None:
-            self.driver.setBmap(bmapDict)
-            result = True
-
-        self.debug(3, f"storage.bmap_dict(): {result}")
+    def _close_medium(self):
+        """Close the driver (the image written to it), returns whether it
+        was closed: the failure is reported, the write is over anyway."""
+        try:
+            result = self.driver.close() is True
+        except Exception as e:
+            self.server.error(f'{self.what()} could not be closed: '
+                              f'{str(e) or type(e).__name__}')
+            return False
+        if not result:
+            self.server.error(f'{self.what()} could not be closed')
         return result
 
     def _close_driver(self):
-        """Stop writing to the storage."""
-        if self.writer is not None:
+        """Stop the write of an image (aborted if not complete) and close
+        the storage: the write is over even if the driver could not be
+        closed, returns whether it was."""
+        if self.writer is None:
+            with self._write_lock:
+                if self._write is not None:
+                    return self._release_write(False, 'aborted')
+                return self._close_medium()
+        while True:
+            with self._write_lock:
+                if self._write is not None and self.writer.writing:
+                    self._publish_abort(self._write, 'aborted')
+            # without the lock: the writer may end the write meanwhile
             self.writer.stop()
-        result = self.driver.close() is True
-        if result:
-            self._opened = False
-        return result
-
-    def close(self, session=None):
-        """Stop writing to the storage."""
-        self.debug(3, "storage.close()")
-
-        self.ping(session)
-        if self.driver is None:
-            result = False
-        else:
-            result = self._close_driver()
-
-        self.debug(3, f"storage.close(): {result}")
-        return result
+            with self._write_lock:
+                if not self.writer.writing:
+                    if self._write is not None:
+                        return self._release_write(False, 'aborted')
+                    return self._close_medium()
+            # a write was started meanwhile: stopped as well
 
     def _change(self, what, change):
         """Commit or roll back the changes made to the storage."""
@@ -387,18 +546,6 @@ class StorageService(InstanceService):
             result = self._change('rollback', lambda: self.driver.rollback())
 
         self.debug(3, f"storage.rollback(): {result}")
-        return result
-
-    def flush(self, size, session=None):
-        self.debug(3, f"storage.flush({size})")
-
-        self.ping(session)
-        if self.driver is None:
-            result = False
-        else:
-            result = self.writer.flush(size)
-
-        self.debug(3, f"storage.flush(): {result}")
         return result
 
     def _attach(self, mount, readonly):
@@ -685,33 +832,85 @@ class StorageService(InstanceService):
         self.debug(3, f"storage.export(): {result}")
         return result
 
-    def open(self, size=0, stream=None, session=None):
-        """Open the storage (attached to the host if needed) to write an
-        image to it for session, until it is closed."""
-        self.debug(3, 'storage.open()')
+    def begin_write(self, size, compression=None, bmap=None, session=None):
+        """Start the write of an image of size bytes (0 if unknown) to the
+        storage (attached to the host if needed) for session, compressed
+        with compression (a CONSTS.IMAGE value, RAW if None) and written
+        along bmap (a bmap dict, all the data if None). Returns the
+        ImageWrite its data is pushed to: its caller ends it with
+        end_write() once done with it (whether it ended or not). Raises
+        RuntimeError if the storage is being written or may not be
+        used."""
+        self.debug(3, 'storage.begin_write()')
 
+        if compression is None:
+            compression = CONSTS.IMAGE.RAW
         self.ping(session)
         self._check_power()
-        if self._opened or (self.writer is not None and self.writer.writing):
-            raise RuntimeError('shared storage already opened')
-        self._ensure_on_host()
-        try:
-            self.driver.open()
-        except Exception as e:
-            raise RuntimeError('shared storage could not be opened: '
-                               f'{e}') from e
-        self._opened = True
-        self.event(CONSTS.STORAGE.OPENED,
-                   '' if session is None else str(session))
-        result = self._start_writer(session, size, stream)
-
-        self.debug(3, f'storage.open(): {result}')
-        return result
-
-    def _start_writer(self, session, size, stream=None):
-        if stream is None:
+        with self._write_lock:
+            if self._write is not None:
+                raise RuntimeError('shared storage already opened')
+            self._ensure_on_host()
+            try:
+                self.driver.open()
+            except Exception as e:
+                self._close_medium()
+                raise RuntimeError('shared storage could not be opened: '
+                                   f'{e}') from e
             from mtda.storage.datastream import QueueDataStream
-            stream = QueueDataStream()
+            write = ImageWrite(session, QueueDataStream())
+            try:
+                self.writer.compression = compression
+                self.driver.setBmap(bmap)
+                self.debug(1, f"image write to {self.what()} started")
+                self.event(CONSTS.STORAGE.OPENED,
+                           '' if session is None else str(session))
+                self._write = write
+                self._start_writer(session, size, write.stream)
+            except BaseException:
+                self._write = None
+                self._close_medium()
+                self._reset_bmap()
+                write._finish(False, 'aborted')
+                raise
+
+        self.debug(3, f'storage.begin_write(): {write}')
+        return write
+
+    def end_write(self, write):
+        """End write (an ImageWrite of begin_write()): aborted if it is not
+        complete, the storage closed and its bmap reset. Nothing is done
+        if it already ended (a newer write is left as is)."""
+        self.debug(3, 'storage.end_write()')
+
+        thread = None
+        with self._write_lock:
+            current = self._write is write
+            if current and self.writer is not None:
+                if self.writer.writing:
+                    # announced before the writer ends and the storage is
+                    # closed (both may take long)
+                    self._publish_abort(write, 'aborted')
+                # the end of the image received from now on is not taken
+                # for a complete write: the writer ends at once (or once
+                # it wrote the chunk it is writing), a producer blocked in
+                # push() gives up
+                thread = self.writer.abort()
+            elif current:
+                self._release_write(False, 'aborted')
+                current = False
+        if current:
+            # the writer releases the write once it ended
+            if thread is not None and thread is not threading.current_thread():
+                thread.join()
+            with self._write_lock:
+                if self._write is write:
+                    # the writer did not release it
+                    self._release_write(False, 'aborted')
+
+        self.debug(3, 'storage.end_write(): done')
+
+    def _start_writer(self, session, size, stream):
         return self.writer.start(session, size, stream)
 
     def status(self, session=None):
@@ -722,7 +921,9 @@ class StorageService(InstanceService):
             self.debug(4, "storage.status(): no shared storage device")
             result = CONSTS.STORAGE.UNKNOWN, False, 0
         else:
-            writing = self.writer is not None and self.writer.writing
+            # still writing while an ended write closes the storage
+            writing = (self.writer is not None and self.writer.writing) \
+                or self._write is not None
             result = (self.location, writing, self.writer.written)
 
         self.debug(3, f"storage.status(): {str(result)}")
@@ -784,13 +985,4 @@ class StorageService(InstanceService):
         result, _, _ = self.status(session=session)
 
         self.debug(3, f"storage.swap(): {str(result)}")
-        return result
-
-    def write(self, data, session=None):
-        self.debug(3, "storage.write()")
-
-        self.ping(session)
-        result = self.writer.enqueue(data)
-
-        self.debug(3, f"storage.write(): {result}")
         return result

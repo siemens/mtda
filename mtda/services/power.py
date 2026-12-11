@@ -42,12 +42,12 @@ class PowerService(InstanceService):
 
     Unless their "follow" setting is disabled, outlets follow the target:
     they are switched on and off with it (see TargetHooks), a failure
-    failing the start or stop of the target. Board outlets power the
-    target (the power status of the target is derived from them, see
-    MachinePower.outlet_changed()) and always follow it; extern outlets (see
-    the "extern" setting) power other equipment. Outlets may always be
-    switched on their own (e.g. one of the redundant power supplies of
-    the target).
+    failing the start or stop of the target. Following outlets are the
+    board outlets: the power status of the target is derived from them
+    (see MachinePower.outlet_changed()). Outlets not following the target
+    are only switched by hand and do not count for its power status.
+    Outlets may always be switched on their own (e.g. one of the redundant
+    power supplies of the target).
 
     Switching it holds its operation lock (see mtda.state.OperationLock):
     other operations on it wait meanwhile, the status poller skips it.
@@ -59,7 +59,6 @@ class PowerService(InstanceService):
     def __init__(self, server, name, driver=None):
         super().__init__(server, name, driver)
         self.follow = True
-        self.extern = False
         self.retries = DEFAULT_RETRIES
         # protects _status (read by any thread)
         self._mutex = threading.Lock()
@@ -81,9 +80,6 @@ class PowerService(InstanceService):
     def load_config(self, parser):
         section = self.section
         self.follow = parser.getboolean(section, 'follow', fallback=True)
-        self.extern = parser.getboolean(section, 'extern', fallback=False)
-        if not self.follow and not self.extern:
-            raise ValueError(f"[{section}] follow = no requires extern = yes")
         self.retries = load_retries(parser, section)
 
     # -- status --------------------------------------------------------------
@@ -112,14 +108,19 @@ class PowerService(InstanceService):
 
     def _changed(self, status):
         """The status of the outlet changed to status: publish it and, for
-        board outlets, have the power of the target derived again."""
+        board (following) outlets, have the power of the target derived
+        again."""
+        state = status.lower() if status in (CONSTS.POWER.ON,
+                                             CONSTS.POWER.OFF) else 'unknown'
+        self.debug(1, f"power outlet '{self.name}' is {state}")
         self.event(status)
         self._board_changed()
 
     def _board_changed(self):
-        """A board outlet (not extern) changed: the power status of the
-        target may have changed (see MachinePower.outlet_changed())."""
-        if not self.extern:
+        """A board outlet (following the target) changed: the power status
+        of the target may have changed (see MachinePower.outlet_changed()).
+        Outlets not following the target do not count for it."""
+        if self.follow:
             self.server.machine.power.outlet_changed()
 
     def _record_status_locked(self):

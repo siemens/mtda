@@ -21,20 +21,30 @@ from mtda import commands
 import mtda.constants as CONSTS
 from mtda.exceptions import MissingCowDeviceError
 from mtda.state import what
-from mtda.storage.helpers.image import Image
+from mtda.storage.helpers.image import (Image, create_sparse_file,
+                                        is_device_path, setup_storage_device)
 from mtda.storage.medium import Medium
 from mtda.support.usb import StorageFunction, UsbFunction
+
+# room of the snapshot exception store on top of the size of the base
+# device: its metadata (16 bytes per 4KiB chunk) and header
+COW_OVERHEAD = 1024**2
 
 
 class UsbFunctionController(UsbFunction, Image, driver='usbf'):
 
     def __init__(self, ctx, config=None, role=None):
         super().__init__(ctx, config, role)
+        # the configured device: a block device or an image file
         self.user_device = None
         self.user_file = None
         self.base_device = None
         self.base_size = None
+        # block device receiving the writes: the configured cow device or
+        # the loop device of the configured cow file
         self.cow_device = None
+        self.cow_file = None
+        self.cow_loop = None
         self.loop_device = None
         self.file = None
         self.mode = CONSTS.STORAGE.ON_HOST
@@ -57,25 +67,71 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
         return f"mtda-cow{self.suffix}"
 
     def cleanup(self):
+        """Remove the copy-on-write device and detach the loop devices
+        (tolerates failures, may be called again: on deactivation and when
+        the agent exits)."""
         self.ctx.debug(3, "storage.usbf.cleanup()")
         result = None
 
-        self.cleanup_cow()
-        if self.loop_device is not None:
-            self.ctx.debug(2, "storage.usbf.cleanup(): "
-                              f"removing {self.loop_device}")
-            cmd = ['/usr/sbin/losetup', '-d', self.loop_device]
-            commands.check_call(cmd)
-            self.loop_device = None
+        if self.has_cow():
+            self.cleanup_cow()
+        for attr in ('cow_loop', 'loop_device'):
+            device = getattr(self, attr)
+            if device is not None:
+                self.ctx.debug(2, "storage.usbf.cleanup(): "
+                                  f"removing {device}")
+                self._detach_loop(device)
+                setattr(self, attr, None)
+        if self.cow_file is not None:
+            self.cow_device = None
 
         self.ctx.debug(3, f"storage.usbf.cleanup(): {result}")
         return result
 
+    def _detach_loop(self, device):
+        """Detach the loop device (a busy one is detached by the kernel
+        once released), failures are only logged."""
+        try:
+            commands.check_call(['/usr/sbin/losetup', '-d', device])
+        except (OSError, subprocess.CalledProcessError) as e:
+            self.ctx.debug(1, f"storage.usbf: {device} could not be "
+                              f"detached: {e}")
+
+    def _attach_loop(self, path):
+        """Attach path to a free loop device and return it, once the loop
+        devices left over by a previous run of the agent (that did not
+        detach them) were detached."""
+        self._detach_leftover_loops(path)
+        cmd = ['/usr/sbin/losetup', '-f', '--show', path]
+        return commands.check_output(cmd, text=True).strip()
+
+    def _detach_leftover_loops(self, path):
+        """Detach the loop devices backed by path: leftovers, as there is a
+        single agent per host."""
+        try:
+            cmd = ['/usr/sbin/losetup', '-j', path]
+            output = commands.check_output(cmd, text=True)
+        except (OSError, subprocess.CalledProcessError) as e:
+            self.ctx.debug(1, f"storage.usbf: loop devices of {path} could "
+                              f"not be listed: {e}")
+            return
+        # "/dev/loop3: [2049]:1234 (/var/lib/mtda/storage.img)"
+        for line in output.splitlines():
+            device, sep, _ = line.partition(':')
+            if sep and device.startswith('/dev/'):
+                self.ctx.debug(2, "storage.usbf: detaching leftover "
+                                  f"{device} of {path}")
+                self._detach_loop(device)
+
+    def _dm_exists(self, name):
+        """Whether the device-mapper device name exists."""
+        return os.path.exists(f"/dev/mapper/{name}")
+
     def cleanup_cow(self):
-        if os.path.exists(f"/dev/mapper/{self.dm_cow}"):
+        if self._dm_exists(self.dm_cow):
             commands.run(['/sbin/dmsetup', 'remove', self.dm_cow])
 
-        if os.path.exists(f"/dev/mapper/{self.dm_base}"):
+        if self._dm_exists(self.dm_base):
             commands.run(['/sbin/dmsetup', 'remove', self.dm_base])
 
     """ Configure this storage controller from the provided configuration"""
@@ -83,27 +139,26 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
         self.ctx.debug(3, "storage.usbf.configure()")
 
         result = False
-        if 'device' in conf:
-            self.user_device = conf['device']
-        if 'cow' in conf:
-            self.cow_device = conf['cow']
-        if 'file' in conf:
-            self.user_file, self.size = self.setup_file(conf)
+        path, size = setup_storage_device(conf, default_size=self.size,
+                                          debug=self.ctx.debug)
+        if path is None:
+            raise RuntimeError("shared storage device not defined!")
+        if is_device_path(path):
+            self.user_device = path
+        else:
+            self.user_file, self.size = path, size
 
-        if self.user_device is None and self.user_file is None:
-            raise RuntimeError("shared storage device/file not defined!")
-
-        if self.user_device is not None and self.user_file is not None:
-            self.ctx.debug(1, "storage.usbf.configure(): "
-                              f"both 'file' ({self.user_file}) and "
-                              f"'device' ({self.user_device}) are set, "
-                              "using 'file'")
-            self.user_device = None
+        cow = conf.get('cow')
+        if cow:
+            # the cow file is created on activation (see setup_cow())
+            if is_device_path(cow):
+                self.cow_device = cow
+            else:
+                self.cow_file = os.path.realpath(cow)
 
         self.file = self.user_device
         if self.user_file:
-            cmd = ['/usr/sbin/losetup', '-f', '--show', self.user_file]
-            self.loop_device = commands.check_output(cmd, text=True).strip()
+            self.loop_device = self._attach_loop(self.user_file)
             self.file = self.loop_device
             self.ctx.debug(2, "storage.usbf.configure(): created loopback "
                               f"device {self.loop_device} for "
@@ -113,11 +168,12 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
         # devices are present), the gadget is given its final path (see
         # usb_function())
         self.base_device = None
-        if self.cow_device:
+        if self.has_cow():
             self.base_device = self.file
             self.file = f"/dev/mapper/{self.dm_cow}"
 
-        if self.user_file or self.cow_device:
+        # released on deactivation, also on other exits of the agent
+        if self.user_file or self.has_cow():
             atexit.register(self.cleanup)
 
         self.ctx.debug(3, "storage.usbf.configure(): "
@@ -138,23 +194,25 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
         return self.usb.attached
 
     def devices(self):
-        """The configured device (not the file) and the copy-on-write
-        device."""
+        """The configured block devices (not the image files) of the
+        storage and of its copy-on-write layer."""
         result = []
         if self.user_device is not None:
             result.append(self.user_device)
-        if self.cow_device:
+        if self.cow_device and self.cow_file is None:
             result.append(self.cow_device)
         return result
 
     def activate(self):
         super().activate()
-        if self.cow_device:
+        if self.has_cow():
             self.setup_cow()
 
     def deactivate(self):
-        if self.cow_device:
-            self.cleanup_cow()
+        # the agent exits without running the atexit handlers (see
+        # mtda-service): the loop devices are detached here, the storage
+        # is not activated again
+        self.cleanup()
         super().deactivate()
 
     def setup_cow(self):
@@ -166,6 +224,9 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
         try:
             cmd = ['/sbin/blockdev', '--getsz', self.base_device]
             self.base_size = commands.check_output(cmd, text=True).strip()
+            if self.cow_file is not None:
+                self.cow_device = self.setup_cow_file(
+                    int(self.base_size) * 512)
 
             cmd = ['/sbin/dmsetup', 'create', self.dm_base, '--table',
                    f"0 {self.base_size} snapshot-origin {self.base_device}"]
@@ -179,30 +240,70 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
             self.cleanup_cow()
             raise
 
+    def setup_cow_file(self, base_size):
+        """Create the copy-on-write file (sparse) if missing, grow it to
+        hold all the chunks of a base device of base_size bytes and
+        return its loop device."""
+        size = base_size + base_size // 128 + COW_OVERHEAD
+        create_sparse_file(self.cow_file, size, self.ctx.debug)
+        if os.path.getsize(self.cow_file) < size:
+            os.truncate(self.cow_file, size)
+        if self.cow_loop is None:
+            self.cow_loop = self._attach_loop(self.cow_file)
+            self.ctx.debug(2, "storage.usbf.setup_cow_file(): created "
+                              f"loopback device {self.cow_loop} for "
+                              f"{self.cow_file}")
+        else:
+            commands.check_call(['/usr/sbin/losetup', '-c', self.cow_loop])
+        return self.cow_loop
+
     def has_cow(self):
-        return self.cow_device is not None
+        return self.cow_device is not None or self.cow_file is not None
 
     def rollback(self, ignore_missing=False):
-        if self.cow_device is None:
+        if not self.has_cow():
             if ignore_missing:
                 return True
             raise MissingCowDeviceError('rollback')
 
-        cmd = ['/sbin/dmsetup', 'remove', self.dm_cow]
-        commands.check_call(cmd)
+        self._remove_cow()
+        self._reset_cow_store()
+        self._create_cow()
+        return True
 
+    def _remove_cow(self):
+        """Remove the copy-on-write device (if present): the origin is then
+        a plain pass-through, its writes are not copied to the exception
+        store."""
+        if self._dm_exists(self.dm_cow):
+            cmd = ['/sbin/dmsetup', 'remove', self.dm_cow]
+            commands.check_call(cmd)
+
+    def _reset_cow_store(self):
+        """Drop the exceptions of the copy-on-write store (its header)."""
         cmd = ['/bin/dd', 'if=/dev/zero', f'of={self.cow_device}',
                'bs=1M', 'count=4', 'conv=fsync']
         commands.check_call(cmd)
 
+    def _create_cow(self):
+        """Create the copy-on-write device on top of the base device."""
         cmd = ['/sbin/dmsetup', 'create', self.dm_cow, '--table',
                f"0 {self.base_size} snapshot "
                f"{self.base_device} {self.cow_device} P 8"]
         commands.check_call(cmd)
-        return True
+
+    def _write_failed(self):
+        # the gadget provides the copy-on-write device: restore it if the
+        # write could not be started (see _write_medium())
+        if self.has_cow() and not self._dm_exists(self.dm_cow):
+            try:
+                self._create_cow()
+            except (OSError, subprocess.CalledProcessError) as e:
+                self.ctx.error(f"copy-on-write device of {what(self.name)} "
+                               f"could not be restored: {e}")
 
     def commit(self, ignore_missing=False):
-        if self.cow_device is None:
+        if not self.has_cow():
             if ignore_missing:
                 return True
             raise MissingCowDeviceError('commit')
@@ -277,8 +378,11 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
 
         if self.file is not None:
             # with copy-on-write, self.file is only created by activate()
-            if self.cow_device:
-                required = [self.base_device, self.cow_device]
+            # (as the cow file if missing)
+            if self.has_cow():
+                required = [self.base_device]
+                if self.cow_file is None:
+                    required.append(self.cow_device)
             else:
                 required = [self.file]
             missing = [p for p in required if not os.path.exists(p)]
@@ -301,9 +405,16 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
     """ Attach the shared storage device to the host"""
     def to_host(self):
         self.ctx.debug(3, "storage.usbf.to_host()")
+        return self._to_host(force=False)
+
+    def force_to_host(self):
+        self.ctx.debug(3, "storage.usbf.force_to_host()")
+        return self._to_host(force=True)
+
+    def _to_host(self, force):
         self.lock.acquire()
 
-        result = self.usb.set_medium(False)
+        result = self.usb.set_medium(False, force=force)
         if result is True:
             self.mode = CONSTS.STORAGE.ON_HOST
         else:
@@ -336,12 +447,55 @@ class UsbFunctionController(UsbFunction, Image, driver='usbf'):
         return Medium(self.file, 'raw')
 
     def _write_medium(self):
-        # images are written to the origin of the copy-on-write device
-        # (once its changes were dropped), else to the medium
-        if self.cow_device:
-            self.rollback()
+        # images are written to the image file (which grows with images
+        # larger than it, unlike its loop device), else to the origin of
+        # the copy-on-write device, else to the medium. The copy-on-write
+        # device is removed while an image is written (and its store
+        # emptied first: a write that did not complete never shows stale
+        # changes on top of the new image), else every first write to a
+        # chunk of the origin would copy the chunk to the exception store.
+        # It is created again once the image is closed (see rollback()) or
+        # if the write could not be started (see _write_failed()).
+        if self.has_cow():
+            try:
+                self._remove_cow()
+                self._reset_cow_store()
+            except (OSError, subprocess.CalledProcessError):
+                self._write_failed()
+                raise
+        if self.user_file is not None:
+            return Medium(self.user_file, 'raw')
+        if self.has_cow():
             return Medium(f"/dev/mapper/{self.dm_base}", 'raw')
         return self._medium()
+
+    def _close(self):
+        written = self.handle is not None and self.user_file is not None
+        result = super()._close()
+        if written and result is True:
+            result = self._refresh()
+        return result
+
+    def _refresh(self):
+        """Have the devices on top of the image file pick up its size and
+        content once an image was written to it, returns False on
+        failure."""
+        self.ctx.debug(3, "storage.usbf._refresh()")
+        try:
+            if self.has_cow():
+                self.cleanup_cow()
+            commands.check_call(['/usr/sbin/losetup', '-c',
+                                 self.loop_device])
+            commands.check_call(['/sbin/blockdev', '--flushbufs',
+                                 self.loop_device])
+            if self.has_cow():
+                self.setup_cow()
+            result = True
+        except (OSError, subprocess.CalledProcessError) as e:
+            self.ctx.error(f"{what(self.name)} could not be refreshed: {e}")
+            result = False
+        self.ctx.debug(3, f"storage.usbf._refresh(): {result}")
+        return result
 
     """ Determine where the shared storage device is attached"""
     def _status(self):

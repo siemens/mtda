@@ -109,8 +109,55 @@ def foreign_owner(mtda, session):
     return owner if owner and not mine else None
 
 
+def storage_messages(mtda, session):
+    """State of all the configured storages as sent to the browser: the
+    "storage-list" (whether each is written included), their location as
+    STORAGE events and the "storage-default"."""
+    messages = []
+    storages = mtda.storage_list(details=True, session=session)
+    storage_list = []
+    default_storage = None
+    for name, driver, default, cow, hotplug, follow in storages:
+        try:
+            status, writing, _ = mtda.storage_status(name=name, session=session)
+        except Exception as e:
+            logger.debug(f"error getting status for storage {name}: {e}")
+            status, writing = CONSTS.STORAGE.UNKNOWN, False
+        storage_list.append({
+            "name": name,
+            "driver": driver,
+            "default": default,
+            "status": status,
+            "writing": bool(writing),
+            "cow": bool(cow),
+            "hotplug": bool(hotplug),
+            "follow": bool(follow),
+        })
+        if default:
+            default_storage = name
+
+    if storage_list:
+        messages.append({"storage-list": {"storages": storage_list}})
+        for item in storage_list:
+            messages.append({"STORAGE": {"event": f"{item['name']} {item['status']}"}})
+    if default_storage is not None:
+        messages.append({"storage-default": {"name": default_storage}})
+    return messages
+
+
 def _rpc_code(error):
     return error.code() if hasattr(error, 'code') else None
+
+
+def _error_text(error):
+    """Readable text of an error: the details of a gRPC error (the reason
+    given by the agent; str() of a call is a verbose repr), str() of
+    others."""
+    if isinstance(error, grpc.RpcError) and hasattr(error, 'details'):
+        details = error.details()
+        if details:
+            return details
+    return str(error)
 
 
 def rpc_error_response(error):
@@ -194,7 +241,8 @@ class RemoteCallHandler(BaseHandler):
         try:
             logger.debug(f"Request: {self.__class__.__name__}")
             status, response = await self._handle_remote_request()
-            logger.debug(f"{self.__class__.__name__} status {status}, response {response}")
+            logger.debug(f"{self.__class__.__name__} status {status}, "
+                         f"response {json.dumps(response)}")
             self.set_status(status)
             # For 204 No Content, we just set status and finish, no body needed
             if response is not None:
@@ -288,32 +336,7 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
                 "event": f"{power_status}"}})
 
             # the web UI shows all configured storages
-            storages = mtda.storage_list(details=True, session=session)
-            storage_list = []
-            default_storage = None
-            for name, driver, default, cow, hotplug in storages:
-                try:
-                    status, _, _ = mtda.storage_status(name=name, session=session)
-                except Exception as e:
-                    logger.debug(f"error getting status for storage {name}: {e}")
-                    status = CONSTS.STORAGE.UNKNOWN
-                storage_list.append({
-                    "name": name,
-                    "driver": driver,
-                    "default": default,
-                    "status": status,
-                    "cow": bool(cow),
-                    "hotplug": bool(hotplug),
-                })
-                if default:
-                    default_storage = name
-
-            if storage_list:
-                messages.append({"storage-list": {"storages": storage_list}})
-                for item in storage_list:
-                    messages.append({"STORAGE": {"event": f"{item['name']} {item['status']}"}})
-            if default_storage is not None:
-                messages.append({"storage-default": {"name": default_storage}})
+            messages.extend(storage_messages(mtda, session))
 
             fmt = mtda.video_format(session=session)
             if fmt is not None:
@@ -326,7 +349,7 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
         try:
             messages = await self.blocking_call(query, self.session_id)
             for msg in messages:
-                logger.debug(f"www.ws.open: send {msg}")
+                logger.debug(f"www.ws.open: send {json.dumps(msg)}")
                 self._write(msg)
 
         except grpc.RpcError as e:
@@ -375,6 +398,18 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
         except Exception as e:
             logger.debug("lock query failed for session "
                          f"{self.credentials.name}: {e}")
+
+    async def _send_storages(self):
+        """Send the state of the storages to the browser."""
+        try:
+            messages = await self.blocking_call(remote_call(storage_messages),
+                                                self.session_id)
+        except Exception as e:
+            logger.debug("storage query failed for session "
+                         f"{self.credentials.name}: {e}")
+            return
+        for msg in messages:
+            self.send(msg)
 
     async def _remote(self, func, *args):
         try:
@@ -433,6 +468,9 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
         if not agent:
             return
         target = f"{agent._config.remote}:{agent._config.ctrlport}"
+        # events were received from a previous subscription: those
+        # published while resubscribing are lost
+        subscribed = False
         while not self._closed:
             lock_sent = False
             try:
@@ -446,14 +484,27 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
                     await self._send_lock()
                     lock_sent = True
 
+                    first = True
                     async for msg in stream:
                         if self._closed:
                             return
+                        if first:
+                            first = False
+                            if subscribed:
+                                # subscribed again (a first message was
+                                # received): resend the state of the
+                                # storages, the events received from now on
+                                # follow it (e.g. the end of a write
+                                # published while resubscribing)
+                                await self._send_storages()
+                            subscribed = True
                         topic = msg.topic
                         if isinstance(topic, str):
                             topic = topic.encode("utf-8")
                         if topic == CONSTS.CHANNEL.EVENTS:
                             data_str = msg.data.decode("utf-8") if isinstance(msg.data, bytes) else str(msg.data)
+                            logger.debug(f"www.ws: event {data_str} "
+                                         f"(session={self.credentials.name})")
                             info = data_str.split()
                             domain = info[0]
                             if domain == CONSTS.EVENTS.SESSION and \
@@ -518,7 +569,6 @@ class WebSocketHandler(tornado.websocket.WebSocketHandler):
         else:
             logger.debug(f"www.ws.on_message(message={message})")
             data = tornado.escape.json_decode(message)
-            logger.debug(f"www.ws.on_message(data={data})")
             if 'session-key' in data:
                 self._set_credentials(data['session-key'] or self._default_key)
                 self._write({"session": {"id": self.session_id, "default_key": self._default_key}})
@@ -637,41 +687,60 @@ class VideoWebSocketHandler(tornado.websocket.WebSocketHandler):
 
 
 @remote_call
-def _storage_compression(mtda, compr, session, name=None):
-    return mtda.storage_compression(compr, session=session, name=name)
+def _storage_write(mtda, size, compression, session, name=None, bmap=None):
+    return mtda.storage_write(size, name=name, compression=compression,
+                              bmap=bmap, session=session)
 
 
-@remote_call
-def _storage_open(mtda, size, session, name=None):
-    return mtda.storage_open(size, session=session, name=name)
+# bmaps set with /storage-set-bmap for the next write of a session to a
+# storage: {(session, storage name or None): BmapDict}, used (and dropped)
+# by the /storage-write socket of that write (at most _PENDING_BMAPS_MAX,
+# the oldest is dropped)
+_pending_bmaps = {}
+_PENDING_BMAPS_MAX = 32
 
 
-@remote_call
-def _storage_close(mtda, session, name=None):
-    return mtda.storage_close(session=session, name=name)
+def _set_pending_bmap(session, name, bmap):
+    key = (session, name or None)
+    _pending_bmaps.pop(key, None)
+    _pending_bmaps[key] = bmap
+    while len(_pending_bmaps) > _PENDING_BMAPS_MAX:
+        del _pending_bmaps[next(iter(_pending_bmaps))]
+
+
+def _take_pending_bmap(session, name):
+    return _pending_bmaps.pop((session, name or None), None)
 
 
 class StorageWriteHandler(tornado.websocket.WebSocketHandler):
-    """Write of an image to a storage, one WebSocket per write.
+    """Write of an image to a storage, one WebSocket per write, backed by
+    one StorageWriteImage call (Client.storage_write()).
 
     Arguments: session (required), name (storage, the default one if
-    missing), file (its extension gives the compression) and size (bytes).
+    missing), file (its extension gives the compression, raw if missing)
+    and size (bytes). The bmap set with /storage-set-bmap for the session
+    and storage beforehand (if any) is written along the image.
 
     Opening the socket opens the storage: {"opened": true} is sent, or
     {"error": str, "lock"?: {...}} (as the result of the REST handlers)
     and the socket is closed. Binary frames are then the data of the image
-    and an empty one ends it. The text {"close": true} releases the
-    storage, {"closed": true} is sent and the socket closed. The storage
-    is otherwise released once the socket is closed (e.g. lost); if the
-    data were not ended, after releasing it, so that the truncated image
-    is not taken as a complete write.
+    and an empty one ends it (the agent then completes the write; its
+    outcome is reported by the storage events). If the write ends before
+    the image was ended (e.g. it failed, the sender stalled, the target
+    was locked by another key), a following binary frame is answered with
+    {"error": str}, the storage released and the socket closed. The text
+    {"close": true} releases the storage: once the write completed if the
+    image was ended, the write is aborted otherwise; {"closed": true} is
+    sent and the socket closed. If the socket is closed (e.g. lost) before
+    the write completed, the write is aborted and the storage released at
+    once, so that a truncated image is never taken as a complete write.
 
     The data are sent from a thread of this socket (in order, without
     blocking the IOLoop or using the executor of the REST handlers), one
     frame at a time (the next one is not read until it was sent)."""
 
-    _data = None
-    _ended = False
+    _upload = None
+    _finishing = None
     _released = False
     _closed = False
     _executor = None
@@ -701,8 +770,8 @@ class StorageWriteHandler(tornado.websocket.WebSocketHandler):
             size = 0
         self._executor = concurrent.futures.ThreadPoolExecutor(
             max_workers=1, thread_name_prefix='www-storage-write')
-        self._data = None
-        self._ended = False
+        self._upload = None
+        self._finishing = None
         self._released = False
         if not self._sid:
             self._write({"error": "missing session"})
@@ -710,14 +779,13 @@ class StorageWriteHandler(tornado.websocket.WebSocketHandler):
             return
         logger.debug(f"www.storage-write.open(name={self._name}, "
                      f"file={file}, size={size})")
+        compression = Compression.from_extension(file) if file else None
+        bmap = _take_pending_bmap(self._sid, self._name)
         try:
-            if file:
-                await self.blocking_call(_storage_compression,
-                                         Compression.from_extension(file),
-                                         session=self._sid, name=self._name)
-            data = await self.blocking_call(_storage_open, size,
-                                            session=self._sid,
-                                            name=self._name)
+            upload = await self.blocking_call(_storage_write, size,
+                                              compression=compression,
+                                              session=self._sid,
+                                              name=self._name, bmap=bmap)
         except grpc.RpcError as e:
             self._write(rpc_error_response(e)[1])
             self.close()
@@ -727,7 +795,7 @@ class StorageWriteHandler(tornado.websocket.WebSocketHandler):
             self._write({"error": str(e)})
             self.close()
             return
-        self._data = data
+        self._upload = upload
         if self._closed:
             # lost while opening
             await self._release()
@@ -736,16 +804,27 @@ class StorageWriteHandler(tornado.websocket.WebSocketHandler):
 
     async def on_message(self, message):
         if isinstance(message, bytes):
-            if self._data is None or self._ended or self._released:
+            if (self._upload is None or self._finishing is not None
+                    or self._released):
                 return
+            loop = asyncio.get_running_loop()
             if not message:
-                self._ended = True
+                # end of the image: wait for the end of the write without
+                # holding the next messages (e.g. {"close": true})
+                self._finishing = loop.run_in_executor(
+                    self._executor, self._upload.finish)
+                self._finishing.add_done_callback(self._log_result)
+                return
             try:
-                await asyncio.get_running_loop().run_in_executor(
-                    self._executor, self._data.send, message)
+                await loop.run_in_executor(
+                    self._executor, self._upload.send, message)
             except Exception as e:
-                logger.warning(f"write to storage {self._name} failed: {e}")
-                self._write({"error": str(e)})
+                logger.warning(f"write to storage {self._name} failed: "
+                               f"{_error_text(e)}")
+                if isinstance(e, grpc.RpcError):
+                    self._write(rpc_error_response(e)[1])
+                else:
+                    self._write({"error": str(e)})
                 await self._release()
                 self.close()
             return
@@ -754,31 +833,42 @@ class StorageWriteHandler(tornado.websocket.WebSocketHandler):
         except ValueError:
             data = None
         if isinstance(data, dict) and data.get('close') is True:
+            if self._finishing is not None:
+                # the image was ended: let the write complete
+                try:
+                    await self._finishing
+                except Exception:
+                    pass  # logged by _log_result()
             await self._release()
             self._write({"closed": True})
             self.close()
         else:
             logger.debug(f"www.storage-write: ignored message {message!r}")
 
+    def _log_result(self, future):
+        """Log the outcome of the write (the browser learns it from the
+        storage events)."""
+        if future.cancelled():
+            return
+        e = future.exception()
+        if e is None:
+            logger.debug(f"www.storage-write: {future.result()} bytes "
+                         f"written to storage {self._name}")
+        else:
+            logger.warning(f"write to storage {self._name} failed: "
+                           f"{_error_text(e)}")
+
     async def _release(self):
-        """Release the storage (once)."""
-        if self._released or self._data is None:
+        """Release the storage (once): the write is aborted unless it
+        completed (cancelling the call is a no-op once it ended)."""
+        if self._released or self._upload is None:
             return
         self._released = True
         try:
-            await self.blocking_call(_storage_close, session=self._sid,
-                                     name=self._name)
+            self._upload.cancel()
         except Exception as e:
-            logger.warning(f"cannot close storage {self._name}: {e}")
-        if not self._ended:
-            # let the StorageWrite stream end (the agent drops the data
-            # once the storage was closed)
-            self._ended = True
-            try:
-                await asyncio.get_running_loop().run_in_executor(
-                    self._executor, self._data.send, b'')
-            except Exception as e:
-                logger.debug(f"end of storage {self._name} stream: {e}")
+            logger.warning(f"cannot cancel write to storage "
+                           f"{self._name}: {e}")
         self._executor.shutdown(wait=False)
 
     def on_close(self):
@@ -1285,7 +1375,8 @@ class PowerToggleHandler(RemoteCallHandler):
 
 class StorageBmapHandler(RemoteCallHandler):
     spec = {"post": {
-        "summary": "Set the bmap file corresponding to the current file",
+        "summary": "Set the bmap file of the next image written by the "
+                   "session to the storage (with /storage-write)",
         "requestBody": {
             "required": True,
             "content": {
@@ -1319,10 +1410,6 @@ class StorageBmapHandler(RemoteCallHandler):
         }}}
 
     async def _handle_remote_request(self):
-        @remote_call
-        def storage_bmap_dict(mtda, bmap, session, name=None):
-            mtda.storage_bmap_dict(bmap, session=session, name=name)
-
         sid = self.get_argument('session')
         name = self.get_argument('name', None)
         file_info = self.request.files.get('filename')[0]
@@ -1331,7 +1418,9 @@ class StorageBmapHandler(RemoteCallHandler):
 
         bmap_xml = SafeXml.fromstring(file_content)
         bmap = BmapUtils.parseBmap(bmap_xml, filename)
-        await self.blocking_call(storage_bmap_dict, bmap, session=sid, name=name)
+        # written along the image by the next /storage-write socket of the
+        # session to the storage (see StorageWriteHandler)
+        _set_pending_bmap(sid, name, bmap)
         return 204, None
 
 # ---------------------------------------------------------------------------
@@ -1700,14 +1789,6 @@ class TargetLockHandler(RemoteCallHandler):
             "required": False,
             "schema": {"type": "string"},
             "description": "lock reason (optional)"
-        }, {
-            "name": "force",
-            "in": "query",
-            "required": False,
-            "schema": {"type": "boolean"},
-            "description": "lock even if other sessions are using the "
-                           "target (does not take over a lock of another "
-                           "session)"
         }], "responses": {
             "200": {
                 "description": "Target locked"
@@ -1716,16 +1797,15 @@ class TargetLockHandler(RemoteCallHandler):
                 "description": "Permission denied (e.g. no session key)"
             },
             "409": {
-                "description": "Target already locked, or in use by other "
-                               "sessions (in_use is set, retry with force)"
+                "description": "Target already locked"
             }
         }}}
 
     async def _handle_remote_request(self):
         @remote_call
-        def target_lock(mtda, session, duration, reason=None, force=False):
+        def target_lock(mtda, session, duration, reason=None):
             return mtda.target_lock(duration=duration, session=session,
-                                    reason=reason, force=force)
+                                    reason=reason)
 
         sid = self.get_argument('session')
         raw_duration = self.get_argument('duration', None)
@@ -1740,18 +1820,8 @@ class TargetLockHandler(RemoteCallHandler):
         reason = self.get_argument('reason', None)
         if reason:
             reason = reason.strip() or None
-        force = self.get_argument('force', '0').lower() in ('1', 'true')
-        try:
-            locked = await self.blocking_call(target_lock, session=sid,
-                                              duration=duration,
-                                              reason=reason, force=force)
-        except grpc.RpcError as e:
-            code = e.code() if hasattr(e, 'code') else None
-            if code != grpc.StatusCode.FAILED_PRECONDITION:
-                raise
-            # other sessions are using the target: may lock with force
-            return 409, {"error": e.details() or "Target in use",
-                         "in_use": True}
+        locked = await self.blocking_call(target_lock, session=sid,
+                                          duration=duration, reason=reason)
         if not locked:
             return 409, {"error": "Target already locked"}
         return 200, {"locked": True}

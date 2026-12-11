@@ -37,12 +37,12 @@ class AsyncImageWriter:
         self._blksz = CONSTS.WRITER.WRITE_SIZE
         self._exiting = False
         self._failed = False
+        # why the last write failed (None if it did not or for no reason)
+        self._fail_reason = None
         self._session = None
         self._size = 0
-        self._socket = None
         self._stream = None
         self._thread = None
-        self._receiving = False
         # an image is being written (from start() until its end was
         # reported to the service)
         self._writing = False
@@ -84,16 +84,6 @@ class AsyncImageWriter:
         result = compression
         self.mtda.debug(3, f"storage.writer.compression.set(): {str(result)}")
 
-    def enqueue(self, data, callback=None):
-        self.mtda.debug(3, "mtda.storage.writer.enqueue()")
-
-        result = None
-        if self._stream is not None:
-            result = self._stream.push(data, callback)
-
-        self.mtda.debug(3, f"storage.writer.enqueue(): {result}")
-        return result
-
     @property
     def failed(self):
         return self._failed
@@ -104,19 +94,11 @@ class AsyncImageWriter:
         the service yet)."""
         return self._writing
 
-    def flush(self, size):
-        self.mtda.debug(3, "mtda.storage.writer.flush()")
-
-        self._receiving = False
-        self._size = size
-
-        if self._thread is not None:
-            self.mtda.debug(2, "storage.writer.flush(): waiting on thread...")
-            self._thread.join()
-        result = not self._failed
-
-        self.mtda.debug(3, f"storage.writer.flush(): {result}")
-        return result
+    @property
+    def fail_reason(self):
+        """Why the last write failed, None if it did not or for no known
+        reason."""
+        return self._fail_reason
 
     def start(self, session, size, stream):
         self.mtda.debug(3, "mtda.storage.writer.start()")
@@ -124,6 +106,9 @@ class AsyncImageWriter:
         self._session = session
         self._size = size
         self._stream = stream
+        self._exiting = False
+        self._fail_reason = None
+        self._zdec = None
         self._written = 0
         self._seeked = 0
         self._mapped = 0
@@ -137,22 +122,34 @@ class AsyncImageWriter:
         self.mtda.debug(3, f"storage.writer.start(): {result}")
         return result
 
+    def abort(self):
+        """Abort the write of the image (if any) without waiting for its
+        end: the end of the image received from now on is not taken for a
+        complete write. Returns the thread of the write (None if none),
+        ended once the end of the write was reported."""
+        self._exiting = True
+        stream = self._stream
+        if stream is not None:
+            stream.close()
+        return self._thread
+
     def stop(self):
+        """Abort the write of the image (if any) and wait for its end:
+        the end of the image received from now on is not taken for a
+        complete write."""
         self.mtda.debug(3, "storage.writer.stop()")
 
         result = None
-        self._exiting = True
-        if self._stream is not None:
-            self._stream.close()
-
-        if self._thread is not None:
+        thread = self.abort()
+        if thread is not None and thread is not threading.current_thread():
             self.mtda.debug(2, "storage.writer.stop(): waiting on thread...")
-            self._thread.join()
+            thread.join()
 
         self.mtda.debug(2, "storage.writer.stop(): all done")
 
-        self._thread = None
-        self._zdec = None
+        if self._thread is thread:
+            self._thread = None
+            self._zdec = None
 
         self.mtda.debug(3, f"storage.writer.stop(): {result}")
         return result
@@ -197,12 +194,10 @@ class AsyncImageWriter:
         mtda = self.mtda
         tries = CONSTS.WRITER.RECV_RETRIES
         fail_reason = ""
-        self._exiting = False
         self._failed = True
         self._last_notification = time.monotonic()
         self._last_written = 0
         self._received = 0
-        self._receiving = True
         self._reported = (0, 0)
         self._written = 0
         idle_since = time.monotonic()
@@ -215,6 +210,9 @@ class AsyncImageWriter:
                 chunk = self._stream.pop(CONSTS.WRITER.NOTIFY_SECONDS)
                 idle_since = time.monotonic()
                 if len(chunk) == 0:
+                    if self._exiting:
+                        # the end of the stream closed by stop()
+                        break
                     mtda.debug(2, "storage.writer.worker(): empty chunk "
                                   "transfer complete")
                     self._failed = False
@@ -227,20 +225,14 @@ class AsyncImageWriter:
             except RetryException:
                 if self._reported != (self._received, self._written):
                     self.notify_write(force=True)
-                if self._receiving is True:
-                    now = time.monotonic()
-                    if now - idle_since < CONSTS.WRITER.RECV_TIMEOUT:
-                        continue
-                    idle_since = now
+                # nothing received for too long: the sender is stalled
+                # (one that went away ends the write at once, see
+                # StorageService.end_write())
+                now = time.monotonic()
+                if now - idle_since < CONSTS.WRITER.RECV_TIMEOUT:
+                    continue
+                idle_since = now
                 tries = tries - 1
-                if self._receiving is False:
-                    if self._size > 0 and self._received == self._size:
-                        mtda.debug(2, "storage.writer.worker(): "
-                                      "transfer complete")
-                        break
-                    mtda.debug(1, "storage.writer.worker(): "
-                                  "incomplete transfer")
-                    tries = 0
 
                 retries = ""
                 if tries > 0:
@@ -266,7 +258,9 @@ class AsyncImageWriter:
                 mtda.debug(1, traceback.format_exc())
                 break
 
-        self._receiving = False
+        if self._failed and self._exiting and not fail_reason:
+            fail_reason = "aborted"
+        self._fail_reason = (fail_reason or None) if self._failed else None
 
         if self._stream:
             self._stream.close()

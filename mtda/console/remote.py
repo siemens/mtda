@@ -41,17 +41,20 @@ class RemoteConsole(ConsoleOutput):
     of the other consoles is buffered (the last BUFFER_SIZE bytes of each)
     until select() makes one of them the active console. If no console is
     active, the default console of the agent gets selected on connect.
-    names limits the stream to the named consoles (all if None)."""
+    names limits the stream to the named consoles (all if None). target is
+    the gRPC target dialed instead of host:port (e.g. the socket of an SSH
+    tunnel)."""
 
     BUFFER_SIZE = 1024 * 1024
 
     def __init__(self, host, port, screen, agent=None, names=None,
-                 active=None, session=None):
+                 active=None, session=None, target=None):
         ConsoleOutput.__init__(self, screen)
         if host and ':' in host and not host.startswith('['):
             host = f'[{host}]'
         self.host = host
         self.port = port
+        self.target = target or f"{host}:{port}"
         self.names = list(names) if names is not None else None
         self.active = active
         self._agent = agent
@@ -129,7 +132,7 @@ class RemoteConsole(ConsoleOutput):
         self.dispatch(CONSTS.CHANNEL.EVENTS, event.encode("utf-8"))
 
     def reader(self):
-        target = f"{self.host}:{self.port}"
+        target = self.target
         backoff = 1
         max_backoff = 30
         while not self.exiting:
@@ -165,6 +168,8 @@ class RemoteConsole(ConsoleOutput):
                     except Exception:
                         pass
                     self._channel = None
+            if self.exiting:
+                return
             self._connection_event(f"{CONSTS.CONNECTION.RECONNECTING} {backoff}")
             time.sleep(backoff)
             backoff = min(backoff * 2, max_backoff)

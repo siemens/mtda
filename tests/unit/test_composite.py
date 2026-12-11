@@ -28,12 +28,12 @@ def test_gadget_per_declarations(ctx):
 
 
 def test_console_functions_follow_declaration_order(ctx):
-    primary, debug = ConsoleFunction('primary'), ConsoleFunction('debug')
-    gadget = CompositeGadget(ctx, [primary, debug])
+    default, debug = ConsoleFunction('default'), ConsoleFunction('debug')
+    gadget = CompositeGadget(ctx, [default, debug])
     functions = gadget.functions
-    assert functions['console:primary']['name'] == 'acm.GS0'
+    assert functions['console:default']['name'] == 'acm.GS0'
     assert functions['console:debug']['name'] == 'acm.GS1'
-    assert gadget.handle(primary).tty == '/dev/ttyGS0'
+    assert gadget.handle(default).tty == '/dev/ttyGS0'
     assert gadget.handle(debug).tty == '/dev/ttyGS1'
     assert 'monitor' not in functions
 
@@ -47,9 +47,9 @@ def test_unknown_function(ctx):
     [KeyboardFunction(), KeyboardFunction()],
     [MouseFunction(), MouseFunction()],
     [NetworkFunction(), NetworkFunction()],
-    [ConsoleFunction('primary'), ConsoleFunction('primary')],
-    [StorageFunction('primary', '/dev/loop0'),
-     StorageFunction('primary', '/dev/loop1')],
+    [ConsoleFunction('default'), ConsoleFunction('default')],
+    [StorageFunction('default', '/dev/loop0'),
+     StorageFunction('default', '/dev/loop1')],
 ], ids=['keyboard', 'mouse', 'network', 'console', 'storage'])
 def test_duplicate_functions(ctx, declarations):
     with pytest.raises(ValueError, match='declared twice'):
@@ -60,8 +60,8 @@ def test_layout_of_all_functions(ctx):
     # fixed functions first, then consoles and storages in declaration
     # order (as when they were registered)
     gadget = CompositeGadget(ctx, [
-        ConsoleFunction('primary'), ConsoleFunction('debug'),
-        StorageFunction('primary', '/dev/loop0'),
+        ConsoleFunction('default'), ConsoleFunction('debug'),
+        StorageFunction('default', '/dev/loop0'),
         StorageFunction('data', '/dev/loop1'),
         NetworkFunction(), KeyboardFunction(), MouseFunction()])
     assert [f['name'] for f in gadget.functions.values()] == [
@@ -77,10 +77,10 @@ def test_layout_of_all_functions(ctx):
 
 def test_storage_functions_follow_declaration_order(ctx):
     gadget = CompositeGadget(ctx, [
-        StorageFunction('primary', '/dev/loop0'),
+        StorageFunction('default', '/dev/loop0'),
         StorageFunction('data', '/dev/loop1')])
     functions = gadget.functions
-    assert functions['storage:primary']['name'] == 'mass_storage.usb0'
+    assert functions['storage:default']['name'] == 'mass_storage.usb0'
     assert functions['storage:data']['name'] == 'mass_storage.usb1'
     assert gadget._storages['data']['file'] == '/dev/loop1'
 
@@ -91,7 +91,7 @@ def _medium_file(tmp_path):
     return str(medium)
 
 
-def _storage_gadget(ctx, file, name='primary'):
+def _storage_gadget(ctx, file, name='default'):
     """Gadget with a single storage, and the handle of its function."""
     declaration = StorageFunction(name, file)
     gadget = CompositeGadget(ctx, [declaration])
@@ -115,7 +115,7 @@ def test_medium_recorded_until_installed(ctx, monkeypatch):
     assert storage.attached is None
     assert storage.set_medium(True) is True
     assert writes == []
-    assert gadget._storages['primary']['medium'] is True
+    assert gadget._storages['default']['medium'] is True
 
 
 def test_medium_inserted_and_ejected(ctx, tmp_path):
@@ -138,7 +138,37 @@ def test_medium_removal_prevented(ctx, tmp_path, monkeypatch):
 
     monkeypatch.setattr(usb, 'write', busy)
     assert storage.set_medium(False) is False
-    assert gadget._storages['primary']['medium'] is True
+    assert gadget._storages['default']['medium'] is True
+
+
+def test_medium_removal_forced(ctx, tmp_path, monkeypatch):
+    import errno
+    import mtda.support.usb as usb
+    gadget, storage, lun_file = _installed_gadget(ctx, tmp_path)
+    assert storage.set_medium(True) is True
+    forced_eject = lun_file.parent / 'forced_eject'
+    forced_eject.touch()
+    real_write = usb.write
+
+    def write(filename, content, mode='w'):
+        if filename == str(lun_file):
+            raise OSError(errno.EBUSY, 'busy')
+        return real_write(filename, content, mode)
+
+    monkeypatch.setattr(usb, 'write', write)
+    assert storage.set_medium(False) is False
+    assert storage.set_medium(False, force=True) is True
+    assert forced_eject.read_text() == '1'
+    assert gadget._storages['default']['medium'] is False
+
+
+def test_medium_removal_forced_unsupported(ctx, tmp_path):
+    # without forced_eject (older kernels): a regular eject
+    gadget, storage, lun_file = _installed_gadget(ctx, tmp_path)
+    assert storage.set_medium(True) is True
+    assert storage.set_medium(False, force=True) is True
+    assert lun_file.read_text() == '\n'
+    assert gadget._storages['default']['medium'] is False
 
 
 class FakeStorageHandle:
@@ -146,8 +176,8 @@ class FakeStorageHandle:
         self.media = media
         self.result = result
 
-    def set_medium(self, inserted):
-        self.media.append(inserted)
+    def set_medium(self, inserted, force=False):
+        self.media.append((inserted, force) if force else inserted)
         return self.result
 
 
@@ -168,6 +198,10 @@ def test_usbf_storage_follows_medium(make_server):
     assert storage.to_host() is False
     assert storage.status() == CONSTS.STORAGE.ON_TARGET
     assert media == [True, False]
+    storage.bind_usb(FakeStorageHandle(media, True))
+    assert storage.force_to_host() is True
+    assert storage.status() == CONSTS.STORAGE.ON_HOST
+    assert media[-1] == (False, True)
 
 
 def test_usbf_resources_named_after_storage(make_server):
@@ -294,7 +328,7 @@ def _configfs_gadget(ctx, tmp_path, monkeypatch, storage, network=False,
     of its storages by name."""
     import os
     import mtda.support.usb as usb
-    declarations = [StorageFunction('primary', storage)]
+    declarations = [StorageFunction('default', storage)]
     declarations += [StorageFunction(name, file)
                      for name, file in storages.items()]
     if network:
@@ -323,11 +357,11 @@ def test_install_inserts_medium(ctx, tmp_path, monkeypatch):
     medium = _medium_file(tmp_path)
     gadget, writes, storages = _configfs_gadget(ctx, tmp_path, monkeypatch,
                                                 medium)
-    assert storages['primary'].set_medium(True) is True
+    assert storages['default'].set_medium(True) is True
     assert gadget.install() is True
     assert writes['functions/mass_storage.usb0/lun.0/removable'] == '1'
     assert writes[LUN_FILE] == medium
-    assert storages['primary'].attached is True
+    assert storages['default'].attached is True
 
 
 def test_install_several_storages(ctx, tmp_path, monkeypatch):
@@ -346,13 +380,13 @@ def test_install_several_storages(ctx, tmp_path, monkeypatch):
     assert LUN_FILE not in writes
     assert writes[DATA_LUN_FILE] == str(data)
     # only that of data was to be inserted
-    assert storages['primary'].attached is None
+    assert storages['default'].attached is None
     assert storages['data'].attached is True
     # and ejected on its own
     assert storages['data'].set_medium(False) is True
     assert writes[DATA_LUN_FILE] == '\n'
     assert LUN_FILE not in writes
-    assert storages['primary'].set_medium(True) is True
+    assert storages['default'].set_medium(True) is True
     assert writes[LUN_FILE] == medium
     assert writes[DATA_LUN_FILE] == '\n'
 
@@ -362,12 +396,12 @@ def test_install_without_ready_medium(ctx, tmp_path, monkeypatch):
     # medium gets inserted on the next swap
     gadget, writes, storages = _configfs_gadget(
         ctx, tmp_path, monkeypatch, str(tmp_path / 'missing.img'))
-    assert storages['primary'].set_medium(True) is True
+    assert storages['default'].set_medium(True) is True
     assert gadget.install() is True
     assert gadget.installed is True
     assert writes['functions/mass_storage.usb0/lun.0/removable'] == '1'
     assert LUN_FILE not in writes
-    assert storages['primary'].attached is False
+    assert storages['default'].attached is False
 
 
 def test_network_uses_ncm_function(ctx, tmp_path, monkeypatch):
@@ -386,10 +420,10 @@ def test_composite_gadget_reset(ctx, tmp_path):
     gadget.path = str(tmp_path / 'gadget')
     (tmp_path / 'gadget' / 'functions').mkdir(parents=True)
     gadget.installed = True
-    gadget._storages['primary']['medium'] = True
+    gadget._storages['default']['medium'] = True
     assert gadget.reset() is True
     assert gadget.installed is False
-    assert gadget._storages['primary']['medium'] is False
+    assert gadget._storages['default']['medium'] is False
     assert not (tmp_path / 'gadget').exists()
 
 
@@ -430,7 +464,7 @@ def test_usbf_probe_reports_missing_medium(make_server, capsys):
     from mtda.storage.usbf import UsbFunctionController
     s = make_server()
     storage = UsbFunctionController(s.driver_ctx)
-    storage.name = 'primary'
+    storage.name = 'default'
     storage.file = '/nonexistent/sda'
     # media may be ejected at runtime but must be present at start-up
     assert storage.supports_hotplug() is True
@@ -463,7 +497,7 @@ def test_medium_attachment_errors(make_server, tmp_path, monkeypatch,
 
     monkeypatch.setattr(usb, 'write', write_error)
     assert storage.set_medium(True) is False
-    assert gadget._storages['primary']['medium'] is False
+    assert gadget._storages['default']['medium'] is False
     assert 'Unknown error 525' in capsys.readouterr().err
     # failing to eject is not an error of the storage
     assert storage.set_medium(False) is False

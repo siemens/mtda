@@ -241,23 +241,6 @@ message StorageRequest {
     string name = 1;
 }
 
-message StorageCompressionRequest {
-    string compression = 1;
-    string name        = 2;
-}
-
-// BmapDict is serialised as a JSON string to avoid duplicating its schema
-message StorageBmapDictRequest {
-    bool   has_dict = 1;
-    string json     = 2;
-    string name     = 3;
-}
-
-message StorageFlushRequest {
-    int64  size = 1;
-    string name = 2;
-}
-
 // Mount the "p<N>" partition of the storage on the agent (all its file
 // systems if has_part is false)
 message StorageMountRequest {
@@ -275,15 +258,6 @@ message StorageMountResponse {
 message StorageUnmountRequest {
     string name = 1;
 }
-
-message StorageOpenRequest {
-    int64  size = 1;
-    string name = 2;
-}
-
-// Returned by StorageOpen.
-// Clients should send image data via the StorageWrite client-streaming RPC.
-message StorageOpenResponse {}
 
 // A file of a storage: path on the "p<N>" partition (an unpartitioned
 // storage if part is empty)
@@ -323,16 +297,42 @@ message StorageCopyResponse {
     int64  size = 2;
 }
 
-// A single chunk of image data streamed from client to server.
-// An empty data field signals end-of-transfer. The storage written to is
-// named by the first chunk.
-message StorageChunkRequest {
-    bytes  data = 1;
-    string name = 2;
+// Write of an image to a storage, one StorageWriteImage call per image.
+// compression is the CONSTS.IMAGE value of the image (0: RAW), bmap_json
+// the bmap of the image (a BmapDict serialised as JSON, to avoid
+// duplicating its schema) written along it if has_bmap is set (all the
+// data is written otherwise). Both only apply to this write.
+message StorageWriteOpen {
+    string name        = 1;  // storage, the default storage if empty
+    int64  size        = 2;  // bytes to be sent, 0 if unknown
+    int32  compression = 3;  // CONSTS.IMAGE value
+    bool   has_bmap    = 4;
+    string bmap_json   = 5;
 }
 
-message StorageWriteResponse {
-    bool ok = 1;
+// open, data..., end: only end completes the image, requests ending
+// without it abort the write and fail the call
+message StorageWriteImageRequest {
+    oneof msg {
+        StorageWriteOpen open = 1;  // first message, exactly once
+        bytes            data = 2;
+        bool             end  = 3;  // the image is complete
+    }
+}
+
+// The storage was opened: the image data may be sent
+message StorageWriteOpened {}
+
+// The write completed: written the bytes written to the storage
+message StorageWriteFinished {
+    int64 written = 1;
+}
+
+message StorageWriteImageResponse {
+    oneof msg {
+        StorageWriteOpened   opened   = 1;
+        StorageWriteFinished finished = 2;
+    }
 }
 
 message StorageStatusResponse {
@@ -351,6 +351,7 @@ message StorageInfo {
     bool   default = 3;  // storage used when a request has no name
     bool   cow     = 4;  // has a copy-on-write layer (commit/rollback)
     bool   hotplug = 5;  // usable while the target is on
+    bool   follow  = 6;  // attached to the target with its power
 }
 
 message StorageListResponse {
@@ -432,7 +433,6 @@ message PowerListResponse {
 message TargetLockRequest {
     uint32 duration = 1;  // in minutes (1..240, 0=default 30)
     string reason   = 2;  // optional lock reason
-    bool force      = 3;  // lock even if other keys are using the target
 }
 
 message TargetOwnerResponse {
@@ -552,10 +552,7 @@ service MtdaService {
     rpc MouseMove          (MouseMoveRequest)        returns (StringResponse);
 
     // --- Storage ---
-    rpc StorageBmapDict    (StorageBmapDictRequest)  returns (BoolResponse);
-    rpc StorageClose       (StorageRequest)          returns (BoolResponse);
     rpc StorageCommit      (StorageRequest)          returns (BoolResponse);
-    rpc StorageCompression (StorageCompressionRequest) returns (StringResponse);
     // Copy a file between storages
     rpc StorageCopy        (StorageCopyRequest)      returns (StorageCopyResponse);
     // Server-streaming RPC: read a file of a storage (the first chunk has
@@ -564,13 +561,11 @@ service MtdaService {
     // Client-streaming RPC: write a file of a storage (the first chunk
     // names it)
     rpc StorageCopyTo      (stream StorageCopyChunk) returns (StorageCopyResponse);
-    rpc StorageFlush       (StorageFlushRequest)     returns (BoolResponse);
     rpc StorageLayout      (StorageRequest)          returns (StorageLayoutResponse);
     rpc StorageList        (Empty)                   returns (StorageListResponse);
     rpc StorageMount       (StorageMountRequest)     returns (StorageMountResponse);
     // Bidirectional streaming RPC: NBD tunnel to the storage (see NbdMessage)
     rpc StorageNbd         (stream NbdMessage)       returns (stream NbdMessage);
-    rpc StorageOpen        (StorageOpenRequest)      returns (StorageOpenResponse);
     rpc StorageRollback    (StorageRequest)          returns (BoolResponse);
     rpc StorageStatus      (StorageRequest)          returns (StorageStatusResponse);
     rpc StorageSwap        (StorageRequest)          returns (StorageToggleResponse);
@@ -578,9 +573,16 @@ service MtdaService {
     rpc StorageToTarget    (StorageRequest)          returns (BoolResponse);
     rpc StorageToggle      (StorageRequest)          returns (StorageToggleResponse);
     rpc StorageUnmount     (StorageUnmountRequest)   returns (BoolResponse);
-    // Client-streaming RPC: client sends image chunks, server writes to storage.
-    // An empty StorageChunkRequest.data signals end-of-transfer.
-    rpc StorageWrite       (stream StorageChunkRequest) returns (StorageWriteResponse);
+    // Bidirectional: the client sends open, data..., end, then closes its
+    // side. The agent answers opened, then finished once the image was
+    // written; any failure (open refused, write failed: ABORTED with the
+    // reason, requests ended without end, target locked by another key)
+    // fails the call. The write lives as long as the call: cancelling it
+    // aborts the write (and frees the storage), also once the image is
+    // complete. A write ending while the client sends nothing fails the
+    // call with its next message.
+    rpc StorageWriteImage  (stream StorageWriteImageRequest)
+        returns (stream StorageWriteImageResponse);
 
     // --- Power outlets ---
     rpc PowerList          (Empty)                   returns (PowerListResponse);

@@ -65,6 +65,14 @@ def test_ssh_option(clients, argv, ssh, resolved):
     assert obj.ssh == resolved
 
 
+def test_remote_rejects_option_as_host(clients):
+    """-r without a HOST must not take the next option as the host."""
+    result, obj = run(['-r', '--ssh=mtda-home', 'target', 'status'])
+    assert result.exit_code == 2
+    assert "'--ssh=mtda-home' looks like an option" in result.output
+    assert clients == []
+
+
 def test_ssh_flag_keeps_command(clients):
     """'target' after --ssh is the command, not the SSH host."""
     result, obj = run(['--ssh', 'target', 'on'])

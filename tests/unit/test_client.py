@@ -31,7 +31,7 @@ class FakeOutput:
     instances = []
 
     def __init__(self, host, port, screen, agent=None, names=None,
-                 active=None, session=None):
+                 active=None, session=None, target=None):
         self.host = host
         self.port = port
         self.screen = screen
@@ -149,6 +149,14 @@ def test_remote_console_ipv6_brackets():
 
     rc_ipv4 = RemoteConsole('192.0.2.1', 5556, None)
     assert rc_ipv4.host == '192.0.2.1'
+    assert rc_ipv6.target == '[2001:db8::1]:5556'
+
+
+def test_remote_console_target():
+    from mtda.console.remote import RemoteConsole
+
+    rc = RemoteConsole('localhost', 5556, None, target='unix:/tmp/x.sock')
+    assert rc.target == 'unix:/tmp/x.sock'
 
 
 def _assert_closed(client):
@@ -244,6 +252,35 @@ def test_remote_console_buffer_bounded(monkeypatch):
     rc.dispatch(b'CON:debug', b'def')
     rc.select('debug')
     assert screen.printed == [b'cdef']
+
+
+def test_remote_console_no_reconnect_when_stopped(monkeypatch):
+    # the stream failing because the client stops (e.g. its SSH tunnel
+    # closed) is not reported as a lost connection
+    import grpc
+    import mtda.tls
+    from mtda.console.remote import RemoteConsole
+
+    class FakeChannel:
+        def close(self):
+            pass
+
+    class FailingStub:
+        def __init__(self, channel):
+            pass
+
+        def Subscribe(self, request, metadata=None):
+            rc.exiting = True
+            raise grpc.RpcError()
+
+    monkeypatch.setattr(mtda.tls, 'build_channel',
+                        lambda target, agent: FakeChannel())
+    monkeypatch.setattr('mtda.console.remote.mtda_pb2_grpc.MtdaServiceStub',
+                        FailingStub)
+    screen = FakeScreen()
+    rc = RemoteConsole('h', 1, screen, names=[])
+    rc.reader()
+    assert screen.events == []
 
 
 def test_remote_console_pause_keeps_active_output():

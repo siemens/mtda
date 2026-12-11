@@ -156,7 +156,9 @@ def console_wait(ctx, string, timeout, name):
     """Wait for the specified string on the console (exits with 1 if it
     was not received)."""
     result = ctx.client.console_wait(string, timeout, name=name)
-    return 0 if result is True else 1
+    if result is not True:
+        raise CliError(f"'{string}' was not received on the console")
+    return 0
 
 
 @console_group.command('raw')

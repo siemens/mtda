@@ -139,7 +139,7 @@ def test_manager_loads_configured_subsystems():
                        'port = /dev/ttyS1\n')
     manager = SubsystemManager(FakeDriverContext())
     manager.load(parser)
-    console, debug = manager.instances('console')['primary'], manager.instances('console')['debug']
+    console, debug = manager.instances('console')['default'], manager.instances('console')['debug']
     power = manager.instances('power')['psu']
     assert power.driver == 'shellcmd'
     assert (power.role, power.name) == ('power', 'psu')
@@ -149,11 +149,11 @@ def test_manager_loads_configured_subsystems():
     assert manager.get('console') is console
     assert type(console) is type(debug)
     assert (console.role, console.name, console.port) == \
-        ('console', 'primary', '/dev/ttyS0')
+        ('console', 'default', '/dev/ttyS0')
     assert (debug.role, debug.name, debug.port) == \
         ('console', 'debug', '/dev/ttyS1')
     assert [name for name, _ in manager.items()] == \
-        ['power.psu', 'console', 'console.debug']
+        ['power.psu', 'console.default', 'console.debug']
 
 
 def test_usbf_console_port_follows_order():
@@ -165,12 +165,12 @@ def test_usbf_console_port_follows_order():
     manager = SubsystemManager(agent)
     manager.load(parser)
     # the port is given by the gadget built from the declarations
-    assert manager.instances('console')['primary'].port is None
+    assert manager.instances('console')['default'].port is None
     gadget = build_gadget(agent, manager)
-    assert manager.instances('console')['primary'].port == '/dev/ttyGS0'
+    assert manager.instances('console')['default'].port == '/dev/ttyGS0'
     assert manager.instances('console')['debug'].port == '/dev/ttyGS1'
     functions = gadget.functions
-    assert functions['console:primary']['name'] == 'acm.GS0'
+    assert functions['console:default']['name'] == 'acm.GS0'
     assert functions['console:debug']['name'] == 'acm.GS1'
     assert not any(key.startswith('storage') for key in functions)
 
@@ -214,16 +214,15 @@ def test_storage_sections():
                      '[storage]\ndriver = fake\n'
                      '[storagex]\n[storage.b-2_x]\ndriver = fake\n')
     assert instance_sections(parser, 'storage') == [
-        ('data', 'storage.data'), ('primary', 'storage'),
+        ('data', 'storage.data'), ('default', 'storage'),
         ('b-2_x', 'storage.b-2_x')]
-    assert instance_section('storage', 'primary') == 'storage'
+    assert instance_section('storage', 'default') == 'storage.default'
     assert instance_section('storage', 'data') == 'storage.data'
     assert instance_section('console', 'debug') == 'console.debug'
 
 
 @pytest.mark.parametrize('section, match', [
-    ('storage.primary', r'use \[storage\] for the default storage'),
-    ('storage.storage', r'use \[storage\] for the default storage'),
+    ('storage.storage', r'use \[storage.default\] for the default storage'),
     ('storage.a b', 'names may only use letters'),
     ('storage.', 'names may only use letters'),
 ])
@@ -237,7 +236,7 @@ def test_invalid_storage_sections(section, match):
 
 def test_default_instance():
     assert default_instance('storage', []) is None
-    assert default_instance('storage', ['data', 'primary']) == 'primary'
+    assert default_instance('storage', ['data', 'default']) == 'default'
     # only the instance configured in [<kind>] is the default one
     assert default_instance('storage', ['data', 'other']) is None
     assert default_instance('console', ['debug']) is None
@@ -255,13 +254,13 @@ def test_manager_loads_storages(fake_storages):
                      '[storage]\ndriver = fake\n')
     manager = SubsystemManager(FakeDriverContext(), resolve=resolve)
     manager.load(parser)
-    assert list(manager.instances('storage')) == ['data', 'primary']
-    data, default = manager.instances('storage')['data'], manager.instances('storage')['primary']
+    assert list(manager.instances('storage')) == ['data', 'default']
+    data, default = manager.instances('storage')['data'], manager.instances('storage')['default']
     assert (data.role, data.name) == ('storage', 'data')
-    assert (default.role, default.name) == ('storage', 'primary')
-    assert ('storage', 'data') in calls and ('storage', 'primary') in calls
+    assert (default.role, default.name) == ('storage', 'default')
+    assert ('storage', 'data') in calls and ('storage', 'default') in calls
     assert [name for name, _ in manager.items()] == \
-        ['power.psu', 'storage.data', 'storage']
+        ['power.psu', 'storage.data', 'storage.default']
     # the default storage is the one configured in [storage]
     assert manager.get('storage') is default
 
@@ -274,14 +273,14 @@ def test_manager_without_default_storage(fake_storages):
     assert manager.get('storage') is None
     replacement = Recorder(FakeDriverContext())
     manager._set('storage', replacement)
-    assert manager.instances('storage')['primary'] is replacement
+    assert manager.instances('storage')['default'] is replacement
     assert manager.get('storage') is replacement
-    assert default_instance('storage', manager.instances('storage')) == 'primary'
+    assert default_instance('storage', manager.instances('storage')) == 'default'
     other = Recorder(FakeDriverContext())
     manager._set('storage', other, 'a')
     assert manager.instances('storage')['a'] is other
     # replaced drivers come last
-    assert list(manager.instances('storage')) == ['b', 'primary', 'a']
+    assert list(manager.instances('storage')) == ['b', 'default', 'a']
 
 
 def test_manager_set_instance_of_plain_subsystem():
@@ -453,7 +452,7 @@ def test_manager_probe_failure():
     manager = SubsystemManager(agent)
     manager._set('power', Recorder(agent, {'probe': 'no'}))
     assert manager.probe() is False
-    assert agent.errors == ['probe of the power (None) failed!']
+    assert agent.errors == ['probe of the power.default (None) failed!']
 
 
 def test_manager_load_reports_missing_command():
@@ -671,7 +670,7 @@ def test_serial_console_devices():
                          '[console.debug]\ndriver = serial\n'
                          'port = /dev/ttyS1\n'
                          '[console.usb]\ndriver = usbf\n'))
-    assert manager.instances('console')['primary'].devices() == ['/dev/ttyUSB0']
+    assert manager.instances('console')['default'].devices() == ['/dev/ttyUSB0']
     assert manager.instances('console')['debug'].devices() == ['/dev/ttyS1']
     # hotplugged consoles may show up at any time
     assert manager.instances('console')['usb'].devices() == []
@@ -696,20 +695,37 @@ def test_ustreamer_devices(tmp_path):
 @pytest.fixture
 def usbf_commands(monkeypatch):
     """Commands run by the usbf storage driver (blockdev and dmsetup
-    succeed, losetup returns /dev/loop7)."""
+    succeed, losetup returns /dev/loop7, losetup -j the lines of
+    commands.loops for the file). The device-mapper devices created and
+    removed with dmsetup are tracked (see _dm_exists())."""
     import atexit
     import mtda.storage.usbf as usbf
-    commands = []
+
+    class Commands(list):
+        loops = {}
+
+    commands = Commands()
+    mapped = set()
 
     def check_output(cmd, text=None):
         commands.append(cmd)
+        if 'losetup' in cmd[0] and cmd[1] == '-j':
+            return ''.join(f'{loop}: [2049]:12 ({cmd[2]})\n'
+                           for loop in commands.loops.get(cmd[2], []))
         return '/dev/loop7\n' if 'losetup' in cmd[0] else '2048\n'
 
+    def check_call(cmd):
+        commands.append(cmd)
+        if cmd[0] == '/sbin/dmsetup' and cmd[1] == 'create':
+            mapped.add(cmd[2])
+        elif cmd[0] == '/sbin/dmsetup' and cmd[1] == 'remove':
+            mapped.discard(cmd[2])
+
     monkeypatch.setattr(usbf.commands, 'check_output', check_output)
-    monkeypatch.setattr(usbf.commands, 'check_call',
-                        lambda cmd: commands.append(cmd))
-    monkeypatch.setattr(usbf.commands, 'run',
-                        lambda cmd: commands.append(cmd))
+    monkeypatch.setattr(usbf.commands, 'check_call', check_call)
+    monkeypatch.setattr(usbf.commands, 'run', check_call)
+    monkeypatch.setattr(usbf.UsbFunctionController, '_dm_exists',
+                        lambda self, name: name in mapped)
     monkeypatch.setattr(atexit, 'register', lambda func: None)
     return commands
 
@@ -729,7 +745,7 @@ def test_usbf_storage_devices(usbf_commands, tmp_path):
     assert storage.devices() == ['/dev/sda', '/dev/sdb']
     image = tmp_path / 'disk.img'
     image.write_bytes(b'\0' * 512)
-    storage = _usbf_storage(f'[storage]\ndriver = usbf\nfile = {image}\n')
+    storage = _usbf_storage(f'[storage]\ndriver = usbf\ndevice = {image}\n')
     assert storage.devices() == []
     assert storage.file == '/dev/loop7'
 
@@ -770,6 +786,235 @@ def test_usbf_cow_activation_failure(usbf_commands, monkeypatch):
     with pytest.raises(subprocess.CalledProcessError):
         storage.activate()
     assert cleanups == ['cleanup', 'cleanup']
+
+
+def test_usbf_leftover_loops_detached_on_configure(usbf_commands, tmp_path):
+    image = tmp_path / 'disk.img'
+    image.write_bytes(b'\0' * 512)
+    usbf_commands.loops[str(image)] = ['/dev/loop2', '/dev/loop5']
+    storage = _usbf_storage(f'[storage]\ndriver = usbf\ndevice = {image}\n')
+    assert usbf_commands == [
+        ['/usr/sbin/losetup', '-j', str(image)],
+        ['/usr/sbin/losetup', '-d', '/dev/loop2'],
+        ['/usr/sbin/losetup', '-d', '/dev/loop5'],
+        ['/usr/sbin/losetup', '-f', '--show', str(image)],
+    ]
+    assert storage.loop_device == '/dev/loop7'
+
+
+def test_usbf_leftover_loops_detach_failures_ignored(usbf_commands,
+                                                     monkeypatch, tmp_path):
+    import mtda.storage.usbf as usbf
+    image = tmp_path / 'disk.img'
+    image.write_bytes(b'\0' * 512)
+    usbf_commands.loops[str(image)] = ['/dev/loop2']
+
+    def fail(cmd):
+        usbf_commands.append(cmd)
+        raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(usbf.commands, 'check_call', fail)
+    storage = _usbf_storage(f'[storage]\ndriver = usbf\ndevice = {image}\n')
+    assert usbf_commands[-2:] == [
+        ['/usr/sbin/losetup', '-d', '/dev/loop2'],
+        ['/usr/sbin/losetup', '-f', '--show', str(image)],
+    ]
+    assert storage.loop_device == '/dev/loop7'
+
+
+def test_usbf_loops_released_on_deactivation(usbf_commands, tmp_path):
+    image = tmp_path / 'disk.img'
+    image.write_bytes(b'\0' * 512)
+    cow = tmp_path / 'cow.img'
+    storage = _usbf_storage('[storage.data]\ndriver = usbf\n'
+                            f'device = {image}\ncow = {cow}\n')
+    usbf_commands.clear()
+    usbf_commands.loops[str(cow)] = ['/dev/loop3']
+    storage.activate()
+    assert usbf_commands[:4] == [
+        ['/sbin/blockdev', '--getsz', '/dev/loop7'],
+        ['/usr/sbin/losetup', '-j', str(cow)],
+        ['/usr/sbin/losetup', '-d', '/dev/loop3'],
+        ['/usr/sbin/losetup', '-f', '--show', str(cow)],
+    ]
+    assert storage.cow_loop == '/dev/loop7'
+    usbf_commands.clear()
+    storage.deactivate()
+    assert usbf_commands == [
+        ['/sbin/dmsetup', 'remove', 'mtda-cow-data'],
+        ['/sbin/dmsetup', 'remove', 'mtda-base-data'],
+        ['/usr/sbin/losetup', '-d', '/dev/loop7'],
+        ['/usr/sbin/losetup', '-d', '/dev/loop7'],
+    ]
+    assert storage.cow_loop is None
+    assert storage.loop_device is None
+    # again when the agent exits (atexit): nothing left to release
+    usbf_commands.clear()
+    storage.cleanup()
+    assert usbf_commands == []
+
+
+def test_usbf_loop_released_on_deactivation_without_cow(usbf_commands,
+                                                        tmp_path):
+    image = tmp_path / 'disk.img'
+    image.write_bytes(b'\0' * 512)
+    storage = _usbf_storage(f'[storage]\ndriver = usbf\ndevice = {image}\n')
+    storage.activate()
+    usbf_commands.clear()
+    storage.deactivate()
+    assert usbf_commands == [['/usr/sbin/losetup', '-d', '/dev/loop7']]
+
+
+def test_usbf_device_deactivation_runs_no_command(usbf_commands):
+    storage = _usbf_storage('[storage]\ndriver = usbf\ndevice = /dev/sda\n')
+    storage.activate()
+    storage.deactivate()
+    assert usbf_commands == []
+
+
+def _usbf_cow_storage(usbf_commands, monkeypatch, tmp_path):
+    """Activated usbf storage with a copy-on-write device, images are
+    written to a file of tmp_path (opened paths are recorded)."""
+    import mtda.storage.helpers.image as image
+    storage = _usbf_storage('[storage.data]\ndriver = usbf\n'
+                            'device = /dev/sda\ncow = /dev/sdb\n')
+    storage.activate()
+    usbf_commands.clear()
+    medium = tmp_path / 'medium'
+    medium.write_bytes(b'\0' * 1024)
+    storage.opened = []
+
+    def fake_open(path, mode):
+        storage.opened.append(path)
+        return open(medium, mode)
+
+    monkeypatch.setattr(image, 'open', fake_open, raising=False)
+    return storage
+
+
+DD_COW = ['/bin/dd', 'if=/dev/zero', 'of=/dev/sdb', 'bs=1M', 'count=4',
+          'conv=fsync']
+REMOVE_COW = ['/sbin/dmsetup', 'remove', 'mtda-cow-data']
+CREATE_COW = ['/sbin/dmsetup', 'create', 'mtda-cow-data', '--table',
+              '0 2048 snapshot /dev/sda /dev/sdb P 8']
+
+
+def test_usbf_cow_removed_while_writing(usbf_commands, monkeypatch,
+                                        tmp_path):
+    storage = _usbf_cow_storage(usbf_commands, monkeypatch, tmp_path)
+    assert storage.open() is True
+    # written to the origin without the snapshot: no copy-on-write
+    assert storage.opened == ['/dev/mapper/mtda-base-data']
+    assert usbf_commands == [REMOVE_COW, DD_COW]
+    assert storage.write(b'data') == 4
+    usbf_commands.clear()
+    # the snapshot is created again (empty) once closed
+    assert storage.close() is True
+    assert usbf_commands == [DD_COW, CREATE_COW]
+    assert storage._dm_exists('mtda-cow-data')
+
+
+def test_usbf_cow_restored_when_written_to_target(usbf_commands, monkeypatch,
+                                                  tmp_path):
+    storage = _usbf_cow_storage(usbf_commands, monkeypatch, tmp_path)
+    storage.usb = type('Usb', (), {'set_medium': lambda self, on: True})()
+    assert storage.open() is True
+    assert not storage._dm_exists('mtda-cow-data')
+    assert storage.to_target() is True
+    assert storage._dm_exists('mtda-cow-data')
+
+
+def test_usbf_cow_restored_when_open_fails(usbf_commands, monkeypatch,
+                                           tmp_path):
+    import mtda.storage.helpers.image as image
+    storage = _usbf_cow_storage(usbf_commands, monkeypatch, tmp_path)
+
+    def fail(path, mode):
+        raise PermissionError(13, 'denied', path)
+
+    monkeypatch.setattr(image, 'open', fail, raising=False)
+    with pytest.raises(PermissionError):
+        storage.open()
+    assert usbf_commands == [REMOVE_COW, DD_COW, CREATE_COW]
+    assert storage.handle is None
+    assert storage._dm_exists('mtda-cow-data')
+
+
+def test_usbf_cow_restored_when_reset_fails(usbf_commands, monkeypatch,
+                                            tmp_path):
+    import mtda.storage.usbf as usbf
+    storage = _usbf_cow_storage(usbf_commands, monkeypatch, tmp_path)
+    check_call = usbf.commands.check_call
+
+    def fail_dd(cmd):
+        if cmd[0] == '/bin/dd':
+            raise subprocess.CalledProcessError(1, cmd)
+        check_call(cmd)
+
+    monkeypatch.setattr(usbf.commands, 'check_call', fail_dd)
+    with pytest.raises(subprocess.CalledProcessError):
+        storage.open()
+    assert usbf_commands == [REMOVE_COW, CREATE_COW]
+    assert storage._dm_exists('mtda-cow-data')
+    assert storage.opened == []
+
+
+def test_usbf_cow_rollback_and_commit(usbf_commands, monkeypatch, tmp_path):
+    storage = _usbf_cow_storage(usbf_commands, monkeypatch, tmp_path)
+    assert storage.rollback() is True
+    assert usbf_commands == [REMOVE_COW, DD_COW, CREATE_COW]
+    usbf_commands.clear()
+    assert storage.commit() is True
+    assert usbf_commands == [
+        ['/sbin/dmsetup', 'suspend', 'mtda-base-data'],
+        REMOVE_COW,
+        ['/sbin/dmsetup', 'reload', 'mtda-base-data', '--table',
+         '0 2048 snapshot-merge /dev/sda /dev/sdb P 8'],
+        ['/sbin/dmsetup', 'resume', 'mtda-base-data'],
+        ['/sbin/dmsetup', 'status', 'mtda-base-data'],
+        ['/sbin/dmsetup', 'suspend', 'mtda-base-data'],
+        ['/sbin/dmsetup', 'reload', 'mtda-base-data', '--table',
+         '0 2048 snapshot-origin /dev/sda'],
+        ['/sbin/dmsetup', 'resume', 'mtda-base-data'],
+        CREATE_COW,
+    ]
+    # without the copy-on-write device, it is only created
+    storage._remove_cow()
+    usbf_commands.clear()
+    assert storage.rollback() is True
+    assert usbf_commands == [DD_COW, CREATE_COW]
+
+
+def test_usbf_image_file_cow_rebuilt_after_write(usbf_commands, monkeypatch,
+                                                 tmp_path):
+    import mtda.storage.helpers.image as image
+    image_file = tmp_path / 'disk.img'
+    image_file.write_bytes(b'\0' * 1024)
+    storage = _usbf_storage('[storage.data]\ndriver = usbf\n'
+                            f'device = {image_file}\ncow = /dev/sdb\n')
+    storage.activate()
+    usbf_commands.clear()
+    monkeypatch.setattr(image, 'open', open, raising=False)
+    assert storage.open() is True
+    assert storage.handle.name == str(image_file)
+    assert usbf_commands == [REMOVE_COW, DD_COW]
+    usbf_commands.clear()
+    assert storage.close() is True
+    assert usbf_commands == [
+        DD_COW,
+        ['/sbin/dmsetup', 'create', 'mtda-cow-data', '--table',
+         '0 2048 snapshot /dev/loop7 /dev/sdb P 8'],
+        # _refresh(): the devices pick up the new image
+        REMOVE_COW,
+        ['/sbin/dmsetup', 'remove', 'mtda-base-data'],
+        ['/usr/sbin/losetup', '-c', '/dev/loop7'],
+        ['/sbin/blockdev', '--flushbufs', '/dev/loop7'],
+        ['/sbin/blockdev', '--getsz', '/dev/loop7'],
+        ['/sbin/dmsetup', 'create', 'mtda-base-data', '--table',
+         '0 2048 snapshot-origin /dev/loop7'],
+        ['/sbin/dmsetup', 'create', 'mtda-cow-data', '--table',
+         '0 2048 snapshot /dev/loop7 /dev/sdb P 8'],
+    ]
 
 
 # -- driver context ----------------------------------------------------------

@@ -214,12 +214,12 @@ def test_cancelled_subscription_not_called(manager, recorder):
 
 
 def test_callbacks_called_outside_of_lock(manager):
-    """Callbacks may use the manager (e.g. active_sessions())."""
+    """Callbacks may use the manager (e.g. set_timeout())."""
     seen = []
     manager.subscribe(on_active=lambda s: seen.append(
-        manager.active_sessions()))
+        manager.set_timeout(SESSION_TIMEOUT)))
     visit(manager, ALICE)
-    assert [s for s, _ in seen[0]] == [ALICE]
+    assert seen == [SESSION_TIMEOUT]
 
 
 def test_ping_announced_by_next_check(manager, recorder):
@@ -261,59 +261,6 @@ def test_start_stop():
     assert manager.running is False
     assert not timer.is_alive()
     manager.stop()
-
-
-def test_active_sessions_lists_sessions_with_idle_time(manager, clock):
-    manager.ping(Session('alice', 'k1'))
-    clock.advance(30)
-    manager.ping(Session('bob', 'k2'))
-    clock.advance(10)
-    assert manager.active_sessions() == [(Session('bob', 'k2'), 10.0),
-                                         (Session('alice', 'k1'), 40.0)]
-
-
-def test_active_sessions_excludes_own_key(manager):
-    manager.ping(Session('alice@pc1', 'k1'))
-    manager.ping(Session('alice@pc2', 'k1'))
-    manager.ping(Session('bob', 'k2'))
-    exclude = Session('alice@pc3', 'k1')
-    assert [str(s) for s, _ in manager.active_sessions(exclude=exclude)] == \
-        ['bob#k2']
-
-
-def test_active_sessions_excludes_expired_before_check(manager, clock):
-    """Sessions idle for the session timeout are not active, even if
-    check() did not remove them yet."""
-    manager.ping(Session('alice', 'k1'))
-    clock.advance(SESSION_TIMEOUT / 2)
-    manager.ping(Session('bob', 'k2'))
-    clock.advance(SESSION_TIMEOUT / 2)
-    assert [str(s) for s, _ in manager.active_sessions()] == ['bob#k2']
-
-
-def test_active_sessions_lists_anonymous_sessions(manager):
-    manager.ping(Session('carol'))
-    manager.ping(Session('dave'))
-    exclude = Session('alice', 'k1')
-    assert sorted(str(s) for s, _ in manager.active_sessions(exclude=exclude)) \
-        == ['carol#anonymous', 'dave#anonymous']
-
-
-def test_active_sessions_excludes_same_anonymous_session(manager):
-    """Anonymous sessions are only of the same owner if they have the
-    same name."""
-    manager.ping(Session('carol'))
-    manager.ping(Session('dave'))
-    assert [str(s) for s, _ in manager.active_sessions(
-        exclude=Session('carol'))] == ['dave#anonymous']
-
-
-def test_active_sessions_forgets_inactive_sessions(manager, clock):
-    visit(manager, Session('alice', 'k1'))
-    clock.advance(SESSION_TIMEOUT + 1)
-    manager.check()
-    assert manager.active_sessions() == []
-    assert manager._last_seen == {}
 
 
 def test_get_session_hashes_key(manager):

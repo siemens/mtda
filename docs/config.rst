@@ -41,10 +41,11 @@ General settings
   * ``device-wait-timeout``: integer [optional]
       Time (in seconds) the agent waits on start-up for the device nodes
       required by the configured drivers, such as the ``port`` of
-      ``serial`` consoles, the ``device`` (and ``cow`` device) of ``usbf``
-      storages and the ``device`` of ``ustreamer`` video. This is a single
-      deadline for all these devices, not a timeout per driver. Defaults
-      to ``30``; ``0`` disables waiting (the devices are checked once).
+      ``serial`` consoles, the block ``device`` (and ``cow`` device) of
+      ``usbf`` storages and the ``device`` of ``ustreamer`` video. This is a
+      single deadline for all these devices, not a timeout per driver.
+      Defaults to ``30``; ``0`` disables waiting (the devices are checked
+      once).
       When devices are still missing after the timeout, the agent fails to
       start and lists the missing devices; systemd then restarts it. Keep
       it below the ``TimeoutStartSec`` of ``mtda.service`` (300 seconds).
@@ -104,11 +105,11 @@ General settings
       Type of the machine: ``physical``, ``qemu`` or ``docker`` (defaults to
       ``physical``).
 
-* **[console]** and **[console.<name>]** sections [optional]
+* **[console.<name>]** sections [optional]
     Specify the consoles of the device when running the agent-side of MTDA
     (these sections are ignored when running MTDA as a client). The
     ``driver`` key should be set, other settings in these sections are
-    driver-specific.
+    driver-specific. ``[console.default]`` configures the default console.
 
   * ``driver``: string [required]
       Select a console driver, see `Console settings`_.
@@ -131,21 +132,17 @@ General settings
     Configure the power outlets: the power controllers of the device (e.g.
     its power supplies) and of equipment used with it, see `Power
     outlets`_. The driver may be selected with ``driver``. Power outlets are
-    always named: there is no ``[power]`` section.
+    always named (the deprecated ``[power]`` section is read as
+    ``[power.default]``).
 
   * ``driver``: string [required]
       Select a power driver from ``aviosys_8800``, ``anel``, ``gpio``,
       ``pduclient``, ``shellcmd`` and ``usbrelay``.
 
   * ``follow``: boolean [optional]
-      Whether the outlet is switched on and off with the device, see `Power
-      outlets`_. Defaults to ``yes``. ``follow = no`` requires
-      ``extern = yes``.
-
-  * ``extern``: boolean [optional]
-      Whether the outlet powers external equipment (a debug probe, a USB
-      hub, a fan...) rather than the device, see `Power outlets`_. Defaults
-      to ``no``.
+      Whether the outlet is switched on and off with the device and counts
+      for its power status (``yes``) or is only switched by hand (``no``),
+      see `Power outlets`_. Defaults to ``yes``.
 
   * ``retries``: integer [optional]
       Attempts of the power controller to switch the outlet before failing,
@@ -158,16 +155,17 @@ General settings
   * ``control``: integer [optional]
       Remote port listening for gRPC requests (defaults to ``5556``). All
       traffic — control commands, console streaming and data transfers — flows
-      over this single port.
+      over this single port. When the client connects through an SSH tunnel
+      (see ``ssh-host``), it is the port of the agent on the SSH host side.
 
   * ``host``: string [optional]
       Remote host name or ip to connect to as a client to interact with the
-      MTDA agent (defaults to ``localhost``). When the client connects
-      through an SSH tunnel (see ``ssh-host``), it is resolved by the SSH host:
-      ``localhost`` is then the agent running on the SSH host.
+      MTDA agent (defaults to ``localhost``). When the client connects through
+      an SSH tunnel (see ``ssh-host``), it is resolved by the SSH host
+      (``localhost`` being the agent running on the SSH host).
 
   * ``ssh-host``: string [optional]
-      Default SSH destination (``[user@]host`` or an alias of
+      *Experimental.* Default SSH destination (``[user@]host`` or an alias of
       ``~/.ssh/config``) used by ``mtda-cli --ssh`` (``--ssh`` without host)
       to reach the agent through an SSH tunnel, see the ``--ssh`` option of
       ``mtda-cli``.
@@ -206,10 +204,11 @@ General settings
       ``[console.monitor]``) before sending a space and sending a custom boot
       command. Without ``name``, the default console is used.
 
-* **[storage]** and **[storage.<name>]** sections [optional]
+* **[storage.<name>]** sections [optional]
     Configure the shared storages that may be swapped between the device
     attached to MTDA and the host running the agent, see `Shared storage
     settings`_. The driver of each storage will be selected with ``driver``.
+    ``[storage.default]`` configures the default storage.
 
   * ``driver``: string [required]
       Select a shared storage driver from ``docker``, ``qemu``, ``samsung``,
@@ -218,6 +217,12 @@ General settings
   * ``hotplug``: boolean [optional]
       Whether the shared storage may be swapped while the device is on, see
       `Shared storage settings`_. Defaults to the default of the driver.
+
+  * ``follow``: boolean [optional]
+      Whether the shared storage is attached to the device when it is
+      powered on and switched back to the host when it is powered off
+      (``yes``) or only swapped by hand (``no``), see `Shared storage
+      settings`_. Defaults to ``yes``.
 
 * **[network]** section [optional]
     Configure a network link between the device under test and the host running
@@ -446,7 +451,7 @@ The machine passes the following endpoints to the ``qemu`` drivers:
 
 * a QMP socket per driver (``<runtime-dir>/qmp-<name>.sock``): keyboard,
   mouse, video, each shared storage (``qmp-storage.sock`` for
-  ``[storage]``, ``qmp-storage-<name>.sock`` for ``[storage.<name>]``) have
+  ``[storage.default]``, ``qmp-storage-<name>.sock`` for ``[storage.<name>]``) have
   their own QMP connection to QEMU, the machine itself uses
   ``qmp-machine.sock`` to switch the power of the target;
 
@@ -461,7 +466,7 @@ The machine passes the following endpoints to the ``qemu`` drivers:
   configuration order);
 
 * the default image file of each shared storage in ``<state-dir>``
-  (``<state-dir>/usb-storage.img`` for ``[storage]``,
+  (``<state-dir>/usb-storage.img`` for ``[storage.default]``,
   ``<state-dir>/usb-storage-<name>.img`` for ``[storage.<name>]``).
 
 Each shared storage using the ``qemu`` driver is a USB storage device of the
@@ -542,14 +547,14 @@ drivers.
 Console settings
 ----------------
 
-The ``[console]`` and ``[console.<name>]`` sections configure the consoles
-for interacting with the device under test, e.g. a serial console and a
-second serial port used by the boot loader. Console names may only use
-letters, digits, ``_`` and ``-`` (``[console.primary]`` is invalid). The
-console configured in ``[console]`` is named ``primary`` and is the default
-console: ``[console.<name>]`` sections always configure additional consoles.
-Without a ``[console]`` section, there is no default console and clients have
-to name the console to use.
+The ``[console.<name>]`` sections configure the consoles for interacting
+with the device under test, e.g. a serial console and a second serial port
+used by the boot loader. Console names may only use letters, digits, ``_``
+and ``-`` (``[console.console]`` is invalid). The console configured in
+``[console.default]`` is the default console. Without it, there is no
+default console and clients have to name the console to use. A
+``[console]`` section is deprecated: it is read as ``[console.default]`` and
+a warning is printed.
 
 Data received on each console is logged in its own ring buffer and streamed
 to MTDA clients. All console operations (send, wait, read or clear the ring
@@ -695,8 +700,8 @@ MTDA powers the device on and off with the power of its machine (see
   themselves (the QEMU process is paused and resumed, the container stopped
   and started): they need no power section.
 
-* ``physical`` machines are powered by their board outlets: the power
-  outlets that are not ``extern`` (see `Power outlets`_). Without board
+* ``physical`` machines are powered by the power outlets following the
+  device (``follow = yes``, see `Power outlets`_). Without following
   outlets, the power of the device is not controlled by MTDA: the device is
   assumed to be on.
 
@@ -750,16 +755,17 @@ Power outlets
 ~~~~~~~~~~~~~
 
 ``[power.<name>]`` sections configure power outlets: the power controllers
-of the device (e.g. its power supplies, the board outlets) and of external
-equipment used with it such as a debug probe, a USB hub or a fan (extern
-outlets). Outlet names may only use letters, digits, ``_`` and ``-``
-(``[power.primary]`` and ``[power.power]`` are invalid). Each outlet has its
-own driver.
+of the device (e.g. its power supplies) and of equipment used with it such
+as a debug probe, a USB hub or a fan. Outlet names may only use letters,
+digits, ``_`` and ``-`` (``[power.power]`` is invalid). Each outlet has its
+own driver. A ``[power]`` section is deprecated: it is read as
+``[power.default]`` and a warning is printed.
 
-Outlets with ``follow = no`` must be ``extern = yes``: MTDA refuses to start
-otherwise. Outlets following a ``qemu`` or ``docker`` machine should be
-``extern`` as well: board outlets are taken into account for the power status
-of the device.
+Outlets following the device are taken into account for its power status,
+whatever they power: equipment switched with the device (e.g. a fan) counts
+for the power status of the device as well. Use ``follow = no`` for
+equipment that does not power the device and is switched by hand (e.g. a
+debug probe).
 
 Changes of the status of an outlet are published as ``POWER <name>
 <status>`` events (e.g. ``POWER probe ON``). Outlets may always be switched
@@ -776,16 +782,11 @@ settings apply to all outlets:
     following the device are switched on after it was started and off
     before it is stopped (by ``qemu`` and ``docker`` machines), in
     configuration order: an outlet that cannot be switched fails the power
-    on or off of the device, whatever the type of machine. Outlets that do
-    not follow the device are only switched by hand: they are left as they
-    are when MTDA starts or stops and by the idle power off. ``follow = no``
-    requires ``extern = yes``: board outlets always follow the device.
-
-* ``extern``: boolean [optional]
-    Whether the outlet powers external equipment (defaults to ``no``).
-    Outlets that are not extern are board outlets: they power the device,
-    its power status is derived from them, and they make the power of a
-    ``physical`` machine controllable. Extern outlets are never taken into
+    on or off of the device, whatever the type of machine. The power status
+    of the device is derived from them and they make the power of a
+    ``physical`` machine controllable. Outlets that do not follow the
+    device are only switched by hand: they are left as they are when MTDA
+    starts or stops and by the idle power off, and are never taken into
     account for the power status of the device.
 
 * ``retries``: integer [optional]
@@ -795,26 +796,28 @@ settings apply to all outlets:
     the power controller then reports the requested status (the value
     returned by the driver when switching is ignored).
 
-Outside of a power sequence (e.g. when a board outlet is switched with
+Outside of a power sequence (e.g. when a following outlet is switched with
 ``mtda-cli power`` or when a change made outside of MTDA is detected), the
 power status of the device is derived from the status of the machine
-(``qemu`` and ``docker`` machines) and of the board outlets:
+(``qemu`` and ``docker`` machines) and of the following outlets:
 
 =================================  ==========================
-Board outlets (and machine)        Power status of the device
+Following outlets (and machine)    Power status of the device
 =================================  ==========================
 any ``UNSURE``                     ``UNSURE``
 otherwise any on                   ``ON``
 all off                            ``OFF``
 =================================  ==========================
 
-Without board outlets on a ``physical`` machine, the recorded status is
+Without following outlets on a ``physical`` machine, the recorded status is
 kept. A status derived this way means the device was powered on or off
 without the power sequence: only the services of MTDA learn the new status.
 MTDA cannot protect the shared storages attached to a device powered on
-this way: a shared storage that cannot be hotplugged is not attached to the
-device and its uses in progress (e.g. a mount) are not ended; it may not be
-used anymore once the device was detected to be on.
+this way: a shared storage following the device is not attached to it (nor
+switched back to the host when the device is detected to be off) and the
+uses in progress of a storage that cannot be hotplugged (e.g. a mount) are
+not ended; it may not be used anymore once the device was detected to be
+on.
 
 Example of a PC with redundant power supplies and a debug probe::
 
@@ -830,7 +833,6 @@ Example of a PC with redundant power supplies and a debug probe::
     driver = usbrelay
     lines = HURTM_1
     follow = no
-    extern = yes
 
 ``mtda-cli target on`` switches ``psu1`` then ``psu2`` on, the debug probe
 is left as it is (``mtda-cli power on -n probe``). To test the outage of a power
@@ -957,15 +959,14 @@ system running the MTDA agent. The following settings are supported:
 Shared storage settings
 -----------------------
 
-The ``[storage]`` and ``[storage.<name>]`` sections configure the shared
-storage devices that may be used either from the device under test or from
-the host running the MTDA agent, e.g. a SD card the device boots from and a
-USB drive holding data. Storage names may only use letters, digits, ``_`` and
-``-`` (``[storage.primary]`` is invalid). The storage configured in
-``[storage]`` is named ``primary`` and is the default storage:
-``[storage.<name>]`` sections always configure additional storages. Without a
-``[storage]`` section, there is no default storage and clients have to name
-the storage to use.
+The ``[storage.<name>]`` sections configure the shared storage devices that
+may be used either from the device under test or from the host running the
+MTDA agent, e.g. a SD card the device boots from and a USB drive holding
+data. Storage names may only use letters, digits, ``_`` and ``-``
+(``[storage.storage]`` is invalid). The storage configured in
+``[storage.default]`` is the default storage. Without it, there is no default
+storage and clients have to name the storage to use. A ``[storage]`` section
+is deprecated: it is read as ``[storage.default]`` and a warning is printed.
 
 Each storage has its own driver, settings and state: it is swapped,
 written and mounted independently from the others, and
@@ -976,7 +977,7 @@ list`` lists the configured storages. Storage events name the storage they
 are about: ``STORAGE <name> <status> [details]``.
 
 The resources of the host used by a storage are named after it: no suffix
-for the default storage (``[storage]``), ``-<name>`` for the others. Its
+for the default storage (``[storage.default]``), ``-<name>`` for the others. Its
 partitions are mounted below ``/media/mtda/storage`` (or
 ``/media/mtda/storage-<name>``): partition ``N`` on ``p<N>``, an
 unpartitioned storage on ``disk``. When it is mounted by a client (``storage
@@ -1030,23 +1031,19 @@ following settings apply to all drivers:
     Setting ``hotplug = yes`` for a driver that does not support it is
     reported as an error and ignored.
 
-    A shared storage that is not hotplugged is attached to the device each
-    time the device is powered on (if it was attached to the host) and may
-    only be used (swapped, written, mounted, copied to or from...) while the
-    device is known to be off: its operations are refused (``shared storage
-    cannot be used while the target is on``) while the device is on, while
-    its power status is unknown (e.g. when the power controller failed or
-    when the agent starts) and while it is being powered on or off
-    (``... while the target is busy (<transition>)``). Powering
-    the device on unmounts the partitions mounted on the host (``storage
-    mount --on-agent``) and stops the write of an image in progress; client
-    mounts and copies in progress break. It fails when the storage cannot be
-    attached to the device. Use this mode when the device boots from the
-    shared storage.
+    A shared storage that is not hotplugged may only be used (swapped,
+    written, mounted, copied to or from...) while the device is known to be
+    off: its operations are refused (``shared storage cannot be used while
+    the target is on``) while the device is on, while its power status is
+    unknown (e.g. when the power controller failed or when the agent
+    starts) and while it is being powered on or off (``... while the target
+    is busy (<transition>)``). Powering the device on unmounts the
+    partitions mounted on the host (``storage mount --on-agent``) and stops
+    the write of an image in progress, whether the storage follows the
+    device or not; client mounts and copies in progress break.
 
-    A hotplugged shared storage is never attached to the device automatically
-    and may be used and swapped while the device is on, e.g. to replace data
-    used by a running device.
+    A hotplugged shared storage may be used and swapped while the device is
+    on, e.g. to replace data used by a running device.
 
     .. warning::
        MTDA cannot know whether the running device uses the shared storage
@@ -1066,6 +1063,67 @@ following settings apply to all drivers:
     MTDA tracks the power status of the device from its own power operations
     and detects changes made outside of MTDA within 30 seconds (see `Power
     settings`_).
+
+* ``follow``: boolean [optional]
+    Whether the shared storage follows the device (defaults to ``yes``). A
+    storage following the device is attached to it before it is powered on
+    (if it was attached to the host) and switched back to the host after it
+    was powered off: powering the device on fails when the storage cannot
+    be attached to the device, the power off is reported as failed when the
+    storage cannot be switched back to the host (the device is off anyway).
+    As the device is off, the storage is switched back to the host even if
+    the device did not release it (e.g. a ``usbf`` medium it still had
+    mounted, with the ``forced_eject`` attribute of the kernel, Linux 5.19
+    or later).
+    A storage that does not follow the device is only swapped by hand
+    (``storage host`` and ``storage target``): it is left where it is when
+    the device is powered on or off.
+
+    Storages only follow the device when MTDA powers it on or off (``target
+    on|off|toggle``, the API, scripts, the idle power off, the power off
+    after a failed power on and the power off when the agent stops). They
+    are not moved when the agent starts (although it powers the device off)
+    nor when a change of the power of the device made outside of MTDA is
+    detected.
+
+    ``follow`` and ``hotplug`` are independent:
+
+    ==========  ===========  ==============================================
+    ``follow``  ``hotplug``  Behaviour and use case
+    ==========  ===========  ==============================================
+    ``yes``     ``no``       Attached to the device at power on, back to the
+                             host at power off, locked while the device is
+                             on: the device boots from the shared storage
+                             (default of most drivers).
+    ``no``      ``no``       Left where it is, locked while the device is
+                             on: e.g. the device boots from its local disk
+                             while the storage is attached to the host.
+    ``no``      ``yes``      Never moved automatically, may be swapped at
+                             any time: a data disk swapped while the device
+                             runs (``configs/qemu.ini``).
+    ``yes``     ``yes``      Attached to the device at power on, back to the
+                             host at power off, may be swapped while the
+                             device is on: only if the device does not
+                             depend on it while running.
+    ==========  ===========  ==============================================
+
+* ``sync-interval``: size [optional]
+    Amount of data written to the shared storage by ``storage write``
+    between two syncs of its medium (defaults to ``64MiB``, ``0`` disables
+    the periodic syncs: the image is only synced when its write ends).
+    Blocks skipped with a ``bmap`` file count as written. A unit suffix is
+    required (e.g. ``16MiB``, ``1GiB``). Not used by the ``docker``
+    driver.
+
+    Without periodic syncs, the data of the image accumulates in the page
+    cache of the host running the agent (up to a fifth of its memory) and
+    is only written to the medium when the write ends: the agent then waits
+    until all of it reached the medium (which may take a minute on a slow
+    medium), the progress reported runs ahead of what is on the medium and
+    stopping a write takes as long. Syncing every ``sync-interval`` bounds
+    the data pending at the end of a write (and the memory it uses) at the
+    cost of some throughput: larger intervals write faster, smaller ones
+    end (or stop) writes sooner. A sync failure fails the write.
 
 Driver-specific settings are detailed below.
 
@@ -1088,11 +1146,12 @@ the shared storage to the emulated machine as a USB mass storage device
 (attached again on the next power on if QEMU was restarted to switch the
 firmware). The following settings are supported:
 
-* ``file``: string [optional]
-  Path to the image (``raw`` or ``qcow2``) to be used as virtual USB mass
-  storage (defaults to ``usb-storage.img``, ``usb-storage-<name>.img`` for
-  ``[storage.<name>]``, in ``<state-dir>``, which defaults to
-  ``/var/lib/mtda``). A ``raw`` image is created if it does not exist.
+* ``device``: string [optional]
+  Block device or image file (``raw`` or ``qcow2``) to be used as virtual USB
+  mass storage (defaults to ``usb-storage.img``, ``usb-storage-<name>.img``
+  for ``[storage.<name>]``, in ``<state-dir>``, which defaults to
+  ``/var/lib/mtda``). A ``raw`` image of ``size`` is created if the file does
+  not exist.
 
 * ``name``: string [optional]
   Identifier of the USB mass storage device in QEMU (defaults to
@@ -1100,15 +1159,17 @@ firmware). The following settings are supported:
 
 * ``cow``: string [optional]
   Path to the ``qcow2`` image where changes happening at run-time will be
-  written to. These changes may be written to the base image using `storage
-  commit` or reverted with `storage rollback`. Images are written to the
-  base image (the changes are then dropped) while the storage is mounted,
-  inspected and copied to or from through the ``qcow2`` image.
+  written to (created on top of ``device`` if it does not exist). These
+  changes may be written to ``device`` using `storage commit` or reverted
+  with `storage rollback`. Images are written to ``device`` (the changes are
+  then dropped) while the storage is mounted, inspected and copied to or
+  from through the ``qcow2`` image.
 
 * ``size``: size [optional]
-  Size of the virtual USB shared storage device when created (defaults to
-  ``1GiB``). A unit suffix is required (e.g. ``32GiB``, ``512MiB``). Existing
-  files are preserved with their current size.
+  Size of the image file of ``device`` when created (defaults to ``1GiB``),
+  i.e. the size of the storage seen by the target. A unit suffix is required
+  (e.g. ``32GiB``, ``512MiB``). Existing files are preserved with their
+  current size, block devices are used as they are.
 
 ``samsung`` driver settings
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1151,27 +1212,32 @@ copy-on-write devices of a storage are named ``mtda-base`` and ``mtda-cow``
 (``mtda-base-<name>`` and ``mtda-cow-<name>`` for ``[storage.<name>]``). The
 following settings are supported:
 
-* ``device``: string [optional]
-  Block device for the shared storage as seen on the host. On start-up, the
-  agent waits up to ``device-wait-timeout`` seconds (see the ``[main]``
-  section) for the device to appear and fails to start if it is still
-  missing. A warning is issued if the input is not a block device.
+* ``device``: string [required]
+  Block device or image file for the shared storage as seen on the host.
+  Paths below ``/dev`` are block devices: on start-up, the agent waits up to
+  ``device-wait-timeout`` seconds (see the ``[main]`` section) for them to
+  appear and fails to start if they are still missing. Other paths are
+  ``raw`` image files (created with ``size`` if they do not exist) exposed
+  through a loopback device: writes of the target cannot make the file grow
+  and leave the host without free space. Images written with ``storage
+  write`` are written to the file, which then grows if they are larger.
 
 * ``cow``: string [optional]
-  Block device to receive writes to the shared storage in lieu of the source
+  Block device or file to receive writes to the shared storage in lieu of
   ``device``. Changes may be either committed or reverted. Like ``device``,
-  the agent waits for it on start-up (see ``device-wait-timeout``).
-
-* ``file``: string [optional]
-  File for the shared storage: a loopback device will be created to make
-  sure that writes to the shared storage do not cause this file to
-  expand and leave the host without free space. If the file does not exist,
-  it is automatically created with the configured ``size`` (defaults to
-  ``1GiB``). Existing files are preserved with their current size.
+  the agent waits for block devices on start-up (see
+  ``device-wait-timeout``). A file is created on start-up if it does not
+  exist (sparse, as large as ``device``) and exposed through a loopback
+  device. Images written with ``storage write`` bypass the copy-on-write
+  layer: its changes are dropped and it is removed while the image is
+  written to ``device`` (no data is copied to ``cow``), then created again
+  (empty) once the image is closed.
 
 * ``size``: size [optional]
-  Size of the shared storage file when created (defaults to ``1GiB``).
-  A unit suffix is required (e.g. ``32GiB``, ``512MiB``).
+  Size of the image file of ``device`` when created (defaults to ``1GiB``),
+  i.e. the size of the storage seen by the target. A unit suffix is required
+  (e.g. ``32GiB``, ``512MiB``). Existing files are preserved with their
+  current size, block devices are used as they are.
 
 Network settings
 ----------------

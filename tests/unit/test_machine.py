@@ -38,12 +38,12 @@ def qemu_config(tmp_path):
             '[console.debug]\ndriver = qemu\n'
             '[console]\ndriver = qemu\n'
             '[storage]\ndriver = qemu\n'
-            f'file = {tmp_path}/shared.img\n'
+            f'device = {tmp_path}/shared.img\n'
             '[keyboard]\ndriver = qemu\n'
             '[mouse]\ndriver = qemu\n'
             '[video]\ndriver = qemu\n'
             '[storage.data]\ndriver = qemu\n'
-            f'file = {tmp_path}/data.img\n')
+            f'device = {tmp_path}/data.img\n')
 
 
 def _backend(config):
@@ -69,7 +69,7 @@ def test_qemu_endpoints_injected(make_server, qemu_config, tmp_path):
     run = f'{tmp_path}/run'
     assert s.machine.type == 'qemu'
     assert s.machine.backend.qmp.path == f'{run}/qmp-machine.sock'
-    assert s.console_services['primary'].driver.pipe == f'{run}/console-primary'
+    assert s.console_services['default'].driver.pipe == f'{run}/console-default'
     assert s.console_services['debug'].driver.pipe == f'{run}/console-debug'
     assert s.storage_service.driver.qmp.path == f'{run}/qmp-storage.sock'
     assert s.storage_service.driver.bootindex == 100
@@ -89,7 +89,7 @@ def _qemu_storages(tmp_path, *sections):
     for section in sections:
         image = tmp_path / f'{section}.img'
         image.write_bytes(b'')
-        config += f'[{section}]\ndriver = qemu\nfile = {image}\n'
+        config += f'[{section}]\ndriver = qemu\ndevice = {image}\n'
     return config
 
 
@@ -99,9 +99,9 @@ def test_qemu_storages(make_server, tmp_path):
                                    'storage.more'))
     run = f'{tmp_path}/run'
     storages = storage_drivers(s)
-    assert list(storages) == ['data', 'primary', 'more']
-    assert default_instance('storage', s.storage_services) == 'primary'
-    assert s.storage_service.driver is storages['primary']
+    assert list(storages) == ['data', 'default', 'more']
+    assert default_instance('storage', s.storage_services) == 'default'
+    assert s.storage_service.driver is storages['default']
     assert [(d.qmp.path, d.bootindex, d.device_id)
             for d in storages.values()] == [
         (f'{run}/qmp-storage-data.sock', 101, 'usb-storage-data'),
@@ -132,7 +132,7 @@ def test_qemu_storage_default_image(make_server, tmp_path):
                     '[storage.data]\ndriver = qemu\n')
     assert os.path.exists(f'{tmp_path}/state/usb-storage.img')
     assert os.path.exists(f'{tmp_path}/state/usb-storage-data.img')
-    assert s.storage_services['primary'].driver.size == 1024**3
+    assert s.storage_services['default'].driver.size == 1024**3
     assert s.storage_services['data'].driver.file == \
         f'{tmp_path}/state/usb-storage-data.img'
     assert s.storage_services['data'].driver.size == 1024**3
@@ -156,7 +156,7 @@ def test_qemu_explicit_endpoints_kept(make_server, tmp_path):
                     '[keyboard]\ndriver = qemu\nqmp = /custom/qmp.sock\n'
                     '[console]\ndriver = qemu\npipe = /custom/serial\n')
     assert s.input_service.keyboard.qmp.path == '/custom/qmp.sock'
-    assert s.console_services['primary'].driver.pipe == '/custom/serial'
+    assert s.console_services['default'].driver.pipe == '/custom/serial'
     assert list(s.machine.backend.qmp_sockets.values()) == \
         ['/run/q/qmp-machine.sock', '/custom/qmp.sock']
 
@@ -174,9 +174,9 @@ def test_qemu_command_line(make_server, qemu_config, tmp_path):
     assert not any('qmp-power' in arg for arg in cmd)
     # one pipe per qemu console: the default console first
     assert _options(cmd, '-chardev')[:2] == [
-        f'pipe,id=con-primary,path={run}/console-primary',
+        f'pipe,id=con-default,path={run}/console-default',
         f'pipe,id=con-debug,path={run}/console-debug']
-    assert _options(cmd, '-serial') == ['chardev:con-primary',
+    assert _options(cmd, '-serial') == ['chardev:con-default',
                                         'chardev:con-debug']
     assert _options(cmd, '-vnc') == ['127.0.0.1:1']
     assert _options(cmd, '-uuid') == ['some-uuid']
@@ -191,10 +191,10 @@ def test_qemu_console_index(make_server):
                     '[console.c]\ndriver = qemu\nindex = 4\n')
     ports = s.machine.backend.serial_ports()
     assert [p[0] if p else None for p in ports] == \
-        ['b', 'primary', 'a', None, 'c']
+        ['b', 'default', 'a', None, 'c']
     cmd = s.machine.backend.build_command()
     assert _options(cmd, '-serial') == [
-        'chardev:con-b', 'chardev:con-primary', 'chardev:con-a', 'none',
+        'chardev:con-b', 'chardev:con-default', 'chardev:con-a', 'none',
         'chardev:con-c']
 
 

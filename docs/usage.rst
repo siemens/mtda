@@ -77,9 +77,9 @@ Global options:
 * ``--json``:
     Print the result as JSON (see `JSON output`_).
 * ``--ssh[=HOST]``:
-    Connect to the agent through an SSH tunnel to ``HOST`` (see `SSH
-    tunnel`_). Without ``HOST``, the ``ssh-host`` setting of the ``[remote]``
-    section of the configuration is used.
+    *Experimental.* Connect to the agent through an SSH tunnel to ``HOST``
+    (see `SSH tunnel`_). Without ``HOST``, the ``ssh-host`` setting of the
+    ``[remote]`` section of the configuration is used.
 * ``--debug[=LEVEL]``:
     Print what the client does to stderr (see `Debug messages`_): ``LEVEL``
     ``1`` (the default), ``2`` for details or ``0`` for nothing.
@@ -98,7 +98,7 @@ given (the options take precedence):
   ``control``) settings of ``[remote]``.
 * ``MTDA_SESSION_KEY``: session key (``-k``), overriding the ``session-key``
   setting of ``[main]``.
-* ``MTDA_SSH``: SSH host to tunnel through (``--ssh``).
+* ``MTDA_SSH``: SSH host to tunnel through (``--ssh``, experimental).
 * ``MTDA_DEBUG``: debug level (``--debug``).
 
 ``MTDA_SESSION`` names the session of the client (``<name>#<key>``, see
@@ -113,7 +113,7 @@ asked for more with ``--debug`` (or ``MTDA_DEBUG``):
 * ``1`` (``--debug``): what the client does, such as the SSH tunnel it opened
   or the agent it found with Zeroconf.
 * ``2`` (``--debug=2``): details, such as the configuration files read, the
-  ``ssh`` command and the output of ``ssh``.
+  ``ssh`` commands and the output of ``ssh``.
 
 The level must be attached to the option with ``=``: ``mtda-cli --debug target
 on`` runs ``target on`` at level 1. The ``debug`` setting of ``[main]`` only
@@ -126,14 +126,20 @@ standard ``logging`` module (``mtda.*`` loggers).
 SSH tunnel
 ^^^^^^^^^^
 
+.. note::
+
+   ``--ssh`` is experimental: its behavior and options may still change, and
+   SSH setups not covered below may not work yet. Please report the ones that
+   do not.
+
 When the gRPC port of the agent may not be reached directly (e.g. it only
 listens on the loopback interface of the MTDA host or is behind a firewall),
 ``mtda-cli`` may connect to it through an SSH tunnel with ``--ssh``. The tunnel
 is set up by the OpenSSH client (``ssh``, package ``openssh-client``) run by
-``mtda-cli``, which forwards a random local port to the agent: the settings of
-``~/.ssh/config`` (aliases, ``User``, ``IdentityFile``, ``ProxyJump``...),
-``ssh-agent`` and password or passphrase prompts are supported as with
-``ssh``. The tunnel is closed when ``mtda-cli`` exits::
+``mtda-cli``: the login settings of ``~/.ssh/config`` (aliases, ``User``,
+``IdentityFile``, ``ProxyJump``...), ``ssh-agent`` and password or passphrase
+prompts are supported as with ``ssh``. No change of ``~/.ssh/config`` is
+needed. The tunnel is closed when ``mtda-cli`` exits::
 
     # tunnel through lab1 to the agent running on lab1
     $ mtda-cli --ssh=lab1 target on
@@ -143,7 +149,7 @@ is set up by the OpenSSH client (``ssh``, package ``openssh-client``) run by
 
 ``HOST`` uses the ssh syntax (``[user@]hostname`` or an alias of
 ``~/.ssh/config``) and must be attached to the option with ``=``:
-``mtda-cli --ssh target on`` tunnels to the ``ssh-host`` setting and runs
+``mtda-cli --ssh target on`` tunnels through the ``ssh-host`` setting and runs
 ``target on``. Without ``--ssh``, the ``MTDA_SSH`` environment variable may
 name the SSH host (``MTDA_SSH=lab1 mtda-cli target on``).
 
@@ -158,6 +164,32 @@ With ``mtdas://`` (TLS), the certificate of the agent is checked against its
 host name (or the ``tls_server_name`` setting), not the local end of the
 tunnel.
 
+The tunnel is set up in two steps, so that nothing but the login settings of
+the SSH configuration is used:
+
+1. ``ssh -f -N`` connects to the host with all the forwards of its
+   configuration cleared (``ClearAllForwardings``) and without remote
+   command, terminal or local command. It returns once connected:
+   ``mtda-cli`` fails with the error of ``ssh`` when the connection cannot be
+   established (e.g. unknown or unreachable host, authentication refused).
+2. ``ssh -O forward``, sent to that connection through a control socket of
+   its own, forwards a UNIX socket to the agent. It does not read the SSH
+   configuration (``-F /dev/null``).
+
+Both sockets are in a private temporary directory: no local TCP port is used,
+so the ``LocalForward``, ``RemoteForward`` and ``DynamicForward`` settings of
+the host, ports taken by other programs or another ``ssh`` you keep running to
+the same host do not matter, and connection sharing set up in
+``~/.ssh/config`` (``ControlMaster`` / ``ControlPath``) is not used. Each
+``mtda-cli`` command opens a connection of its own: use keys with
+``ssh-agent`` to avoid being asked for a password each time. With
+``--debug=2``, the ``ssh`` commands and their output are shown (see `Debug
+messages`_); run ``ssh`` yourself to debug the SSH connection.
+
+To use a forward of your own instead (e.g. a ``LocalForward`` of an ``ssh``
+you keep running), connect to its local port without ``--ssh``
+(``mtda-cli -r localhost:15556 ...``).
+
 Commands serving data in the background (``storage mount``, ``storage
 connect``, ``video view`` and ``video proxy``, unless run with
 ``--foreground``) open a tunnel of their own, from a process without
@@ -170,15 +202,6 @@ may only be used if ``sudo`` keeps the ``SSH_AUTH_SOCK`` variable (``sudo -E``
 or ``env_keep``)::
 
     $ sudo --preserve-env=SSH_AUTH_SOCK mtda-cli --ssh=lab1 storage mount
-
-The tunnel is set up with ``ssh -f``: ``mtda-cli`` fails with the error of
-``ssh`` when the SSH connection cannot be established (e.g. unknown or
-unreachable host, authentication refused). The ``ssh`` running in the
-background is controlled through a control socket of its own (connection
-sharing set up in ``~/.ssh/config`` with ``ControlMaster`` / ``ControlPath``
-is not used) and stopped when ``mtda-cli`` exits. With ``--debug=2``, the
-``ssh`` command and its output are shown
-(see `Debug messages`_); run ``ssh`` yourself to debug the SSH connection.
 
 Target commands
 ~~~~~~~~~~~~~~~
@@ -252,32 +275,17 @@ every key; the console, video and storage contents are not::
     locked by user@mtda until 2026-11-24 18:53:58 (30 minutes remaining, reason: debugging kernel crash)
 
 Locking requires a session key (see `Command line`_): anonymous sessions are
-refused, with or without ``--force``::
+refused::
 
     $ mtda-cli target lock
     a session key is required to lock the target
     set a session key with -k, $MTDA_SESSION_KEY or the session-key setting of [main]
 
-The lock is also refused while sessions of other keys (anonymous sessions
-included) are using the target, i.e. sent a request within the ``session``
-timeout (see the ``[timeouts]`` section of the configuration). A client mount
-of a shared storage (``storage mount``, ``storage connect``) keeps its session
-active while it is mounted. Merely receiving events (e.g. an idle
-``mtda-cli`` console or web UI) or a video stream does not count. The refusal
-lists the sessions in use and why::
-
-    $ mtda-cli -k my-secret-key target lock
-    target in use by bob@pc2 (active 40s ago), web@10.0.0.5 (active 2s ago); force the lock to take it over
-    lock with 'mtda-cli target lock --force' to end their calls and streams
-
-``target lock -f`` / ``--force`` locks the target anyway: the calls and streams
-of the other keys are then ended, their client mounts of shared storages
-included (see `Storage commands`_).
-``--force`` never takes over a
-lock held by another key, and renewing one's own lock never requires it. The
-lock button of the web UI asks for a confirmation before locking with force.
-The web UI behavior while the target is locked by another key is described in
-`Target lock in the web UI`_.
+Locking the target ends the calls and streams of the sessions of other keys
+(anonymous sessions included), their client mounts of shared storages
+included (see `Storage commands`_). Locking never takes over a lock held by
+another key. The web UI behavior while the target is locked by another key is
+described in `Target lock in the web UI`_.
 
 .. code-block:: bash
 
@@ -286,9 +294,6 @@ The web UI behavior while the target is locked by another key is described in
 
     # Lock with a custom duration (1 to 240 minutes) and optional reason
     $ mtda-cli -k my-secret-key target lock -d 60 -r "debugging kernel crash"
-
-    # Lock even though other sessions are using the target (ends their use)
-    $ mtda-cli -k my-secret-key target lock --force
 
     # Check whether the target is locked and by whom
     $ mtda-cli -k my-secret-key target locked
@@ -299,9 +304,9 @@ The web UI behavior while the target is locked by another key is described in
 
 The target lock uses a fixed deadline: client activity does not extend it.
 Re-locking the target with the same key before the deadline expires re-arms the
-deadline (whether or not other keys are using the target). If the target is
+deadline. If the target is
 already locked by another key, ``target lock`` fails with an error detailing
-the owner and remaining time, with or without ``--force``. Only the owner key
+the owner and remaining time. Only the owner key
 may explicitly unlock the target before the deadline expires. The lock is
 released when its deadline expires or when it is unlocked, not when its owner
 goes idle.
@@ -386,7 +391,7 @@ Power commands
 Power outlets (see the ``[power.<name>]`` sections of the configuration),
 e.g. the power supplies of the device, a debug probe or a USB hub, are
 switched on and off with the device unless configured otherwise (``follow =
-no`` with ``extern = yes``). The ``power`` command switches an outlet on its own, whatever the power
+no``). The ``power`` command switches an outlet on its own, whatever the power
 of the device, e.g. to test the outage of one of its redundant power
 supplies.
 
@@ -409,8 +414,8 @@ status::
     psu2   gpio      yes     OFF
     probe  usbrelay  no      OFF
 
-The power status of the device is derived from its board outlets (the outlets
-that are not ``extern``) when they are switched on their own or changed outside
+The power status of the device is derived from the outlets following it
+(``follow = yes``) when they are switched on their own or changed outside
 of MTDA (detected within 30 seconds): it is ``UNSURE`` if any of them is
 ``UNSURE``, otherwise on as long as any of them is on (e.g. ``psu2`` switched
 off above while ``psu1`` keeps the device on), off once all of them are off.
@@ -483,7 +488,7 @@ commands above use the default console; select another console by specifying
 List the consoles of the device (the default console is marked with ``*``)::
 
     $ mtda-cli console list
-    * primary  serial
+    * default  serial
       monitor  serial
 
 Storage commands
@@ -494,9 +499,11 @@ supported setups (e.g. using special hardware such as the SDMux or when
 sharing a media attached to the MTDA host using USB Function). In most
 configurations, the target device must be OFF when swapping the shared
 device between the ``HOST`` (i.e. the system running the MTDA daemon) and
-the ``TARGET`` device: such a shared device is attached to the ``TARGET``
-automatically when the target is powered on (see the ``hotplug`` setting of
-the ``[storage]`` section). To attach the shared storage to the host, use::
+the ``TARGET`` device (see the ``hotplug`` setting of the ``[storage.<name>]``
+sections). Unless configured otherwise (``follow = no``), a shared device is
+attached to the ``TARGET`` automatically when the target is powered on and
+switched back to the ``HOST`` when it is powered off. To attach the shared
+storage to the host, use::
 
     $ mtda-cli storage host
 
@@ -514,6 +521,10 @@ Images may also be downloaded from a S3 bucket::
 It should be noted that MTDA supports ``.gz``, ``.bz2``, ``.zst`` and
 raw images.
 
+Interrupting ``storage write`` (e.g. with ``Ctrl-C``) aborts the write: the
+storage may be written again at once, the image written so far is reported as
+corrupted.
+
 The format, partitions and file systems of the shared storage (attached to
 the host) are printed by the ``storage info`` command::
 
@@ -529,7 +540,7 @@ The shared storage may be mounted on the machine running ``mtda-cli`` with the
 needed)::
 
     $ sudo mtda-cli storage mount        # mount all its file systems
-    storage 'primary' of agent attached to /dev/nbd0
+    storage 'default' of agent attached to /dev/nbd0
     mounted on /media/mtda/agent/storage/p1
     mounted on /media/mtda/agent/storage/p2
     $ sudo mtda-cli storage mount p2 /mnt  # mount the 2nd partition on /mnt
@@ -569,7 +580,7 @@ user until it is disconnected (note that ``udev`` may reset the ownership if
 the partition table is modified while connected)::
 
     $ sudo mtda-cli storage connect --user
-    storage 'primary' of agent connected to /dev/nbd0
+    storage 'default' of agent connected to /dev/nbd0
       /dev/nbd0p1      256 MiB  vfat     BOOT
       /dev/nbd0p2     7.75 GiB  ext4     root
     $ dd if=/dev/nbd0p1 of=boot.img bs=1M
@@ -590,8 +601,9 @@ while the target is off::
 
 Powering such a target on unmounts the partitions mounted on the MTDA host
 and breaks the client mounts: unmount the storage first. Powering the target
-off does not affect mounts (a hotplugged storage mounted by a client is
-attached to the host, the target does not see it). The agent also unmounts
+off does not affect mounts of a storage attached to the host (e.g. a
+hotplugged storage mounted by a client, the target does not see it); a
+storage following the target is switched back to the host then. The agent also unmounts
 the storage before it stops, client mounts then lose their connection to the
 agent. File systems that are busy (e.g. a shell in a mount point) are retried
 for a few seconds before being unmounted lazily: what is written to them
@@ -636,7 +648,7 @@ the storage although the file system is mounted read-only.
 
 The shared device may be swapped to the ``TARGET`` device with the
 ``storage target`` command (this is done automatically when powering the
-target on unless the shared device may be hotplugged). Swapping the storage
+target on unless the shared device is configured with ``follow = no``). Swapping the storage
 while it is mounted, written or files are copied breaks these operations::
 
     $ mtda-cli storage target
@@ -659,12 +671,13 @@ another storage by specifying ``-n`` (or ``--name``) after the verb::
 
 Each storage is swapped, written and mounted on its own. The configured
 storages are listed with ``storage list`` (the default one is marked with
-``*``)::
+``*``), with whether they may be used while the target is on (``HOTPLUG``) and
+follow its power (``FOLLOW``)::
 
     $ mtda-cli storage list
-      NAME     DRIVER  ATTACHED  SIZE      PARTITIONS
-    * primary  usbf    host      8.00 GiB  2 (p1: 256 MiB, p2: 7.75 GiB)
-      data     usbf    target    -         -
+      NAME     DRIVER  HOTPLUG  FOLLOW  ATTACHED  SIZE      PARTITIONS
+    * default  usbf    no       yes     host      8.00 GiB  2 (p1: 256 MiB, p2: 7.75 GiB)
+      data     usbf    yes      no      target    -         -
 
 Video commands
 ~~~~~~~~~~~~~~
@@ -833,7 +846,7 @@ Commands printing lists or status print their result as JSON with the global
       }
     ]
     $ mtda-cli --json storage list | jq -r '.[] | select(.default) | .name'
-    primary
+    default
 
 The JSON output holds the same data as the text output, without formatting:
 sizes are in bytes, durations in seconds and fields without value are
@@ -876,7 +889,9 @@ The following commands support ``--json``, their fields are stable:
        ``number``, ``size``, ``fstype``, ``label``).
    * - ``storage list``
      - List of storages: ``name``, ``driver``, ``default`` (boolean),
-       ``attached`` (``host``, ``target`` or ``unknown``), ``layout`` (as
+       ``hotplug`` (boolean, whether the storage may be used while the target
+       is on), ``follow`` (boolean, whether the storage is attached to the
+       target with its power), ``attached`` (``host``, ``target`` or ``unknown``), ``layout`` (as
        printed by ``storage info`` if the storage is attached to the host,
        ``null`` otherwise).
    * - ``target locked``
@@ -948,7 +963,8 @@ change, once it was made and only if the value changed:
   the target.
 * ``STORAGE <name> OPENED <session>``: an image is about to be written,
   ``INITIALIZED`` or ``CORRUPTED [reason]`` (the write failed) the end of
-  the write.
+  the write, sent once the storage was closed (``INITIALIZED``: the image
+  was flushed to the medium).
 * ``SESSION LOCKED|UNLOCKED <name>``: the target lock was taken or
   released (also when its deadline expired), ``<name>`` being the public
   identity of the owner (without its key).
@@ -958,6 +974,10 @@ The other events describe actions:
 * ``STORAGE <name> WRITING <read> <total> <speed> <written>``: progress of
   the write of an image (the last one is sent before ``INITIALIZED`` or
   ``CORRUPTED``).
+* ``STORAGE <name> ABORTING [reason]``: the write of an image will not
+  complete (cancelled by its client, the storage taken by the agent or the
+  write failed): the storage is being closed, which may take a while as its
+  buffers are flushed, ``CORRUPTED [reason]`` follows once it was closed.
 * ``SESSION ACTIVE|INACTIVE <session>``: a session appeared or was idle for
   the ``session`` timeout, ``SESSION RUNNING`` is sent periodically while
   sessions are active and ``SESSION NONE`` once the last one is gone.
@@ -987,23 +1007,30 @@ using the ``-r`` (or ``--remote``) option::
     $ mtda-cli -r mtda-for-pi3.local
 
 The interactive console starts on the default console. Use ``mtda-cli
-console interactive -n <name>`` to start on another console.
+console interactive -n <name>`` to start on another console. It is not
+opened while the target is locked by another key: the owner must unlock it.
 
 Key bindings
 ~~~~~~~~~~~~
 
 The following key bindings may be used to control MTDA from the interactive console:
 
- * ``Ctrl-a`` + ``a``: acquire the target
  * ``Ctrl-a`` + ``b``: paste console buffer to pastebin.com
  * ``Ctrl-a`` + ``c``: start/stop screen capture to "screen.cast"
  * ``Ctrl-a`` + ``i``: print target information (power status, shared storages, etc.)
+ * ``Ctrl-a`` + ``l``: lock the target (the calls of other sessions using
+   the target are ended)
  * ``Ctrl-a`` + ``m``: switch to the next console
- * ``Ctrl-a`` + ``p``: toggle power on/off
+ * ``Ctrl-a`` + ``o``: toggle a power outlet on/off (with several outlets,
+   choose one with ``1``-``9`` from the list shown, any other key cancels)
+ * ``Ctrl-a`` + ``p``: toggle the target on/off (switches the outlets
+   configured with ``follow``)
  * ``Ctrl-a`` + ``q``: quit
- * ``Ctrl-a`` + ``r``: release the target
- * ``Ctrl-a`` + ``s``: swap the shared storage device between the host and target
+ * ``Ctrl-a`` + ``s``: swap a shared storage device between the host and
+   target (the default storage, else the only one, else choose one as for
+   ``o``)
  * ``Ctrl-a`` + ``t``: toggle display of timestamps on the current console
+ * ``Ctrl-a`` + ``u``: unlock the target
 
 Interactive Web UI
 ------------------

@@ -14,7 +14,10 @@ Configuration
 
 The configuration is checked when the agent starts: unknown sections,
 unknown options in ``[machine]``, subsystem sections without ``driver`` and
-sizes without a unit stop the agent from starting.
+sizes without a unit stop the agent from starting. The deprecated
+``[power]``, ``[console]`` and ``[storage]`` sections are read as
+``[power.default]``, ``[console.default]`` and ``[storage.default]`` with a
+warning; configuring both forms is an error.
 
 .. list-table::
    :header-rows: 1
@@ -25,9 +28,9 @@ sizes without a unit stop the agent from starting.
    * - ``variant = X`` (every subsystem section)
      - ``driver = X``
    * - ``[power]`` (one section)
-     - ``[power.<name>]``, one section per outlet. ``[power]`` itself is
-       invalid. New options: ``follow`` (default ``yes``), ``extern``
-       (default ``no``) and ``retries`` (default ``3``), see
+     - ``[power.<name>]``, one section per outlet. ``[power]`` is
+       deprecated and read as ``[power.default]``. New options:
+       ``follow`` (default ``yes``) and ``retries`` (default ``3``), see
        :doc:`config`.
    * - ``[power] variant=qemu`` / ``variant=docker``
      - ``[machine] type=qemu`` / ``type=docker`` (no power outlet needed)
@@ -36,11 +39,13 @@ sizes without a unit stop the agent from starting.
    * - ``[usb]``, ``[usb1]``, ... (USB port switches)
      - Removed, along with the ``gpio``, ``switch`` and
        ``qemu_mass_storage`` switch drivers. Use ``[power.<name>]`` with
-       ``follow=no`` and ``extern=yes`` for switched equipment, or
+       ``follow=no`` for switched equipment, or
        ``[storage.<name>]`` for additional USB drives of QEMU.
    * - A single ``[console]`` / ``[storage]``
-     - Additional ``[console.<name>]`` / ``[storage.<name>]`` sections.
-       ``[console]`` and ``[storage]`` are the default instances.
+     - ``[console.<name>]`` / ``[storage.<name>]`` sections, the default
+       instances are ``[console.default]`` and ``[storage.default]``.
+       ``[console]`` and ``[storage]`` are deprecated and read as
+       ``[console.default]`` and ``[storage.default]``.
    * - ``[video] variant=mjpg_streamer``
      - Removed, use ``driver=ustreamer``.
    * - ``size = 32`` (GiB implied)
@@ -48,6 +53,24 @@ sizes without a unit stop the agent from starting.
        is now 1 GiB (was 8 GiB).
    * - ``[timeouts] lock`` defaults to 5 minutes
      - Defaults to 30 minutes (240 at most).
+   * - ``extern`` setting of ``[power.<name>]`` (development versions of
+       the rewrite)
+     - Removed (ignored if set). Outlets with ``follow = yes`` (the default)
+       are switched with the device and its power status is derived from
+       them; outlets with ``follow = no`` are only switched by hand and
+       never count for the power status. ``follow = no`` with
+       ``extern = yes`` becomes ``follow = no``; outlets with
+       ``extern = yes`` and ``follow = yes`` now count for the power status
+       of the device.
+   * - Shared storages that cannot be hotplugged are attached to the
+       device at power on, hotplugged storages are never moved
+       automatically
+     - New ``follow`` setting of ``[storage.<name>]`` (default ``yes``),
+       independent of ``hotplug``: storages following the device are
+       attached to it at power on and switched back to the host at power
+       off, the others are never moved automatically. Set ``follow = no``
+       for storages swapped by hand (e.g. hotplugged storages, as in
+       ``configs/qemu.ini``).
 
 New settings: ``[main] device-wait-timeout`` and ``[main] session-key`` (see
 below), ``[remote] workers``, ``[remote] ssh-host`` and ``[ui] viewer``.
@@ -83,10 +106,10 @@ After::
     disk.0=/var/lib/mtda/ssd.img
     #disk.0.ephemeral=yes
 
-    [console]
+    [console.default]
     driver=qemu
 
-    [storage]
+    [storage.default]
     driver=qemu
 
 * ``machine`` is renamed to ``model``. ``memory`` needs a unit.
@@ -99,6 +122,10 @@ After::
 * ``[efi]`` and ``[legacy]`` are unchanged.
 * QEMU now runs as long as the agent: powering the target on and off
   resumes and pauses it.
+* Shared storages follow the target by default (``follow = yes``): they
+  are attached to it at power on and switched back to the host at power
+  off. Set ``follow = no`` in ``[storage.<name>]`` to swap them by hand
+  only (as in ``configs/qemu.ini``).
 
 Docker targets
 ~~~~~~~~~~~~~~
@@ -110,10 +137,10 @@ See ``configs/docker.ini`` for a complete example::
     base-image=debian
     command=bash
 
-    [console]
+    [console.default]
     driver=docker
 
-    [storage]
+    [storage.default]
     driver=docker
 
 The ``image`` setting of the old ``[power]`` section is now ``base-image``.
@@ -157,8 +184,7 @@ Target lock and session keys
   ``MTDA_SESSION_KEY``, else ``[main] session-key``.
 * Sessions without a key (or with the key ``default``) may not lock the
   target anymore.
-* Locking the target while sessions of other keys use it fails
-  (``TargetInUse``) unless ``--force`` is given.
+* Locking the target ends the calls of the sessions of other keys.
 * While the target is locked, calls of other keys are refused, and their
   calls in progress are cancelled when the target gets locked.
 * ``SESSION ACTIVE`` / ``INACTIVE`` events carry ``<name>#<hash>`` instead
@@ -229,6 +255,33 @@ Python API, scripts and events
   ``console_toggle`` and ``start``.
 * ``mtda.main`` was removed without alias, the agent is
   ``mtda.server.Server``.
+* An image is written to a storage in a single ``StorageWriteImage`` gRPC
+  call: ``Client.storage_write(size, name, compression, bmap)`` returns
+  the upload (``send()``, ``finish()``, ``cancel()``, context manager),
+  ``Client.storage_write_image(path, name)`` writes a file with it. It
+  replaces ``storage_open()`` (and the socket it returned),
+  ``storage_compression()``, ``storage_bmap_dict()``, ``storage_flush()``
+  and ``storage_close()``, which were removed along with the
+  ``StorageOpen``, ``StorageWrite``, ``StorageCompression``,
+  ``StorageBmapDict``, ``StorageFlush`` and ``StorageClose`` calls (and
+  the matching ``storage_*`` methods of ``mtda.server.Server``). The
+  compression (a ``CONSTS.IMAGE`` value) and the ``bmap`` are given when the
+  storage is opened and only apply to that write. Opening fails with the
+  error of the call (e.g. the storage is already being written, the
+  target is on, the target is locked by another key) before any data is
+  sent. ``finish()`` returns the number of bytes written. Any failure
+  fails the call and is raised by ``send()`` or ``finish()`` as a
+  ``grpc.RpcError``: a failed write (e.g. a corrupt image, no space left)
+  is ``ABORTED`` with the reason of the agent, requests ending without the
+  end of the image are ``INVALID_ARGUMENT``, a write aborted because the
+  target was locked by another key is ``CANCELLED``. The write lives as
+  long as the call: ending it before ``finish()`` returned (``cancel()``,
+  an interrupted or killed client, a lost connection) aborts the write,
+  even once the whole image was sent, and releases the storage at once.
+  A write ending while the client sends nothing (e.g. a stalled sender:
+  "too many retries") also releases the storage at once; the client
+  learns it once it sends more: a following ``send()`` or ``finish()``
+  raises the error.
 * Device and power scripts may no longer use the keyboard driver directly,
   they use the agent API instead: ``mtda.keyboard.esc(5)`` becomes
   ``mtda.keyboard_press('<esc>', repeat=5)``.
@@ -249,6 +302,10 @@ Web UI
 
 * The ``/storage-open`` and ``/storage-close`` REST endpoints were removed,
   images are written over the ``/storage-write`` WebSocket.
+* The ``bmap`` set with ``/storage-set-bmap`` is no longer a setting of the
+  storage: it is kept by ``mtda-www`` for the next ``/storage-write``
+  WebSocket of the same session to the same storage, and written along
+  that image only.
 * ``/whl/...`` was removed. Video is served over the ``/video`` WebSocket.
 * The UI uses a tiled layout: tools scraping or embedding the former UI
   need to be updated.
@@ -257,7 +314,8 @@ Checklist
 ---------
 
 #. Replace ``variant=`` with ``driver=``.
-#. Rename ``[power]`` to ``[power.<name>]``.
+#. Rename ``[power]``, ``[console]`` and ``[storage]`` to
+   ``[power.<name>]``, ``[console.default]`` and ``[storage.default]``.
 #. Move QEMU and Docker settings to ``[machine]`` (``machine`` to
    ``model``, ``storage.<n>`` to ``disk.<n>``, ``image`` to
    ``base-image``).

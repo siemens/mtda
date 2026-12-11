@@ -258,7 +258,7 @@ class QemuBackend(Backend, type='qemu'):
             conf.setdefault('bootindex', str(bootindex))
             # storages are named instances: no clash with other drivers
             endpoint = f'storage{storage_suffix(name)}'
-            conf.setdefault('file', os.path.join(
+            conf.setdefault('device', os.path.join(
                 self.state_dir, f'usb-storage{storage_suffix(name)}.img'))
         elif kind == 'video':
             conf.setdefault('vnc', str(self.vnc))

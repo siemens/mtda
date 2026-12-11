@@ -235,14 +235,14 @@ def test_docker_settings_injected(make_server):
     assert s.machine.type == 'docker'
     expected = {'container': 'mtda-docker', 'image': 'mtda-docker:latest',
                 'base-image': 'debian:trixie', 'command': 'bash'}
-    for driver in (s.storage_service.driver, s.console_services['primary'].driver):
+    for driver in (s.storage_service.driver, s.console_services['default'].driver):
         assert {k: driver.config[k] for k in expected} == expected
     backend = s.machine.backend
     assert backend.image == 'mtda-docker:latest'
     assert backend.base_image == 'debian:trixie'
     assert backend.command == 'bash'
     assert s.storage_service.driver._image == 'mtda-docker:latest'
-    assert s.console_services['primary'].driver._container == 'mtda-docker'
+    assert s.console_services['default'].driver._container == 'mtda-docker'
 
 
 def test_docker_machine_name(make_server):

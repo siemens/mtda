@@ -519,16 +519,239 @@ def test_image_written_through_nbd(monkeypatch, tmp_path, fmt, through_nbd):
             events.append('rollback')
 
     monkeypatch.setattr(image, 'NbdAttachment', Attachment)
-    monkeypatch.setattr(image.commands, 'check_output', lambda cmd: b'')
+    fsync = os.fsync
+    monkeypatch.setattr(image.os, 'fsync',
+                        lambda fd: (events.append('fsync'), fsync(fd)))
     driver = Driver()
     assert driver.open() is True
     driver.write(b'data')
     assert driver.close() is True
     assert target.read_bytes() == b'data'
-    expected = ['rollback']
+    # the image is flushed to the medium before it is detached
+    expected = ['fsync', 'rollback']
     if through_nbd:
-        expected = [('attach', driver.file, False), 'detach', 'rollback']
+        expected = [('attach', driver.file, False), 'fsync', 'detach',
+                    'rollback']
     assert events == expected
+
+
+def test_image_flush_failure(monkeypatch, tmp_path):
+    """A medium the image could not be flushed to is reported (close()
+    returns False), the storage is closed anyway."""
+    import errno
+    from mtda.storage.helpers import image
+
+    errors = []
+    driver = _image_driver(tmp_path, 8)
+    driver.ctx.error = errors.append
+    handle = driver.handle
+
+    def fsync(fd):
+        raise OSError(errno.EIO, 'Input/output error')
+
+    monkeypatch.setattr(image.os, 'fsync', fsync)
+    assert driver.close() is False
+    assert driver.handle is None
+    assert handle.file.closed
+    assert errors == ['storage could not be flushed: '
+                      '[Errno 5] Input/output error']
+
+
+class FixedSizeHandle:
+    """Handle of a medium of a fixed size (as a device): data cannot be
+    skipped or written past its end."""
+
+    def __init__(self, path, size, error=None):
+        self.file = open(path, 'r+b')
+        self.size = size
+        self.error = error
+
+    def tell(self):
+        return self.file.tell()
+
+    def fileno(self):
+        return self.file.fileno()
+
+    def seek(self, offset, whence=0):
+        import errno
+        import io
+        if whence == io.SEEK_CUR and self.tell() + offset > self.size:
+            raise OSError(errno.EINVAL, 'Invalid argument')
+        return self.file.seek(offset, whence)
+
+    def write(self, data):
+        import errno
+        if self.error is not None:
+            raise OSError(self.error, os.strerror(self.error))
+        if self.tell() + len(data) > self.size:
+            raise OSError(errno.ENOSPC, 'No space left on device')
+        return self.file.write(data)
+
+    def flush(self):
+        self.file.flush()
+
+    def close(self):
+        self.file.close()
+
+
+def _image_driver(tmp_path, size, config=None):
+    """Image driver writing to a medium of size bytes (configured with
+    config)."""
+    from mtda.storage.helpers import image
+    medium = tmp_path / 'medium'
+    medium.write_bytes(b'\0' * size)
+
+    class Driver(image.Image):
+        driver = 'test'
+
+        def configure(self, conf):
+            pass
+
+        def probe(self):
+            return True
+
+        def supports_hotplug(self):
+            return False
+
+        def to_host(self):
+            return True
+
+        def to_target(self):
+            return True
+
+        def _status(self):
+            return None
+
+    driver = Driver(FakeServer(), config)
+    driver.setup()
+    driver.handle = FixedSizeHandle(medium, size)
+    return driver
+
+
+def _bmap(image_size, ranges, blksize=4):
+    return {'BlockSize': blksize, 'ImageSize': image_size,
+            'MappedBlocksCount': sum(last - first + 1
+                                     for first, last in ranges),
+            'ChecksumType': 'none',
+            'BlockMap': [{'first': first, 'last': last, 'chksum': None}
+                         for first, last in ranges]}
+
+
+def test_image_larger_than_medium(tmp_path):
+    from mtda.storage.helpers.image import ImageTooLargeError
+    driver = _image_driver(tmp_path, 8)
+    assert driver.write(b'12345678') == 8
+    with pytest.raises(ImageTooLargeError,
+                       match=r'^image larger than the shared storage '
+                             r'\(8 bytes\)$'):
+        driver.write(b'9')
+
+
+def test_image_with_bmap_larger_than_medium(tmp_path):
+    # the skip of unmapped blocks past the end of the medium fails
+    from mtda.storage.helpers.image import ImageTooLargeError
+    driver = _image_driver(tmp_path, 8)
+    driver.setBmap(_bmap(16, [(0, 0), (3, 3)]))
+    with pytest.raises(ImageTooLargeError,
+                       match='image larger than the shared storage'):
+        driver.write(b'1234' + b'\0' * 8 + b'5678')
+
+
+def test_image_write_error_within_medium(tmp_path):
+    import errno
+    driver = _image_driver(tmp_path, 8)
+    driver.handle.error = errno.EIO
+    with pytest.raises(OSError) as e:
+        driver.write(b'1234')
+    assert e.value.errno == errno.EIO
+
+
+# -- periodic syncs of image writes -------------------------------------------
+
+@pytest.fixture
+def syncs(monkeypatch, tmp_path):
+    """Syncs of the medium of _image_driver(): the bytes on the medium
+    (flushed) when each sync was requested."""
+    from mtda.storage.helpers import image
+    medium = tmp_path / 'medium'
+    result = []
+
+    def fdatasync(fd):
+        assert isinstance(fd, int)
+        result.append(len(medium.read_bytes().rstrip(b'\0')))
+
+    monkeypatch.setattr(image.os, 'fdatasync', fdatasync)
+    return result
+
+
+def test_image_synced_every_interval(tmp_path, syncs):
+    driver = _image_driver(tmp_path, 64, {'sync-interval': '8B'})
+    assert driver.sync_interval == 8
+    for _ in range(9):
+        assert driver.write(b'abc') == 3
+    # floor(27 / 8) syncs, the data written being flushed first
+    assert syncs == [9, 18, 24]
+
+
+def test_image_sync_counts_skipped_blocks(tmp_path, syncs):
+    driver = _image_driver(tmp_path, 64, {'sync-interval': '8B'})
+    driver.setBmap(_bmap(32, [(0, 0), (6, 7)]))
+    assert driver.write(b'1234' + b'\0' * 20 + b'56781234') == 32
+    # 4 bytes written, 20 skipped (once synced although past two
+    # intervals: nothing more to sync), 8 written
+    assert syncs == [4, 32]
+
+
+def test_image_sync_disabled(tmp_path, syncs):
+    driver = _image_driver(tmp_path, 64, {'sync-interval': '0'})
+    assert driver.sync_interval == 0
+    for _ in range(16):
+        driver.write(b'abcd')
+    assert syncs == []
+
+
+def test_image_sync_interval_default(tmp_path):
+    driver = _image_driver(tmp_path, 8)
+    assert driver.sync_interval == 64 * 1024**2
+
+
+@pytest.mark.parametrize('value', ['64', 'fast', '-1MiB', '1XiB'])
+def test_image_invalid_sync_interval(tmp_path, value):
+    with pytest.raises(ValueError, match='invalid sync-interval'):
+        _image_driver(tmp_path, 8, {'sync-interval': value})
+
+
+def test_image_sync_failure(tmp_path, monkeypatch):
+    import errno
+    from mtda.storage.helpers import image
+
+    def fdatasync(fd):
+        raise OSError(errno.EIO, 'Input/output error')
+
+    monkeypatch.setattr(image.os, 'fdatasync', fdatasync)
+    driver = _image_driver(tmp_path, 64, {'sync-interval': '8B'})
+    assert driver.write(b'1234') == 4
+    with pytest.raises(OSError) as e:
+        driver.write(b'5678')
+    assert e.value.errno == errno.EIO
+
+
+def test_image_sync_counter_reset_on_open(tmp_path, syncs):
+    from mtda.storage.medium import Medium
+    driver = _image_driver(tmp_path, 64, {'sync-interval': '8B'})
+    driver.write(b'123456')
+    driver.handle.close()
+    driver.handle = None
+    driver.file = str(tmp_path / 'medium')
+    driver._rollback = False
+    driver._write_medium = lambda: Medium(driver.file, 'raw')
+    driver.ctx.debug = lambda level, msg: None
+    assert driver._open() is True
+    driver.write(b'1234')
+    assert syncs == []
+    driver.write(b'5678')
+    assert len(syncs) == 1
+    driver.handle.close()
 
 
 def test_resolve_user(monkeypatch):

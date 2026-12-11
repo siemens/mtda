@@ -228,6 +228,23 @@ def test_usb_storage_attach(qemu_img):
     ]
 
 
+def test_usb_storage_attach_block_device(qemu_img, monkeypatch):
+    import stat
+    real_stat = os.stat
+
+    def fake_stat(path, *args, **kwargs):
+        if path == '/dev/sda':
+            return os.stat_result((stat.S_IFBLK,) + (0,) * 9)
+        return real_stat(path, *args, **kwargs)
+    monkeypatch.setattr(os, 'stat', fake_stat)
+    qmp = RecordingQmp()
+    assert usb_storage_attach(qmp, 'usb0', '/dev/sda', 101) is True
+    assert qmp.calls[0] == (
+        'blockdev-add', {'driver': 'qcow2', 'node-name': 'usb0',
+                         'file': {'driver': 'host_device',
+                                  'filename': '/dev/sda'}})
+
+
 def test_usb_storage_attach_rollback(qemu_img):
     qmp = RecordingQmp(fail=('device_add',))
     assert usb_storage_attach(qmp, 'usb0', '/img', 101) is False
@@ -303,9 +320,9 @@ def qemu_server(make_server, tmp_path, monkeypatch):
     s = make_server('[machine]\ntype = qemu\n'
                     f'runtime-dir = {tmp_path}/run\n'
                     '[storage]\ndriver = qemu\n'
-                    f'file = {tmp_path}/shared.img\n'
+                    f'device = {tmp_path}/shared.img\n'
                     '[storage.data]\ndriver = qemu\n'
-                    f'file = {tmp_path}/data.img\n')
+                    f'device = {tmp_path}/data.img\n')
     attached = []
 
     def attach(qmp, id, file, bootindex):

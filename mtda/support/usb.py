@@ -76,13 +76,15 @@ class StorageHandle:
         self._gadget = gadget
         self.name = name
 
-    def set_medium(self, inserted):
+    def set_medium(self, inserted, force=False):
         """Insert the medium of the storage in its removable mass storage
         function or eject it, at once if the gadget is installed (otherwise
         when it gets installed). Returns False if that failed or the target
         prevents the removal of the medium (e.g. while it has it
-        mounted)."""
-        return self._gadget._set_medium(self.name, inserted)
+        mounted). With force, the medium is ejected even if the target
+        prevents its removal (once it is off: the target may not have
+        released it)."""
+        return self._gadget._set_medium(self.name, inserted, force)
 
     @property
     def attached(self):
@@ -304,15 +306,18 @@ class CompositeGadget:
                         self._remove_path(os.path.join(gadget_base, name))
         return True
 
-    def _set_medium(self, name, inserted):
+    def _set_medium(self, name, inserted, force=False):
         """See StorageHandle.set_medium()."""
-        self.debug(3, f"composite.set_medium({name}, {inserted})")
+        self.debug(3, f"composite.set_medium({name}, {inserted}, {force})")
 
         with self.lock:
             storage = self._storages[name]
             result = True
             if self.installed is True:
-                result = self._load_medium(name, inserted)
+                if force and not inserted:
+                    result = self._force_eject(name)
+                else:
+                    result = self._load_medium(name, inserted)
             if result is True:
                 storage['medium'] = inserted
 
@@ -369,6 +374,24 @@ class CompositeGadget:
             return False
         self.debug(2, f"composite: storage {name} medium "
                       f"{file if inserted else 'ejected'}")
+        return True
+
+    def _force_eject(self, name):
+        """Eject the medium even if the target prevents its removal, with
+        the forced_eject attribute of the LUN (Linux 5.19+), with a
+        regular eject if it is not available."""
+        forced_eject = self._lun(name) + "forced_eject"
+        if not os.path.exists(forced_eject):
+            self.debug(2, "composite: forced eject not supported")
+            return self._load_medium(name, False)
+        try:
+            write(forced_eject, "1")
+        except OSError as e:
+            self.debug(1, "composite: failed to force the eject of "
+                          f"storage medium {self._storages[name]['file']}: "
+                          f"{e}")
+            return False
+        self.debug(2, f"composite: storage {name} medium ejected (forced)")
         return True
 
     def _enable(self):

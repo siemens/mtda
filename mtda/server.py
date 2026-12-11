@@ -29,8 +29,9 @@ from mtda.services.storage import StorageService
 from mtda.services.video import VideoService
 from mtda.session import SessionManager
 from mtda.state import AgentState, TargetLock
-from mtda.subsystem import (SUBSYSTEMS, DriverContext, default_instance,
-                            is_subsystem_section)
+from mtda.subsystem import (DEFAULT_INSTANCE, SUBSYSTEMS, DriverContext,
+                            default_instance, is_default_instance,
+                            is_subsystem_section, normalize_sections)
 from mtda.support.sysinfo import SystemInfo
 
 SECTIONS = (
@@ -38,14 +39,6 @@ SECTIONS = (
     'www', 'machine', 'firmware', 'efi', 'legacy', 'pastebin', 'ui',
     'gateway',
 )
-
-
-def _idle_str(seconds):
-    """Human-readable idle time (e.g. "40s", "2m")."""
-    seconds = int(seconds)
-    if seconds < 60:
-        return f"{seconds}s"
-    return f"{seconds // 60}m"
 
 
 class Server:
@@ -343,8 +336,8 @@ class Server:
                 raise RuntimeError(f'no default {kind}, select one of: '
                                    f'{names}')
         service = services.get(name)
-        if service is None and name in ('primary', kind):
-            service = services.get('primary') or services.get(kind)
+        if service is None and is_default_instance(kind, name):
+            service = services.get(DEFAULT_INSTANCE)
         if service is None:
             raise RuntimeError(f"unknown {kind} '{name}'")
         return service
@@ -440,18 +433,16 @@ class Server:
         """Service of the name storage, of the default storage if None."""
         return self._instance_service('storage', self.storage_services, name)
 
-    def storage_bmap_dict(self, bmapDict, session=None, name=None, **kwargs):
-        return self._storage_service(name).bmap_dict(bmapDict, session)
-
-    def storage_close(self, session=None, name=None, **kwargs):
-        return self._storage_service(name).close(session)
+    def storage_begin_write(self, size=0, compression=None, bmap=None,
+                            session=None, name=None, **kwargs):
+        """Start the write of an image to the storage (see
+        StorageService.begin_write()), returns the ImageWrite its data is
+        pushed to, ended with storage_end_write()."""
+        return self._storage_service(name).begin_write(size, compression,
+                                                       bmap, session)
 
     def storage_commit(self, session=None, name=None, **kwargs):
         return self._storage_service(name).commit(session)
-
-    def storage_compression(self, compression, session=None, name=None,
-                            **kwargs):
-        return self._storage_service(name).compression(compression, session)
 
     def storage_copy(self, src_part, src_path, dst_part, dst_path,
                      src_name=None, owner=None, group=None, perms=None,
@@ -476,9 +467,6 @@ class Server:
         return self._storage_service(name).copy_to(
             part, path, chunks, size, src_name, owner, group, perms, session)
 
-    def storage_flush(self, size, session=None, name=None, **kwargs):
-        return self._storage_service(name).flush(size, session)
-
     def storage_layout(self, session=None, name=None, **kwargs):
         """Format, partitions and file systems of the storage (see
         StorageService.layout())."""
@@ -488,16 +476,19 @@ class Server:
         """(name, driver, default) of the configured storages in
         configuration order, default being True for the storage used when
         no name is given. With details, (name, driver, default, cow,
-        hotplug), cow telling whether the storage has a copy-on-write layer
-        (changes committed or rolled back with
-        storage_commit/storage_rollback) and hotplug whether it may be used
-        while the target is on."""
+        hotplug, follow), cow telling whether the storage has a copy-on-write
+        layer (changes committed or rolled back with
+        storage_commit/storage_rollback), hotplug whether it may be used
+        while the target is on and follow whether it is attached to the
+        target before power-on and switched back to the host after
+        power-off."""
         storages = self._instance_list('storage', session)
         if not details:
             return storages
         return [(name, driver, default,
                  bool(self.storage_services[name].driver.has_cow()),
-                 bool(self.storage_services[name].hotplug()))
+                 bool(self.storage_services[name].hotplug()),
+                 bool(self.storage_services[name].follow()))
                 for name, driver, default in storages]
 
     def storage_mount(self, part=None, readonly=False, session=None,
@@ -506,15 +497,16 @@ class Server:
         file systems if None), returns the mount points."""
         return self._storage_service(name).mount(part, readonly, session)
 
+    def storage_end_write(self, write, session=None, name=None, **kwargs):
+        """End the write of an image started with storage_begin_write()
+        (see StorageService.end_write())."""
+        self._storage_service(name).end_write(write)
+
     def storage_export(self, readonly=False, session=None, name=None,
                        **kwargs):
         """Export the storage to session (see StorageService.export()),
         returns the agent end of its NBD tunnel."""
         return self._storage_service(name).export(readonly, session)
-
-    def storage_open(self, size=0, stream=None, session=None, name=None,
-                     **kwargs):
-        return self._storage_service(name).open(size, stream, session)
 
     def storage_unmount(self, session=None, name=None, **kwargs):
         """Unmount the storage mounted on the agent (for all the sessions),
@@ -543,9 +535,6 @@ class Server:
 
     def storage_toggle(self, session=None, name=None, **kwargs):
         return self._storage_service(name).toggle(session)
-
-    def storage_write(self, data, session=None, name=None, **kwargs):
-        return self._storage_service(name).write(data, session)
 
     # -- power outlets (PowerService) ----------------------------------------
 
@@ -614,29 +603,16 @@ class Server:
     def target_uptime(self, **kwargs):
         return self.machine.power.uptime()
 
-    def _users(self, session):
-        """(name, why) of the sessions of other owners than session using
-        the target: active within the session timeout."""
-        users = []
-        seen_active = set()
-        for s, idle in self.sessions.active_sessions(exclude=session):
-            if s.name not in seen_active:
-                seen_active.add(s.name)
-                users.append((s.name, f"active {_idle_str(idle)} ago"))
-        # each (name, why) once, in order
-        return list(dict.fromkeys(users))
-
     def target_lock(self, duration=None, session=None, reason=None,
-                    force=False, **kwargs):
+                    **kwargs):
         """Lock the target for session. Anonymous sessions may not lock it
-        (KeyRequired). The lock is refused (TargetInUse) while sessions of
-        other keys use the target (see _users()), unless force is set: the
-        lock then ends their calls (their storage exports included). A lock
-        held by another key is never taken over (False), renewing one's own lock is always
+        (KeyRequired). Locking ends the calls of the sessions of other keys
+        (their storage exports included). A lock held by another key is
+        never taken over (False), renewing one's own lock is always
         allowed."""
-        from mtda.access import KeyRequired, TargetInUse
+        from mtda.access import KeyRequired
 
-        self.debug(3, f"server.target_lock(force={force})")
+        self.debug(3, "server.target_lock()")
 
         result = False
         if self.session_ping(session):
@@ -647,10 +623,6 @@ class Server:
             if lock is not None and not lock.owner.same_owner(session):
                 result = False
             else:
-                if lock is None and not force:
-                    users = self._users(session)
-                    if users:
-                        raise TargetInUse(users)
                 duration = self._lock_duration(duration)
                 if lock is not None and reason is None:
                     # renewed: the reason is kept unless a new one is given
@@ -774,9 +746,11 @@ class Server:
         new_name = new_owner.name if new_owner is not None else None
         if old_name != new_name:
             if old_name is not None:
+                self.debug(1, f"target unlocked (was locked by {old_name})")
                 self.notify(CONSTS.EVENTS.SESSION,
                             f'{CONSTS.SESSION.UNLOCKED} {old_name}')
             if new_name is not None:
+                self.debug(1, f"target locked by {new_name}")
                 self.notify(CONSTS.EVENTS.SESSION,
                             f'{CONSTS.SESSION.LOCKED} {new_name}')
         if new_owner is None or new_owner.same_owner(old_owner):
@@ -812,6 +786,7 @@ class Server:
 
         loaded = load_config_files(config_files, self.config_files)
         parser = loaded.parser
+        normalize_sections(parser, self.warn)
 
         for section in parser.sections():
             if section not in SECTIONS and not is_subsystem_section(section):
@@ -980,11 +955,18 @@ class Server:
         def publish(info):
             self.notify(CONSTS.EVENTS.SESSION, info)
 
+        def active(session):
+            self.debug(1, f"session {session} started")
+            publish(f"{CONSTS.SESSION.ACTIVE} {session}")
+
+        def inactive(session):
+            self.debug(1, f"session {session} ended (inactive)")
+            publish(f"{CONSTS.SESSION.INACTIVE} {session}")
+
         self._subscriptions = [
             self.sessions.subscribe(
-                on_active=lambda s: publish(f"{CONSTS.SESSION.ACTIVE} {s}"),
-                on_inactive=lambda s: publish(
-                    f"{CONSTS.SESSION.INACTIVE} {s}"),
+                on_active=active,
+                on_inactive=inactive,
                 on_none=lambda: publish(CONSTS.SESSION.NONE),
                 on_running=lambda: publish(CONSTS.SESSION.RUNNING),
                 on_tick=self._expire_lock),

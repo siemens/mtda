@@ -12,7 +12,9 @@
 # System imports
 import collections
 import json
+import os
 import socket
+import stat
 import threading
 import time
 
@@ -229,12 +231,18 @@ def usb_storage_attach(qmp, id, file, bootindex):
             ['qemu-img', 'info', '--output=json', file],
             encoding="utf-8")
     fmt = json.loads(info)['format']
+    # qemu opens block devices with the host_device driver only
+    try:
+        protocol = 'host_device' if stat.S_ISBLK(os.stat(file).st_mode) \
+            else 'file'
+    except OSError:
+        protocol = 'file'
 
     reason = "blockdev-add failed"
     added = qmp.execute("blockdev-add", {
         "driver": fmt,
         "node-name": id,
-        "file": {"driver": "file", "filename": file},
+        "file": {"driver": protocol, "filename": file},
     }) is not None
     if added is True:
         reason = "device_add failed"

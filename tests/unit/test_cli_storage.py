@@ -60,20 +60,20 @@ def test_storage_info_error(client):
 
 def test_storage_list(client):
     client.results['storage_list'] = [
-        ('primary', 'qemu', True),
-        ('data', 'qemu', False),
-        ('backup', 'qemu', False),
+        ('default', 'qemu', True, True, True, False),
+        ('data', 'qemu', False, False, True, False),
+        ('backup', 'qemu', False, False, False, True),
     ]
 
     def fake_status(*args, **kwargs):
         name = kwargs.get('name')
-        if name in ('primary', 'backup'):
+        if name in ('default', 'backup'):
             return ('HOST', False, 0)
         return ('TARGET', False, 0)
 
     def fake_layout(*args, **kwargs):
         name = kwargs.get('name')
-        if name == 'primary':
+        if name == 'default':
             return {
                 'format': 'qcow2', 'size': 8 * 1024**3, 'table': 'gpt',
                 'fstype': None, 'label': None,
@@ -97,13 +97,16 @@ def test_storage_list(client):
     result = invoke(['storage', 'list'], client)
     assert result.exit_code == 0
     lines = result.stdout.splitlines()
-    assert lines[0].split() == ['NAME', 'DRIVER', 'ATTACHED', 'SIZE',
-                                'PARTITIONS']
-    assert lines[1].split() == ['*', 'primary', 'qemu', 'host', '8.00', 'GiB',
-                                '2', '(p1:', '256', 'MiB,', 'p2:', '1', 'MiB)']
-    assert lines[2].split() == ['data', 'qemu', 'target', '-', '-']
-    assert lines[3].split() == ['backup', 'qemu', 'host', '1.00', 'GiB',
-                                'none', '(ext4)']
+    assert lines[0].split() == ['NAME', 'DRIVER', 'HOTPLUG', 'FOLLOW',
+                                'ATTACHED', 'SIZE', 'PARTITIONS']
+    assert lines[1].split() == ['*', 'default', 'qemu', 'yes', 'no', 'host',
+                                '8.00', 'GiB', '2', '(p1:', '256', 'MiB,',
+                                'p2:', '1', 'MiB)']
+    assert lines[2].split() == ['data', 'qemu', 'yes', 'no', 'target', '-',
+                                '-']
+    assert lines[3].split() == ['backup', 'qemu', 'no', 'yes', 'host', '1.00',
+                                'GiB', 'none', '(ext4)']
+    assert client.calls[0] == ('storage_list', (), {'details': True})
     # columns are aligned
     assert lines[0].index('DRIVER') == lines[1].index('qemu') == \
         lines[2].index('qemu')

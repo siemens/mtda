@@ -15,7 +15,7 @@ import pytest
 from conftest import FakeStorage, attach_storage, fake_backend
 
 import mtda.constants as CONSTS
-from mtda.access import KeyRequired, TargetInUse
+from mtda.access import KeyRequired
 from mtda.session_id import Session
 
 OWNER = Session('alice', 'key-alice')
@@ -198,40 +198,20 @@ def _idle(s, monkeypatch):
     monkeypatch.setattr(mtda.session.time, 'monotonic', lambda: later)
 
 
-@pytest.mark.parametrize('force', [False, True])
-def test_anonymous_session_may_not_lock(running_server, force):
+def test_anonymous_session_may_not_lock(running_server):
     s = running_server
     with pytest.raises(KeyRequired) as exc:
-        s.target_lock(session=ANONYMOUS, force=force)
+        s.target_lock(session=ANONYMOUS)
     assert str(exc.value) == KeyRequired.MESSAGE
     assert s.target_locked() is False
 
 
-def test_lock_refused_while_other_key_active(running_server):
+@pytest.mark.parametrize('user', [OTHER, ANONYMOUS])
+def test_lock_granted_while_others_active(running_server, user):
     s = running_server
-    s.session_ping(OTHER)
-    with pytest.raises(TargetInUse) as exc:
-        s.target_lock(session=OWNER)
-    assert exc.value.users == [('bob', 'active 0s ago')]
-    assert 'target in use by bob (active 0s ago)' in str(exc.value)
-    assert s.target_locked() is False
-
-
-def test_lock_refused_while_anonymous_session_active(running_server):
-    s = running_server
-    s.session_ping(ANONYMOUS)
-    with pytest.raises(TargetInUse) as exc:
-        s.target_lock(session=OWNER)
-    assert exc.value.users == [('carol', 'active 0s ago')]
-
-
-def test_lock_deduplicates_active_sessions_by_name(running_server):
-    s = running_server
-    s.session_ping(Session('bob@pc', 'key1'))
-    s.session_ping(Session('bob@pc', 'key2'))
-    with pytest.raises(TargetInUse) as exc:
-        s.target_lock(session=OWNER)
-    assert exc.value.users == [('bob@pc', 'active 0s ago')]
+    s.session_ping(user)
+    assert s.target_lock(session=OWNER) is True
+    assert _owner(s) == 'alice'
 
 
 def test_lock_not_refused_by_own_key(running_server):
@@ -240,11 +220,10 @@ def test_lock_not_refused_by_own_key(running_server):
     assert s.target_lock(session=OWNER) is True
 
 
-@pytest.mark.parametrize('force', [False, True])
-def test_lock_of_other_key_never_taken_over(running_server, force):
+def test_lock_of_other_key_never_taken_over(running_server):
     s = running_server
     assert s.target_lock(session=OTHER) is True
-    assert s.target_lock(session=OWNER, force=force) is False
+    assert s.target_lock(session=OWNER) is False
     assert _owner(s) == 'bob'
 
 
@@ -257,15 +236,8 @@ def test_owner_renews_lock_while_others_active(running_server):
     assert s.target_owner_info()[1] > 5 * 60
 
 
-def test_lock_granted_once_other_key_idle(running_server, monkeypatch):
-    s = running_server
-    s.session_ping(OTHER)
-    _idle(s, monkeypatch)
-    assert s.target_lock(session=OWNER) is True
-
-
 def test_lock_not_refused_by_storage_in_use(running_server, monkeypatch):
-    """Storages have no holder: a storage opened by an idle session does
+    """Storages have no holder: a storage written by an idle session does
     not keep others from locking the target."""
     s = running_server
     storage = FakeStorage(s.driver_ctx)
@@ -273,7 +245,7 @@ def test_lock_not_refused_by_storage_in_use(running_server, monkeypatch):
     storage.open = lambda: True
     attach_storage(s, storage)
     assert s.storage_to_host(session=OTHER) is True
-    s.storage_open(1024, session=OTHER)
+    s.storage_begin_write(1024, session=OTHER)
     _idle(s, monkeypatch)
     assert s.target_lock(session=OWNER) is True
 
@@ -297,7 +269,7 @@ def test_lock_released_by_sessions_check_when_owner_idle(running_server,
     while not q.empty():
         events.append(q.get())
     assert ('EVT', b'SESSION UNLOCKED alice') in events
-    assert s.target_lock(session=OTHER, force=True) is True
+    assert s.target_lock(session=OTHER) is True
 
 
 def test_session_lock_events_published_by_server(running_server,
@@ -325,7 +297,7 @@ def test_session_lock_events_published_by_server(running_server,
     assert s.target_unlock(session=OWNER) is True
     assert s.target_unlock(session=OWNER) is False
     assert published() == [b'SESSION UNLOCKED alice2']
-    assert s.target_lock(session=OTHER, force=True) is True
+    assert s.target_lock(session=OTHER) is True
     _advance_lock_clock(s, monkeypatch, s.state.lock_timeout + 1)
     s._expire_lock()
     s._expire_lock()

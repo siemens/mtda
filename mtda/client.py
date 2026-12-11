@@ -22,9 +22,10 @@ import queue
 import re
 import socket
 import tempfile
-import threading
 import time
 import zstandard as zstd
+
+import grpc
 
 from mtda import __version__
 from mtda.config import default_config_files, load_config_files
@@ -280,30 +281,9 @@ class _GrpcImpl:
         return self._call(method, mtda_pb2.StorageRequest(name=name or ''),
                           **kwargs)
 
-    def storage_bmap_dict(self, bmapDict, name=None, **kwargs):
-        if bmapDict is None:
-            req = mtda_pb2.StorageBmapDictRequest(has_dict=False, json='',
-                                                  name=name or '')
-        else:
-            req = mtda_pb2.StorageBmapDictRequest(
-                has_dict=True, json=json.dumps(bmapDict), name=name or '')
-        return self._call(self._stub.StorageBmapDict, req, **kwargs).value
-
-    def storage_close(self, name=None, **kwargs):
-        return self._storage_call(self._stub.StorageClose, name,
-                                  **kwargs).value
-
     def storage_commit(self, name=None, **kwargs):
         return self._storage_call(self._stub.StorageCommit, name,
                                   **kwargs).value
-
-    def storage_compression(self, compression, name=None, **kwargs):
-        r = self._call(self._stub.StorageCompression,
-                       mtda_pb2.StorageCompressionRequest(
-                           compression=str(int(compression)) if compression is not None else '',
-                           name=name or ''),
-                       **kwargs)
-        return r.value if r.has_value else None
 
     def storage_copy(self, src_part, src_path, dst_part, dst_path,
                      src_name=None, owner=None, group=None, perms=None,
@@ -350,12 +330,6 @@ class _GrpcImpl:
             kwargs.get('session')))
         return r.path, r.size
 
-    def storage_flush(self, size, name=None, **kwargs):
-        return self._call(self._stub.StorageFlush,
-                          mtda_pb2.StorageFlushRequest(size=size,
-                                                       name=name or ''),
-                          **kwargs).value
-
     def storage_layout(self, name=None, **kwargs):
         """Format, partitions and file systems of the storage (dict)."""
         r = self._storage_call(self._stub.StorageLayout, name, **kwargs)
@@ -373,10 +347,10 @@ class _GrpcImpl:
 
     def storage_list(self, details=False, **kwargs):
         """(name, driver, default) of the shared storages of the agent,
-        (name, driver, default, cow, hotplug) with details."""
+        (name, driver, default, cow, hotplug, follow) with details."""
         r = self._call(self._stub.StorageList, mtda_pb2.Empty(), **kwargs)
         if details:
-            return [(s.name, s.driver, s.default, s.cow, s.hotplug)
+            return [(s.name, s.driver, s.default, s.cow, s.hotplug, s.follow)
                     for s in r.storages]
         return [(s.name, s.driver, s.default) for s in r.storages]
 
@@ -388,12 +362,6 @@ class _GrpcImpl:
             has_part=(part is not None), readonly=readonly, name=name or '')
         return list(self._call(self._stub.StorageMount, req,
                                **kwargs).mountpoints)
-
-    def storage_open(self, size=0, name=None, **kwargs):
-        self._call(self._stub.StorageOpen,
-                   mtda_pb2.StorageOpenRequest(size=size, name=name or ''),
-                   **kwargs)
-        return None
 
     def storage_rollback(self, name=None, **kwargs):
         return self._storage_call(self._stub.StorageRollback, name,
@@ -458,10 +426,9 @@ class _GrpcImpl:
         r = self._call(self._stub.TargetFirmware, req, **kwargs)
         return r.value if r.has_value else None
 
-    def target_lock(self, duration=None, reason=None, force=False, **kwargs):
+    def target_lock(self, duration=None, reason=None, **kwargs):
         req = mtda_pb2.TargetLockRequest(duration=duration or 0,
-                                         reason=reason or '',
-                                         force=bool(force))
+                                         reason=reason or '')
         return self._call(self._stub.TargetLock, req, **kwargs).value
 
     def target_locked(self, **kwargs):
@@ -546,76 +513,150 @@ class _GrpcImpl:
             self._channel.close()
 
 
-class _GrpcStorageSocket:
-    """Socket-like adapter that streams image chunks to the server via the
-    gRPC StorageWrite client-streaming RPC.
+class _ImageUpload:
+    """Write of an image to a storage of the agent: one StorageWriteImage
+    call (see mtda.proto), returned opened by Client.storage_write().
 
-    A background thread drives the streaming call; chunks are fed to it via
-    an internal queue.  send() enqueues a chunk (blocking on back-pressure);
-    an empty bytes sentinel (b'') signals end-of-transfer and causes the
-    stream to be closed when close() is called. The first chunk names the
-    storage written to (name, the default storage if None). Once the call
-    ended (e.g. cancelled by the agent when the target got locked by
-    another key), send() raises ConnectionError instead of blocking."""
+    The constructor opens the storage (name, the default one if None) for
+    an image of size bytes (0 if unknown) compressed with compression (a
+    CONSTS.IMAGE, RAW if None) and written with bmap (BmapDict, None for
+    none): it blocks until the agent opened it and raises the error of the
+    call otherwise (grpc.RpcError, e.g. storage already opened, target
+    powered on, target locked by another key).
 
-    # how often a send() blocked by back-pressure checks the call
+    send() feeds the data of the image (blocking on back-pressure),
+    finish() ends the image and waits for the end of the write, cancel()
+    aborts it. Any failure fails the call: send() and finish() then raise
+    it (grpc.RpcError, e.g. ABORTED with the reason of a failed write,
+    CANCELLED once cancelled or the target locked by another key). The
+    write lives as long as the call: cancelling it (or leaving the "with"
+    block without finish()) aborts the write and frees the storage at
+    once, even after the end of the image was sent.
+
+    send() and finish() are meant to be called by one thread at a time;
+    cancel() may be called from any thread (e.g. to unblock them)."""
+
+    # how often a blocked send() / the requests check the call
     POLL_SECONDS = 0.5
 
-    def __init__(self, stub, session, timeout, name=None):
-        self._stub = stub
-        self._session = session
-        self._timeout = timeout
-        self._name = name
+    # end of the image in the queue of requests
+    _END = object()
+
+    def __init__(self, stub, session, size=0, name=None, compression=None,
+                 bmap=None):
         hwm = int(CONSTS.WRITER.HIGH_WATER_MARK / CONSTS.WRITER.READ_SIZE)
         self._queue = queue.Queue(maxsize=hwm)
+        self._ended = False
+        self._end_sent = False
+        # outcome of finish(): (written, None) or (None, error)
         self._result = None
-        self._error = None
-        self._thread = threading.Thread(target=self._run, daemon=True,
-                                        name='grpc-storage-write')
-        self._thread.start()
-
-    def _chunk_iter(self):
-        name = self._name or ''
-        while True:
-            chunk = self._queue.get()
-            yield mtda_pb2.StorageChunkRequest(data=bytes(chunk), name=name)
-            name = ''
-            if not chunk:
-                break
-
-    def _run(self):
-        meta = (('mtda-session', self._session),) if self._session else ()
+        if compression is None:
+            compression = CONSTS.IMAGE.RAW
+        if isinstance(compression, CONSTS.IMAGE):
+            compression = compression.value
+        self._open = mtda_pb2.StorageWriteOpen(
+            name=name or '', size=int(size or 0),
+            compression=int(compression), has_bmap=bmap is not None,
+            bmap_json=json.dumps(bmap) if bmap is not None else '')
+        meta = (('mtda-session', session),) if session else ()
+        # the requests may be consumed before the call is assigned
+        self._call = None
+        # no timeout: the call lasts as long as the write
+        self._call = stub.StorageWriteImage(self._requests(), metadata=meta)
         try:
-            resp = self._stub.StorageWrite(
-                self._chunk_iter(),
-                metadata=meta,
-                timeout=None,  # no timeout for streaming bulk transfer
-            )
-            self._result = resp.ok
-        except Exception as e:
-            details = getattr(e, 'details', None)
-            self._error = (details() if callable(details) else None) or str(e)
-            self._result = False
+            first = next(self._call, None)
+            if first is None or first.WhichOneof('msg') != 'opened':
+                raise ConnectionError('storage write ended: '
+                                      'the storage was not opened')
+        except BaseException:
+            self._call.cancel()
+            raise
 
-    def _check(self):
-        if not self._thread.is_alive():
-            raise ConnectionError('storage write ended: '
-                                  f'{self._error or "call completed"}')
+    def _done(self):
+        return self._call is not None and self._call.done()
 
-    def send(self, data, flags=0):
-        """Enqueue a chunk. Blocks if the queue is full (back-pressure)
-        while the call is running, raises ConnectionError once it ended."""
+    def _requests(self):
+        """Requests of the call: open, the data, end, then the requests
+        are closed. They also end once the call ended (no thread left
+        waiting for data)."""
+        yield mtda_pb2.StorageWriteImageRequest(open=self._open)
         while True:
-            self._check()
             try:
-                self._queue.put(data, timeout=self.POLL_SECONDS)
+                item = self._queue.get(timeout=self.POLL_SECONDS)
+            except queue.Empty:
+                if self._done():
+                    return
+                continue
+            if item is self._END:
+                yield mtda_pb2.StorageWriteImageRequest(end=True)
+                return
+            yield mtda_pb2.StorageWriteImageRequest(data=item)
+
+    def _put(self, item):
+        while True:
+            if self._done():
+                if self._call.code() == grpc.StatusCode.OK:
+                    raise ConnectionError('storage write ended')
+                # the call is the grpc.RpcError (code, details, metadata)
+                raise self._call
+            try:
+                self._queue.put(item, timeout=self.POLL_SECONDS)
                 return
             except queue.Full:
                 pass
 
-    def close(self):
-        """Wait for the streaming RPC to finish."""
-        self._thread.join()
+    def send(self, data):
+        """Send data (bytes-like) of the image: blocks while the agent is
+        behind, raises the error of the call once it ended (grpc.RpcError)
+        and ValueError after finish(). Empty data is ignored (finish()
+        ends the image). A write ending while nothing is sent is reported
+        once the agent received more: this send() may still return, a
+        later one (or finish()) raises."""
+        if self._ended:
+            raise ValueError('the image was already ended')
+        data = bytes(data)
+        if data:
+            self._put(data)
+
+    def finish(self):
+        """End the image and wait for the end of the write: returns the
+        number of bytes written, raises the error of the call if it failed
+        (grpc.RpcError: ABORTED with the reason of a failed write,
+        CANCELLED if cancelled...). Further calls give the same outcome."""
+        if self._result is None:
+            self._ended = True
+            try:
+                if not self._end_sent:
+                    self._put(self._END)
+                    self._end_sent = True
+                written = None
+                for resp in self._call:
+                    if resp.WhichOneof('msg') == 'finished':
+                        written = resp.finished.written
+                if written is None:
+                    raise ConnectionError('storage write ended: '
+                                          'no result received')
+                self._result = (written, None)
+            except Exception as e:
+                self._result = (None, e)
+        written, error = self._result
+        if error is not None:
+            raise error
+        return written
+
+    def cancel(self):
+        """Abort the write (no-op once the call ended): the agent frees
+        the storage at once. Idempotent, may be called from any thread."""
+        self._call.cancel()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        # leaving without (or failing in) finish() aborts the write; no-op
+        # once finish() returned (the call ended)
+        self.cancel()
+        return False
 
 
 DEFAULT_REMOTE = 'localhost'
@@ -654,22 +695,22 @@ class ClientConfig:
 
     Instances are handed to mtda.tls.build_channel() and to RemoteConsole
     (as their "agent" argument) so every channel opened on behalf of a
-    Client uses the same endpoint and TLS settings.
+    Client uses the same target and TLS settings.
 
     When the agent is reached through an SSH tunnel, ssh_host is the SSH
-    destination, remote/ctrlport the agent as seen from it (not resolved
-    locally) and endpoint the local end of the tunnel (set by Client once
-    the tunnel is open); otherwise endpoint is (remote, ctrlport)."""
+    destination and remote:ctrlport the agent as seen from the SSH host
+    (not resolved locally); once the tunnel is open (set by Client), target
+    is its local socket. Otherwise target is remote:ctrlport."""
 
     def __init__(self, remote=None, config_files=None, ssh=None):
         self.config_files = default_config_files()
         self.remote = None
         self.ctrlport = CONSTS.DEFAULTS.CTRL_PORT
         # SSH destination of the tunnel to the agent (None to connect
-        # directly), address dialed by the channels and name verified in
-        # the certificate of the agent when tunnelling
+        # directly), gRPC target dialed by the channels and name verified
+        # in the certificate of the agent when tunnelling
         self.ssh_host = None
-        self.endpoint = None
+        self.target = None
         self.tls_target_name = None
         self.blksz = CONSTS.WRITER.READ_SIZE
         self.tls_enabled = CONSTS.SECURITY.TLS_ENABLED
@@ -734,13 +775,16 @@ class ClientConfig:
         self.ssh_host = self._ssh_host(
             ssh, parser.get('remote', 'ssh-host', fallback=None))
         if self.ssh_host:
-            # host is resolved by the SSH host
+            # the agent as seen from the SSH host: resolved by the latter
             self.remote = host
             if self.tls_enabled:
                 self.tls_target_name = host
         else:
             self.remote = self._resolve(host)
-        self.endpoint = (self.remote, self.ctrlport)
+        address = self.remote
+        if ':' in address and not address.startswith('['):
+            address = f'[{address}]'  # bracket IPv6 literals for host:port
+        self.target = f'{address}:{self.ctrlport}'
 
     @staticmethod
     def _ssh_host(ssh, configured):
@@ -824,13 +868,13 @@ class Client:
         :param host:    agent to connect to: host, host:port,
                         mtda://host[:port] or mtdas://host[:port]
                         (defaults to $MTDA_REMOTE, the [remote] host
-                        setting or localhost); resolved by the SSH host
-                        when tunnelling
+                        setting or localhost); when tunnelling, the agent
+                        as seen from the SSH host
         :param session: mtda session id
         :param config_files: configuration filenames
         :param timeout: RPC timeout in seconds
         :param session_key: session key for target lock authorization
-        :param ssh:     reach the agent through an SSH tunnel: SSH host
+        :param ssh:     reach the agent through an SSH tunnel to a host
                         ([user@]hostname or an alias of ~/.ssh/config),
                         True for the [remote] ssh-host setting or None
                         for $MTDA_SSH (no tunnel if unset)
@@ -849,7 +893,6 @@ class Client:
         self._credentials = creds
         self._session = session
         self._config.session = session
-        self._data = None
         self._console_input = None
         self._console_output = None
         self._tunnel = None
@@ -861,15 +904,10 @@ class Client:
                 self._config.ctrlport,
                 # an agent without TLS talks first (HTTP/2 settings)
                 probe=not self._config.tls_enabled)
-            port = self._tunnel.open()
-            self._config.endpoint = (CONSTS.SSH.LOOPBACK, port)
+            self._config.target = self._tunnel.open()
 
-        host, port = self._config.endpoint
-        if ':' in host and not host.startswith('['):
-            host = f'[{host}]'  # bracket IPv6 literals for host:port
-        target = f'{host}:{port}'
         try:
-            channel = mtda.tls.build_channel(target, self._config)
+            channel = mtda.tls.build_channel(self._config.target, self._config)
         except BaseException:
             self._close_tunnel()
             raise
@@ -928,17 +966,17 @@ class Client:
         if host is not None:
             from mtda.console.remote import RemoteConsole
             agent = self._config
+            port = agent.ctrlport
+            target = None
             if host == agent.remote:
-                host, port = agent.endpoint
-            else:
+                target = agent.target
+            elif agent.tls_target_name is not None:
                 # another agent, reached directly: its certificate is not
                 # checked against the name of the tunnelled one
-                port = agent.ctrlport
-                if agent.tls_target_name is not None:
-                    agent = copy.copy(agent)
-                    agent.tls_target_name = None
+                agent = copy.copy(agent)
+                agent.tls_target_name = None
             self._console_output = RemoteConsole(
-                host, port, screen, agent=agent,
+                host, port, screen, agent=agent, target=target,
                 names=names, active=active, session=self._session)
             self._console_output.start()
 
@@ -983,19 +1021,20 @@ class Client:
         tunnel.open()
         return tunnel
 
-    def storage_open(self, size=0, name=None, **kwargs):
-        session = kwargs.get('session', self._session)
-        self._impl.storage_open(size, name=name, session=session)
-        self._data = self._storage_socket(session, name)
-        return self._data
-
-    def _storage_socket(self, session=None, name=None):
-        return _GrpcStorageSocket(
-            self._impl._stub,
-            session or self._session,
-            self._impl._timeout,
-            name,
-        )
+    def storage_write(self, size=0, name=None, compression=None, bmap=None,
+                      session=None):
+        """Open the name storage (the default one if None) for the write
+        of an image of size bytes (0 if unknown) compressed with
+        compression (a CONSTS.IMAGE or its value, RAW if None) with bmap
+        (BmapDict, None for none): returns the opened upload (see
+        _ImageUpload: send(), finish(), cancel(), context manager), raises
+        the error of the call (grpc.RpcError) if it could not be opened.
+        finish() returns the number of bytes written; any failure of the
+        write fails the call, raised by send() or finish() (grpc.RpcError,
+        e.g. ABORTED with the reason of a failed write). The write is
+        aborted if the upload is cancelled or left without finish()."""
+        return _ImageUpload(self._impl._stub, session or self._session,
+                            size, name, compression, bmap)
 
     def storage_copy(self, src, dst, owner=None, group=None, perms=None,
                      name=None):
@@ -1071,34 +1110,26 @@ class Client:
         return StoragePath(dst_spec.name, dst_spec.part, path), size
 
     def storage_write_image(self, path, name=None):
-        blksz = self._config.blksz
-        impl = self._impl
-        session = self._session
-
-        # Get file handler from specified path
-        file = ImageFile.new(path, impl, session, blksz, name)
-
-        # Open the shared storage device so we own it
-        # It also prevents us from loading a new bmap file while
-        # another transfer may be on-going
-        self.storage_open(file.size, name=name)
+        """Write the image at path (local file or s3://bucket/key) to the
+        name storage (the default one if None), with the bmap found next
+        to it (<image>.bmap, also without its extensions), in a single
+        call (see storage_write())."""
+        file = ImageFile.new(path, self._impl, self._session,
+                             self._config.blksz, name)
 
         # Automatically discover the bmap file
         bmap = None
         image_path = file.path()
-        image_size = None
         while True:
             bmap_path = image_path + '.bmap'
             try:
-                bmap = file.bmap(bmap_path)
-                if bmap is not None:
-                    bmap = SafeXml.fromstring(bmap)
+                xml = file.bmap(bmap_path)
+                if xml is not None:
+                    xml = SafeXml.fromstring(xml)
                     print(f"Discovered bmap file '{bmap_path}'")
-                    bmapDict = BmapUtils.parseBmap(bmap, bmap_path)
-                    self._impl.storage_bmap_dict(bmapDict, name=name,
-                                                 session=session)
-                    image_size = bmapDict['ImageSize']
-                    break
+                    bmap = BmapUtils.parseBmap(xml, bmap_path)
+                    if bmap is not None:
+                        break
             except Exception:
                 pass
             image_path, ext = os.path.splitext(image_path)
@@ -1106,22 +1137,11 @@ class Client:
                 print("No bmap file found at location of image")
                 break
 
-        try:
-            # Prepare for download/copy
-            file.prepare(self._data, image_size)
-
-            # Copy image to shared storage
-            file.copy()
-
-            # Wait for background writes to complete
-            file.flush()
-
-        except Exception:
-            raise
-        finally:
-            # Storage may be closed now
-            self.storage_close(name=name)
-            self._impl.storage_bmap_dict(None, name=name, session=session)
+        file.prepare(bmap['ImageSize'] if bmap else None)
+        with self.storage_write(file.size, name, file.compression(),
+                                bmap) as upload:
+            file.copy(upload)
+            upload.finish()
 
     def stop(self):
         """Stop streaming and close the connection to the agent."""
@@ -1175,13 +1195,13 @@ class Client:
         """Public identity of this client's session (<user>@<host>)."""
         return self._credentials.name or 'mtda'
 
-    def target_lock(self, duration=None, retries=0, session=None, reason=None,
-                    force=False):
+    def target_lock(self, duration=None, retries=0, session=None,
+                    reason=None):
         status = False
         session = session or self._session
         while status is False:
             status = self._impl.target_lock(duration=duration, reason=reason,
-                                            force=force, session=session)
+                                            session=session)
             if retries <= 0 or status is True:
                 break
             retries = retries - 1
@@ -1255,43 +1275,35 @@ class ImageFile:
     def bmap(self, path):
         return None
 
-    def flush(self):
-        # Signal end-of-transfer, then wait for background writes to complete
-        agent = self._agent
-        self._socket.send(b'')
-        self._socket.close()
-        self._socket = None
-        writing = True
-        while writing:
-            _, writing, written = agent.storage_status(name=self._storage)
-            time.sleep(0.5)
-        success = agent.storage_flush(self._totalsent, name=self._storage)
-        if not success:
-            raise IOError('image write failed!')
-
     def path(self):
         return self._path
 
-    def prepare(self, socket, output_size=None, compression=None):
-        compr = None
-        if compression is None:
-            compr = Compression.from_extension(self._path)
-        self._inputsize = self.size
-        self._outputsize = output_size
-        self._socket = socket
-        # if image is uncompressed, we compress on the fly
+    def compression(self):
+        """Compression of the data sent (CONSTS.IMAGE value): that of
+        the image from its extension, ZST for an uncompressed image
+        (compressed on the fly by copy())."""
+        compr = Compression.from_extension(self._path)
         if compr == CONSTS.IMAGE.RAW.value:
             compr = CONSTS.IMAGE.ZST.value
-        self._agent.storage_compression(compr, name=self._storage)
+        return compr
+
+    def prepare(self, output_size=None):
+        self._inputsize = self.size
+        self._outputsize = output_size
         self._lastreport = time.time()
         self._totalread = 0
+        self._totalsent = 0
 
     @property
     def size(self):
         return 0
 
+    def copy(self, upload):
+        """Send the image to upload (see _ImageUpload.send())."""
+        self._upload = upload
+
     def _write_to_storage(self, data):
-        self._socket.send(data)
+        self._upload.send(data)
         self._totalsent += len(data)
 
 
@@ -1308,7 +1320,8 @@ class ImageLocal(ImageFile):
                 return f.read()
         return None
 
-    def copy(self):
+    def copy(self, upload):
+        super().copy(upload)
         if os.path.exists(self._path) is False:
             raise IOError(f'{self._path}: image not found!')
 
@@ -1376,7 +1389,8 @@ class ImageS3(ImageFile):
 
         return result
 
-    def copy(self):
+    def copy(self, upload):
+        super().copy(upload)
         if self._object is None:
             self._object = self._open()
 

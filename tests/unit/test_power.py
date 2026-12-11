@@ -27,18 +27,18 @@ OTHER = Session('bob')
 # sessions without a key are anonymous, they may not lock the target
 LOCKER = Session('alice', 'key-alice')
 
-# outlets of a virtual machine (its backend powers the target): external
-# equipment following the target ("hub" and "probe") and one switched by
-# hand ("lamp")
-OUTLETS = ('[power.hub]\ndriver = fake\nextern = yes\n'
-           '[power.probe]\ndriver = fake\nextern = yes\n'
-           '[power.lamp]\ndriver = fake\nfollow = no\nextern = yes\n')
+# outlets of a virtual machine (its backend powers the target): equipment
+# following the target ("hub" and "probe", board outlets: they count for
+# the target power status) and one switched by hand ("lamp")
+OUTLETS = ('[power.hub]\ndriver = fake\n'
+           '[power.probe]\ndriver = fake\n'
+           '[power.lamp]\ndriver = fake\nfollow = no\n')
 
 # outlets of a physical machine: redundant power supplies (board outlets
 # powering the target) and a debug probe switched by hand
 PSUS = ('[power.psu1]\ndriver = fake\n'
         '[power.psu2]\ndriver = fake\n'
-        '[power.probe]\ndriver = fake\nfollow = no\nextern = yes\n')
+        '[power.probe]\ndriver = fake\nfollow = no\n')
 
 
 def expire_idle(s):
@@ -113,8 +113,8 @@ def _start(s, virtual):
 @pytest.fixture
 def outlets(make_server, fake_powers):
     """A started virtual machine (powered by its backend: "target") with
-    two extern outlets following it ("hub" and "probe") and one that does
-    not ("lamp"). The calls of the backend, the power drivers and the hooks
+    two outlets following it ("hub" and "probe") and one that does not
+    ("lamp"). The calls of the backend, the power drivers and the hooks
     are recorded in s.log."""
     s = _start(make_server(OUTLETS), virtual=True)
     yield s
@@ -124,7 +124,7 @@ def outlets(make_server, fake_powers):
 @pytest.fixture
 def psus(make_server, fake_powers):
     """A started physical machine powered by two board outlets ("psu1"
-    and "psu2") with an extern outlet that does not follow it ("probe")."""
+    and "psu2") with an outlet that does not follow it ("probe")."""
     s = _start(make_server(PSUS), virtual=False)
     yield s
     s.stop()
@@ -152,7 +152,6 @@ def test_outlets_loaded_in_config_order(outlets):
     services = s.power_services
     assert list(services) == ['hub', 'probe', 'lamp']
     assert [o.follow for o in services.values()] == [True, True, False]
-    assert [o.extern for o in services.values()] == [True, True, True]
     assert [o.retries for o in services.values()] == [3, 3, 3]
     assert s.power_list() == [('hub', 'fake', True, 'OFF'),
                               ('probe', 'fake', True, 'OFF'),
@@ -170,28 +169,49 @@ def test_outlet_retries_setting(make_server, fake_powers):
         make_server('[power.hub]\ndriver = fake\nretries = 0\n')
 
 
-def test_follow_no_requires_extern(make_server, fake_powers):
-    with pytest.raises(ValueError, match=re.escape(
-            '[power.lamp] follow = no requires extern = yes')):
-        make_server('[power.lamp]\ndriver = fake\nfollow = no\n')
+def test_follow_setting(make_server, fake_powers):
     s = make_server('[power.psu]\ndriver = fake\n'
+                    '[power.lamp]\ndriver = fake\nfollow = no\n'
                     '[power.fan]\ndriver = fake\nextern = yes\n')
-    assert s.power_services['psu'].extern is False
+    assert s.power_services['psu'].follow is True
+    assert s.power_services['lamp'].follow is False
+    # "extern" is not a setting (any more): ignored like other unknown keys
     assert s.power_services['fan'].follow is True
+    assert not hasattr(s.power_services['fan'], 'extern')
 
 
-@pytest.mark.parametrize('section', ['power.power', 'power.primary',
-                                     'power.a b'])
+def test_only_following_outlets_power_target(make_server, fake_powers):
+    """The power status of a physical target is derived from the outlets
+    following it, not from those switched by hand."""
+    s = make_server('[power.psu]\ndriver = fake\n'
+                    '[power.lamp]\ndriver = fake\nfollow = no\n')
+    assert s.start() is True
+    assert s.machine.power.controllable is True
+    assert s.target_status() == CONSTS.POWER.OFF
+    # an outlet switched by hand does not influence the target status
+    assert s.power_on('lamp') is True
+    assert s.target_status() == CONSTS.POWER.OFF
+    # an outlet following the target does
+    assert s.power_on('psu') is True
+    assert s.target_status() == CONSTS.POWER.ON
+    assert s.power_off('lamp') is True
+    assert s.target_status() == CONSTS.POWER.ON
+    assert s.power_off('psu') is True
+    assert s.target_status() == CONSTS.POWER.OFF
+    s.stop()
+
+
+@pytest.mark.parametrize('section', ['power.power', 'power.a b'])
 def test_invalid_outlet_names_rejected(make_server, section):
     with pytest.raises(RuntimeError, match='invalid power section'):
         make_server(f'[{section}]\ndriver = shellcmd\n')
 
 
-def test_target_power_section_rejected(make_server, fake_powers):
-    with pytest.raises(RuntimeError, match=re.escape(
-            'invalid power section [power]: power outlets are configured in '
-            '[power.<name>]')):
-        make_server('[power]\ndriver = fake\n')
+def test_target_power_section_deprecated(make_server, fake_powers, capsys):
+    s = make_server('[power]\ndriver = fake\n')
+    assert list(s.power_services) == ['default']
+    assert ('warning: [power] is deprecated, use [power.<name>] '
+            '(read as [power.default])') in capsys.readouterr().err
 
 
 def test_unknown_outlet(outlets):
@@ -257,9 +277,21 @@ def test_target_off_when_agent_starts_and_stops(make_server, fake_powers,
 
 def test_outlet_already_switched_not_switched_again(outlets):
     s = outlets
+    assert s.target_on() is True
+    assert s.power_off('hub') is True
+    s.log.clear()
+    assert s.target_off() is True
+    assert s.log == ['probe.off', 'target.off']
+
+
+def test_following_outlet_on_means_target_on(outlets):
+    """A following outlet is a board outlet: one found on means the target
+    is on (nothing to switch)."""
+    s = outlets
     s.power_services['hub'].driver.state = CONSTS.POWER.ON
     assert s.target_on() is True
-    assert s.log == ['target.on', 'probe.on']
+    assert s.log == []
+    assert s.target_status() == CONSTS.POWER.ON
 
 
 def test_outlet_exception_fails_power_off(outlets, capsys, monkeypatch):
@@ -275,10 +307,11 @@ def test_outlet_exception_fails_power_off(outlets, capsys, monkeypatch):
     assert s.target_off() is False
     assert "power outlet 'probe' could not be switched off: relay gone" in \
         capsys.readouterr().err
-    # every step is run, the target may still be on: not after_target_stop
+    # every step is run, the probe (following the target) is still on: so
+    # is the target, not after_target_stop
     assert s.log == ['video.before_target_stop', 'hub.off', 'target.off',
-                     f'video.target_changed({CONSTS.POWER.UNSURE})']
-    assert s.target_status() == CONSTS.POWER.UNSURE
+                     f'video.target_changed({CONSTS.POWER.ON})']
+    assert s.target_status() == CONSTS.POWER.ON
     assert _states(s)['hub'] == CONSTS.POWER.OFF
 
 
@@ -304,24 +337,32 @@ def test_refresh_reads_backend_and_outlets(outlets):
     s = outlets
     q = s.subscribe()
     powers = power_drivers(s)
-    powers['hub'].state = CONSTS.POWER.ON
     powers['lamp'].state = CONSTS.POWER.ON
     s.machine.power.refresh()
     # recorded, nothing switched
     assert s.log == []
-    assert s.power_status('hub') == CONSTS.POWER.ON
     assert s.power_status('lamp') == CONSTS.POWER.ON
-    # extern outlets do not power the target
+    # outlets not following the target do not power it
     assert s.target_status() == CONSTS.POWER.OFF
-    events = _events(q)
-    assert ('EVT', b'POWER hub ON') in events
-    assert ('EVT', b'POWER lamp ON') in events
+    assert ('EVT', b'POWER lamp ON') in _events(q)
     s.machine.backend.state = CONSTS.POWER.ON
     s.machine.power.refresh()
     assert s.target_status() == CONSTS.POWER.ON
     # outlets do not follow changes made outside of the agent
     assert s.log == []
     assert ('EVT', b'TARGET ON') in _events(q)
+    # following outlets power the target
+    s.machine.backend.state = CONSTS.POWER.OFF
+    powers['hub'].state = CONSTS.POWER.ON
+    s.machine.power.refresh()
+    assert s.log == []
+    assert s.power_status('hub') == CONSTS.POWER.ON
+    assert s.target_status() == CONSTS.POWER.ON
+    assert ('EVT', b'POWER hub ON') in _events(q)
+    powers['hub'].state = CONSTS.POWER.OFF
+    s.machine.power.refresh()
+    assert s.target_status() == CONSTS.POWER.OFF
+    assert ('EVT', b'TARGET OFF') in _events(q)
 
 
 def test_outlet_switched_by_name(outlets):
@@ -344,7 +385,7 @@ def test_follower_switched_on_its_own(outlets):
     s = outlets
     assert s.target_on() is True
     assert s.power_off('hub') is True
-    # extern outlets do not power the target
+    # the backend and the probe still power the target
     assert s.target_status() == CONSTS.POWER.ON
     assert s.power_list()[0] == ('hub', 'fake', True, 'OFF')
     assert s.power_on('hub') is True
@@ -613,13 +654,12 @@ def test_stale_status_refreshed_before_switching(psus):
 
 def test_physical_without_board_outlets_assumed_on(make_server, fake_powers):
     s = make_server('[power.probe]\ndriver = fake\nfollow = no\n'
-                    'extern = yes\n'
-                    '[power.fan]\ndriver = fake\nextern = yes\n')
+                    '[power.fan]\ndriver = fake\nfollow = no\n')
     log = []
     attach_video(s, Hooks(log))
     assert s.start() is True
     assert log == ['after_target_start']
-    # extern outlets do not power the target
+    # outlets not following the target do not power it
     assert s.machine.power.controllable is False
     assert s.target_status() == CONSTS.POWER.ON
     assert s.machine.power.is_owner(OTHER) is True
@@ -695,16 +735,16 @@ def test_failed_start_stops_target(outlets, monkeypatch, capsys, step,
     assert s.state.power_busy is False
 
 
-def test_failed_start_failing_stop_unsure(outlets, monkeypatch):
+def test_failed_start_failing_stop_target_on(outlets, monkeypatch):
     s = outlets
     attach_video(s, Hooks(s.log, 'video', fail='after_target_start'))
-    s.power_services['hub'].driver.fail = True
-    s.power_services['hub'].driver.state = CONSTS.POWER.ON
+    monkeypatch.setattr(s.power_services['hub'].driver, 'off', lambda: False)
     assert s.target_on() is False
-    # the hub could not be switched off: the target may still be on
+    # the hub (following the target) could not be switched off: the target
+    # is still on
     assert 'video.after_target_stop' not in s.log
-    assert s.log[-1] == f'video.target_changed({CONSTS.POWER.UNSURE})'
-    assert s.target_status() == CONSTS.POWER.UNSURE
+    assert s.log[-1] == f'video.target_changed({CONSTS.POWER.ON})'
+    assert s.target_status() == CONSTS.POWER.ON
     assert _states(s)['probe'] == CONSTS.POWER.OFF
 
 
@@ -939,8 +979,8 @@ def test_refresh_skips_outlet_being_switched(psus):
 
 def test_board_outlet_changed_outside_publishes_target(psus):
     """A board outlet switched outside of the agent changes the status of
-    the target (TARGET published, listeners told), an extern one does
-    not."""
+    the target (TARGET published, listeners told), one not following the
+    target does not."""
     s = psus
     attach_video(s, Hooks(s.log, 'video'))
     q = s.subscribe()

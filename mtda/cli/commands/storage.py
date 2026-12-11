@@ -64,10 +64,13 @@ def _layout_partitions(row):
 @storage_group.command('list', json_output=True)
 @pass_context
 def storage_list(ctx):
-    """List the storages (the default one is marked with '*')."""
+    """List the storages (the default one is marked with '*'), whether they
+    may be used while the target is on (hotplug) and follow the target
+    power."""
     client = ctx.client
     rows = []
-    for name, driver, default in client.storage_list():
+    for name, driver, default, _, hotplug, follow in \
+            client.storage_list(details=True):
         attached = 'unknown'
         try:
             status, _, _ = client.storage_status(name=name)
@@ -82,9 +85,14 @@ def storage_list(ctx):
             except Exception:
                 pass
         rows.append({'name': name, 'driver': driver or None,
-                     'default': bool(default), 'attached': attached,
+                     'default': bool(default), 'hotplug': bool(hotplug),
+                     'follow': bool(follow), 'attached': attached,
                      'layout': layout})
     ctx.output.table([('name', 'NAME'), ('driver', 'DRIVER'),
+                      ('hotplug', 'HOTPLUG',
+                       lambda row: 'yes' if row['hotplug'] else 'no'),
+                      ('follow', 'FOLLOW',
+                       lambda row: 'yes' if row['follow'] else 'no'),
                       ('attached', 'ATTACHED'),
                       ('size', 'SIZE', _layout_size),
                       ('partitions', 'PARTITIONS', _layout_partitions)],

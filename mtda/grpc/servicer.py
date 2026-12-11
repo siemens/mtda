@@ -508,46 +508,11 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
     # Storage
     # ------------------------------------------------------------------
 
-    def StorageBmapDict(self, request, context):
-        try:
-            bmap = json.loads(request.json) if request.has_dict else None
-            result = self._agent.storage_bmap_dict(bmap,
-                                                   session=_session(context),
-                                                   name=_name(request))
-            return _bool_response(result)
-        except Exception as e:
-            _abort(context, e)
-
-    def StorageClose(self, request, context):
-        try:
-            return _bool_response(
-                self._agent.storage_close(session=_session(context),
-                                          name=_name(request)))
-        except Exception as e:
-            _abort(context, e)
-
     def StorageCommit(self, request, context):
         try:
             return _bool_response(
                 self._agent.storage_commit(session=_session(context),
                                            name=_name(request)))
-        except Exception as e:
-            _abort(context, e)
-
-    def StorageCompression(self, request, context):
-        try:
-            # compression is transmitted as a decimal string of the IMAGE enum
-            # integer value; convert it back before passing to the agent.
-            comp = request.compression
-            if comp:
-                try:
-                    comp = int(comp)
-                except ValueError:
-                    pass
-            return _str_response(
-                self._agent.storage_compression(comp,
-                                                session=_session(context),
-                                                name=_name(request)))
         except Exception as e:
             _abort(context, e)
 
@@ -610,15 +575,6 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
         except Exception as e:
             _abort(context, e)
 
-    def StorageFlush(self, request, context):
-        try:
-            return _bool_response(
-                self._agent.storage_flush(request.size,
-                                          session=_session(context),
-                                          name=_name(request)))
-        except Exception as e:
-            _abort(context, e)
-
     def StorageLayout(self, request, context):
         try:
             layout = self._agent.storage_layout(session=_session(context),
@@ -643,8 +599,8 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
             return mtda_pb2.StorageListResponse(storages=[
                 mtda_pb2.StorageInfo(name=name, driver=driver or '',
                                      default=default, cow=cow,
-                                     hotplug=hotplug)
-                for name, driver, default, cow, hotplug in storages])
+                                     hotplug=hotplug, follow=follow)
+                for name, driver, default, cow, hotplug, follow in storages])
         except Exception as e:
             _abort(context, e)
 
@@ -680,15 +636,6 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
             yield _nbd_control(mtda_pb2.NbdControl.ERROR, str(e))
             return
         yield from _NbdRelay(tunnel, request_iterator, context).run()
-
-    def StorageOpen(self, request, context):
-        try:
-            self._agent.storage_open(request.size,
-                                     session=_session(context),
-                                     name=_name(request))
-            return mtda_pb2.StorageOpenResponse()
-        except Exception as e:
-            _abort(context, e)
 
     def StorageRollback(self, request, context):
         try:
@@ -749,30 +696,85 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
         except Exception as e:
             _abort(context, e)
 
-    def StorageWrite(self, request_iterator, context):
-        """Client-streaming RPC: receive image chunks and push them to the
-        background writer via agent.storage_write().  An empty data field
-        (b'') signals end-of-transfer. The first chunk names the storage
-        written to."""
+    def StorageWriteImage(self, request_iterator, context):
+        """Bidirectional streaming RPC: write of an image to a storage (see
+        StorageWriteImageRequest in mtda.proto). The storage is opened by
+        the first message (open): a failure fails the call, opened is sent
+        otherwise. The data received is then pushed to the writer until
+        end, finished is sent once the image was written; any failure
+        (write failed: ABORTED with its reason, requests ended without
+        end or a second open: INVALID_ARGUMENT) fails the call.
+
+        The write lives as long as the call: it is ended (aborted if it
+        was not complete) once the call ended (see context.add_callback()),
+        which also unblocks a push() waiting for the writer. A write ending
+        on its own while the handler waits for a request (nothing received
+        for too long, the storage given to the target...) frees the
+        storage at once, but is only reported to the client with its next
+        request (or once it closes its side or cancels the call)."""
         session = _session(context)
-        name = None
-        first = True
-        ok = True
+        first = next(request_iterator, None)
+        if first is None:
+            return
+        if first.WhichOneof('msg') != 'open':
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT,
+                          'the image shall be opened first')
+        request = first.open
+        name = _name(request)
         try:
-            for req in request_iterator:
-                if first:
-                    name = _name(req)
-                    first = False
-                # Push each chunk (including the empty sentinel) to the writer
-                self._agent.storage_write(req.data, session=session,
-                                          name=name)
-                if not req.data:
-                    # sentinel received — stop iterating
-                    break
+            compression = CONSTS.IMAGE(request.compression)
+            bmap = json.loads(request.bmap_json) if request.has_bmap else None
+            write = self._agent.storage_begin_write(
+                request.size, compression, bmap, session=session, name=name)
         except Exception as e:
-            ok = False
             _abort(context, e)
-        return mtda_pb2.StorageWriteResponse(ok=ok)
+
+        def end_write():
+            self._agent.storage_end_write(write, session=session, name=name)
+
+        if context.add_callback(end_write) is False:
+            # the call already ended
+            end_write()
+            return
+
+        try:
+            yield mtda_pb2.StorageWriteImageResponse(
+                opened=mtda_pb2.StorageWriteOpened())
+            try:
+                for req in request_iterator:
+                    kind = req.WhichOneof('msg')
+                    if kind == 'data':
+                        write.push(req.data)
+                    elif kind == 'end':
+                        write.end()
+                        # the requests are not read further
+                        break
+                    elif kind == 'open':
+                        context.abort(grpc.StatusCode.INVALID_ARGUMENT,
+                                      'the image was already opened')
+                else:
+                    # the requests ended without end: the image is not
+                    # complete
+                    context.abort(grpc.StatusCode.INVALID_ARGUMENT,
+                                  'the image was not ended')
+            except OSError:
+                # the write ended (failed, cancelled, storage taken...):
+                # its outcome is reported below
+                pass
+            except grpc.RpcError:
+                # the call was cancelled: nobody to report the end to
+                return
+            ok, reason = write.wait()
+            if not context.is_active():
+                return
+            if not ok:
+                context.abort(grpc.StatusCode.ABORTED,
+                              str(reason or 'image write failed'))
+            yield mtda_pb2.StorageWriteImageResponse(
+                finished=mtda_pb2.StorageWriteFinished(
+                    written=int(write.written or 0)))
+        finally:
+            end_write()
 
     # ------------------------------------------------------------------
     # Target / power
@@ -835,7 +837,6 @@ class MtdaServicer(mtda_pb2_grpc.MtdaServiceServicer):
             return _bool_response(
                 self._agent.target_lock(duration=duration,
                                         reason=reason,
-                                        force=request.force,
                                         session=_session(context)))
         except Exception as e:
             _abort(context, e)
